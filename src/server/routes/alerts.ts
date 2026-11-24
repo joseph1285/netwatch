@@ -1,0 +1,287 @@
+import { Router } from 'express';
+import { db } from '../db/index.ts';
+import { encryptSecret } from '../crypto.ts';
+import {
+  requireAuth,
+  requirePermission,
+  writeAuditLog,
+  type AuthenticatedRequest,
+} from '../middleware/auth.ts';
+import { dispatchNotification } from '../engine/notifications.ts';
+
+const router = Router();
+router.use(requireAuth);
+
+// Alerts
+router.get('/alerts', async (req, res) => {
+  try {
+    const status = String(req.query.status || 'all');
+    const severity = String(req.query.severity || 'all');
+
+    const conds: string[] = [];
+    const params: unknown[] = [];
+
+    if (status !== 'all') {
+      params.push(status);
+      conds.push(`a.status = $${params.length}`);
+    }
+    if (severity !== 'all') {
+      params.push(severity);
+      conds.push(`a.severity = $${params.length}`);
+    }
+
+    const where = conds.length > 0 ? `WHERE ${conds.join(' AND ')}` : '';
+    const rows = await db.query(
+      `SELECT a.*, d.device_name, d.management_ip, d.device_type, u.username as acknowledged_by_username
+       FROM alerts a
+       INNER JOIN devices d ON d.id = a.device_id
+       LEFT JOIN users u ON u.id = a.acknowledged_by
+       ${where}
+       ORDER BY a.id DESC LIMIT 200`,
+      params
+    );
+    res.json(rows);
+  } catch (err) {
+    console.error('List alerts error:', err);
+    res.status(500).json({ error: 'Failed to fetch alerts' });
+  }
+});
+
+router.post('/alerts/:id/ack', requirePermission('alerts:ack'), async (req: AuthenticatedRequest, res) => {
+  try {
+    const id = Number(req.params.id);
+    await db.run(
+      `UPDATE alerts SET status = 'ACKNOWLEDGED', acknowledged_by = $1, acknowledged_at = NOW(), updated_at = NOW()
+       WHERE id = $2 AND status = 'ACTIVE'`,
+      [req.auth!.userId, id]
+    );
+    await writeAuditLog(req, 'ACK_ALERT', 'alert', id, 'Acknowledged alert');
+    res.json({ ok: true });
+  } catch (err) {
+    console.error('Ack alert error:', err);
+    res.status(500).json({ error: 'Failed to acknowledge alert' });
+  }
+});
+
+router.post('/alerts/:id/resolve', requirePermission('alerts:ack'), async (req: AuthenticatedRequest, res) => {
+  try {
+    const id = Number(req.params.id);
+    await db.run(
+      `UPDATE alerts SET status = 'RESOLVED', resolved_at = NOW(), updated_at = NOW() WHERE id = $1`,
+      [id]
+    );
+    await writeAuditLog(req, 'RESOLVE_ALERT', 'alert', id, 'Manually resolved alert');
+    res.json({ ok: true });
+  } catch (err) {
+    console.error('Resolve alert error:', err);
+    res.status(500).json({ error: 'Failed to resolve alert' });
+  }
+});
+
+router.post('/alerts/ack-all', requirePermission('alerts:ack'), async (req: AuthenticatedRequest, res) => {
+  try {
+    await db.run(
+      `UPDATE alerts SET status = 'ACKNOWLEDGED', acknowledged_by = $1, acknowledged_at = NOW(), updated_at = NOW()
+       WHERE status = 'ACTIVE'`,
+      [req.auth!.userId]
+    );
+    await writeAuditLog(req, 'ACK_ALL_ALERTS', 'alert', 'all', 'Acknowledged all active alerts');
+    res.json({ ok: true });
+  } catch (err) {
+    console.error('Ack all error:', err);
+    res.status(500).json({ error: 'Failed to acknowledge alerts' });
+  }
+});
+
+// Alert Rules
+router.get('/alert-rules', async (_req, res) => {
+  try {
+    const rows = await db.query('SELECT * FROM alert_rules ORDER BY id ASC');
+    res.json(rows);
+  } catch (err) {
+    console.error('List alert rules error:', err);
+    res.status(500).json({ error: 'Failed to fetch alert rules' });
+  }
+});
+
+router.post('/alert-rules', requirePermission('alerts:configure'), async (req: AuthenticatedRequest, res) => {
+  try {
+    const b = req.body || {};
+    const name = String(b.name || '').trim();
+    const metricType = String(b.metricType || '').trim();
+    if (!name || !metricType) {
+      res.status(400).json({ error: 'Rule name and metricType are required' });
+      return;
+    }
+    const ins = await db.run(
+      `INSERT INTO alert_rules (
+        name, metric_type, device_type, warning_threshold, critical_threshold, comparison,
+        consecutive_breaches, cooldown_seconds, escalation_minutes, enabled, notify_recovery
+      ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)`,
+      [
+        name,
+        metricType,
+        String(b.deviceType || 'all'),
+        b.warningThreshold !== undefined && b.warningThreshold !== '' ? Number(b.warningThreshold) : null,
+        b.criticalThreshold !== undefined && b.criticalThreshold !== '' ? Number(b.criticalThreshold) : null,
+        String(b.comparison || 'gt'),
+        Math.max(1, Number(b.consecutiveBreaches || 2)),
+        Math.max(30, Number(b.cooldownSeconds || 300)),
+        Math.max(1, Number(b.escalationMinutes || 15)),
+        b.enabled === false ? 0 : 1,
+        b.notifyRecovery === false ? 0 : 1,
+      ]
+    );
+    await writeAuditLog(req, 'CREATE_ALERT_RULE', 'alert_rule', ins.lastInsertId, `Created rule ${name}`);
+    const row = await db.queryOne('SELECT * FROM alert_rules WHERE id = $1', [ins.lastInsertId]);
+    res.status(201).json(row);
+  } catch (err) {
+    console.error('Create alert rule error:', err);
+    res.status(500).json({ error: 'Failed to create alert rule' });
+  }
+});
+
+router.put('/alert-rules/:id', requirePermission('alerts:configure'), async (req: AuthenticatedRequest, res) => {
+  try {
+    const id = Number(req.params.id);
+    const b = req.body || {};
+    await db.run(
+      `UPDATE alert_rules
+       SET name = COALESCE(NULLIF($1, ''), name),
+           warning_threshold = $2,
+           critical_threshold = $3,
+           consecutive_breaches = COALESCE($4, consecutive_breaches),
+           cooldown_seconds = COALESCE($5, cooldown_seconds),
+           escalation_minutes = COALESCE($6, escalation_minutes),
+           enabled = COALESCE($7, enabled),
+           notify_recovery = COALESCE($8, notify_recovery),
+           updated_at = NOW()
+       WHERE id = $9`,
+      [
+        b.name ?? '',
+        b.warningThreshold !== undefined && b.warningThreshold !== null && b.warningThreshold !== ''
+          ? Number(b.warningThreshold)
+          : null,
+        b.criticalThreshold !== undefined && b.criticalThreshold !== null && b.criticalThreshold !== ''
+          ? Number(b.criticalThreshold)
+          : null,
+        b.consecutiveBreaches ? Math.max(1, Number(b.consecutiveBreaches)) : null,
+        b.cooldownSeconds ? Math.max(30, Number(b.cooldownSeconds)) : null,
+        b.escalationMinutes ? Math.max(1, Number(b.escalationMinutes)) : null,
+        b.enabled !== undefined ? (b.enabled ? 1 : 0) : null,
+        b.notifyRecovery !== undefined ? (b.notifyRecovery ? 1 : 0) : null,
+        id,
+      ]
+    );
+    await writeAuditLog(req, 'UPDATE_ALERT_RULE', 'alert_rule', id, 'Updated threshold configuration');
+    const row = await db.queryOne('SELECT * FROM alert_rules WHERE id = $1', [id]);
+    res.json(row);
+  } catch (err) {
+    console.error('Update alert rule error:', err);
+    res.status(500).json({ error: 'Failed to update alert rule' });
+  }
+});
+
+router.delete('/alert-rules/:id', requirePermission('alerts:configure'), async (req: AuthenticatedRequest, res) => {
+  try {
+    const id = Number(req.params.id);
+    await db.run('DELETE FROM alert_rules WHERE id = $1', [id]);
+    await writeAuditLog(req, 'DELETE_ALERT_RULE', 'alert_rule', id, 'Deleted alert rule');
+    res.json({ ok: true });
+  } catch (err) {
+    console.error('Delete alert rule error:', err);
+    res.status(500).json({ error: 'Failed to delete alert rule' });
+  }
+});
+
+// Notification Channels (encrypted config)
+router.get('/notifications/channels', async (_req, res) => {
+  try {
+    const rows = await db.query<{
+      id: number;
+      name: string;
+      channel_type: string;
+      enabled: number | boolean;
+      min_severity: string;
+      created_at: string;
+    }>('SELECT id, name, channel_type, enabled, min_severity, created_at FROM notification_channels ORDER BY id ASC');
+    res.json(rows);
+  } catch (err) {
+    console.error('List channels error:', err);
+    res.status(500).json({ error: 'Failed to list notification channels' });
+  }
+});
+
+router.post('/notifications/channels', requirePermission('alerts:configure'), async (req: AuthenticatedRequest, res) => {
+  try {
+    const b = req.body || {};
+    const name = String(b.name || '').trim();
+    const channelType = String(b.channelType || '');
+    if (!name || !['telegram', 'smtp'].includes(channelType)) {
+      res.status(400).json({ error: 'Valid name and channelType (telegram|smtp) are required' });
+      return;
+    }
+
+    const encrypted = encryptSecret(JSON.stringify(b.config || {}));
+    const ins = await db.run(
+      `INSERT INTO notification_channels (name, channel_type, enabled, encrypted_config, min_severity)
+       VALUES ($1, $2, $3, $4, $5)`,
+      [name, channelType, b.enabled === false ? 0 : 1, encrypted, String(b.minSeverity || 'MEDIUM')]
+    );
+
+    await writeAuditLog(req, 'CREATE_CHANNEL', 'notification_channel', ins.lastInsertId, `Configured ${channelType} channel ${name}`);
+    const row = await db.queryOne(
+      'SELECT id, name, channel_type, enabled, min_severity, created_at FROM notification_channels WHERE id = $1',
+      [ins.lastInsertId]
+    );
+    res.status(201).json(row);
+  } catch (err) {
+    console.error('Create channel error:', err);
+    res.status(500).json({ error: 'Failed to create notification channel' });
+  }
+});
+
+router.delete('/notifications/channels/:id', requirePermission('alerts:configure'), async (req: AuthenticatedRequest, res) => {
+  try {
+    const id = Number(req.params.id);
+    await db.run('DELETE FROM notification_channels WHERE id = $1', [id]);
+    await writeAuditLog(req, 'DELETE_CHANNEL', 'notification_channel', id, 'Deleted notification channel');
+    res.json({ ok: true });
+  } catch (err) {
+    console.error('Delete channel error:', err);
+    res.status(500).json({ error: 'Failed to delete notification channel' });
+  }
+});
+
+router.post('/notifications/channels/:id/test', requirePermission('alerts:configure'), async (req, res) => {
+  try {
+    const id = Number(req.params.id);
+    await dispatchNotification({
+      alertId: null,
+      channelId: id,
+      severity: 'INFO',
+      title: 'NetWatch Test Notification',
+      message: 'Verification message dispatched from NetWatch Notification Engine.',
+      deviceName: 'NetWatch Server',
+      deviceIp: '127.0.0.1',
+    });
+    res.json({ ok: true, queued: true });
+  } catch (err) {
+    console.error('Test channel error:', err);
+    res.status(500).json({ error: 'Failed to dispatch test notification' });
+  }
+});
+
+router.get('/notifications/logs', async (_req, res) => {
+  try {
+    const rows = await db.query(
+      'SELECT * FROM notification_logs ORDER BY id DESC LIMIT 50'
+    );
+    res.json(rows);
+  } catch (err) {
+    console.error('Notification logs error:', err);
+    res.status(500).json({ error: 'Failed to load notification logs' });
+  }
+});
+
+export default router;

@@ -1,0 +1,75 @@
+services:
+  postgres:
+    image: timescale/timescaledb:latest-pg16
+    container_name: netwatch-timescaledb
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: ${PGDATABASE:-netwatch}
+      POSTGRES_USER: ${PGUSER:-netwatch}
+      POSTGRES_PASSWORD: ${PGPASSWORD:-change_me_strong_password}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./db/migrations/001_init_timescaledb.sql:/docker-entrypoint-initdb.d/001_init_timescaledb.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${PGUSER:-netwatch} -d ${PGDATABASE:-netwatch}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  redis:
+    image: redis:7-alpine
+    container_name: netwatch-redis
+    restart: unless-stopped
+    command: redis-server --appendonly yes
+    volumes:
+      - redisdata:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+
+  netwatch:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: netwatch-app
+    restart: unless-stopped
+    cap_add:
+      - NET_RAW
+    environment:
+      NODE_ENV: production
+      PORT: 3000
+      DB_CLIENT: postgres
+      PGHOST: postgres
+      PGPORT: 5432
+      PGDATABASE: ${PGDATABASE:-netwatch}
+      PGUSER: ${PGUSER:-netwatch}
+      PGPASSWORD: ${PGPASSWORD:-change_me_strong_password}
+      REDIS_URL: redis://redis:6379
+      SESSION_SECRET: ${SESSION_SECRET}
+      CREDENTIALS_ENCRYPTION_KEY: ${CREDENTIALS_ENCRYPTION_KEY}
+      METRICS_RETENTION_DAYS: ${METRICS_RETENTION_DAYS:-30}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    volumes:
+      - appdata:/app/data
+
+  nginx:
+    image: nginx:1.27-alpine
+    container_name: netwatch-nginx
+    restart: unless-stopped
+    ports:
+      - "80:80"
+    volumes:
+      - ./nginx/nginx.conf:/etc/nginx/conf.d/default.conf:ro
+    depends_on:
+      - netwatch
+
+volumes:
+  pgdata:
+  redisdata:
+  appdata:

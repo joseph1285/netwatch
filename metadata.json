@@ -1,0 +1,6 @@
+{
+  "name": "NetWatch",
+  "description": "Enterprise Network Monitoring & Infrastructure Management System for MikroTik RouterOS and Linux Servers.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
