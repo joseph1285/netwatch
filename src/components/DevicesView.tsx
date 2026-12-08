@@ -279,9 +279,11 @@ export function DevicesView() {
         collectorOk: boolean;
         collectorDetails: Record<string, unknown>;
         collectorError: string;
+        serverOutboundIp?: string | null;
       }>('/api/devices/test-connection', {
         method: 'POST',
         body: JSON.stringify({
+          id: form.id,
           managementIp: form.managementIp,
           deviceType: form.deviceType,
           monitoringProtocol: form.monitoringProtocol,
@@ -296,23 +298,33 @@ export function DevicesView() {
           snmpV3PrivProto: form.snmpV3PrivProto,
           snmpV3PrivPass: form.snmpV3PrivPass,
           nodeExporterUrl: form.nodeExporterUrl,
-          pingTimeoutMs: Number(form.pingTimeoutMs || 2000),
+          pingTimeoutMs: Number(form.pingTimeoutMs || 2500),
         }),
       });
 
-      if (res.ping.reachable && res.collectorOk) {
+      if (res.collectorOk) {
         const pppoeNote =
           typeof res.collectorDetails?.pppoeTotal === 'number'
             ? ` · PPPoE: ${res.collectorDetails.pppoeActive ?? 0}/${res.collectorDetails.pppoeTotal} active`
             : '';
+        const pingNote = res.ping.reachable
+          ? `${res.ping.latencyMs ?? 0} ms via ${res.ping.method}`
+          : 'ICMP filtered (API reachable)';
         setTestResult({
           ok: true,
-          message: `Reachable (${res.ping.latencyMs ?? 0} ms via ${res.ping.method}) · Protocol verified${pppoeNote}`,
+          message: `Reachable (${pingNote}) · Protocol verified${pppoeNote}`,
         });
-      } else if (res.ping.reachable && !res.collectorOk) {
+      } else if (form.monitoringProtocol !== 'icmp' && res.collectorError) {
+        const pingPrefix = res.ping.reachable
+          ? `Reachable (${res.ping.latencyMs ?? 0} ms via ${res.ping.method}), `
+          : 'Host/ICMP unreachable, ';
+        const ipNote =
+          res.serverOutboundIp && !res.collectorError.includes(res.serverOutboundIp)
+            ? ` (Server IP: ${res.serverOutboundIp})`
+            : '';
         setTestResult({
           ok: false,
-          message: `Ping OK (${res.ping.latencyMs ?? 0} ms), but collector failed: ${res.collectorError}`,
+          message: `${pingPrefix}collector failed: ${res.collectorError}${ipNote}`,
         });
       } else {
         setTestResult({
@@ -629,7 +641,16 @@ export function DevicesView() {
                 <Input
                   value={form.managementIp}
                   onChange={(e) => setForm({ ...form, managementIp: e.target.value })}
-                  placeholder="10.10.0.1"
+                  onBlur={() => {
+                    const cleaned = form.managementIp.trim().replace(/^https?:\/\//i, '').replace(/\/.*$/, '');
+                    const m = cleaned.match(/^([^:\[\]]+):(\d{1,5})$/);
+                    if (m && !cleaned.includes('::')) {
+                      setForm((prev) => ({ ...prev, managementIp: m[1].trim(), port: m[2] }));
+                    } else if (cleaned !== form.managementIp) {
+                      setForm((prev) => ({ ...prev, managementIp: cleaned }));
+                    }
+                  }}
+                  placeholder="10.10.0.1 or public IP"
                 />
               </div>
               <div>
@@ -917,7 +938,7 @@ export function DevicesView() {
                 ) : (
                   <AlertCircle className="h-4 w-4 shrink-0" />
                 )}
-                <span>{testResult.message}</span>
+                <span className="whitespace-pre-wrap break-words">{testResult.message}</span>
               </div>
             )}
 

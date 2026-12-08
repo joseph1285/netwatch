@@ -47,6 +47,21 @@ export function connectRealtimeSocket(token: string, queryClient: QueryClient): 
     void queryClient.invalidateQueries({ queryKey: ['latency-targets'] });
   });
 
+  socket.on('billing:updated', () => {
+    void queryClient.invalidateQueries({ queryKey: ['billing-dashboard'] });
+    void queryClient.invalidateQueries({ queryKey: ['billing-customers'] });
+    void queryClient.invalidateQueries({ queryKey: ['billing-customer-detail'] });
+    void queryClient.invalidateQueries({ queryKey: ['billing-invoices'] });
+    void queryClient.invalidateQueries({ queryKey: ['billing-payments'] });
+    void queryClient.invalidateQueries({ queryKey: ['billing-isolir-logs'] });
+    void queryClient.invalidateQueries({ queryKey: ['billing-reports'] });
+  });
+
+  socket.on('whatsapp:queue_updated', () => {
+    void queryClient.invalidateQueries({ queryKey: ['billing-wa-messages'] });
+    void queryClient.invalidateQueries({ queryKey: ['billing-dashboard'] });
+  });
+
   socketInstance = socket;
 }
 

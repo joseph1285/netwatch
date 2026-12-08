@@ -15,13 +15,21 @@ import alertsRoutes from './src/server/routes/alerts.ts';
 import adminRoutes from './src/server/routes/admin.ts';
 import latencyRoutes from './src/server/routes/latency.ts';
 import pppoeRoutes from './src/server/routes/pppoe.ts';
+import billingCustomersRoutes from './src/server/routes/billingCustomers.ts';
+import billingInvoicesRoutes from './src/server/routes/billingInvoices.ts';
+import billingPaymentsRoutes from './src/server/routes/billingPayments.ts';
+import billingMikrotikRoutes from './src/server/routes/billingMikrotik.ts';
+import billingWhatsappRoutes from './src/server/routes/billingWhatsapp.ts';
+import billingAdminRoutes from './src/server/routes/billingAdmin.ts';
+import systemUpdateRoutes from './src/server/routes/systemUpdate.ts';
+import { startBillingWorkers } from './src/server/billing/billingEngine.ts';
 
 async function bootstrap(): Promise<void> {
   await db.initSchemaAndSeeds();
 
   const app = express();
   app.set('trust proxy', 1);
-  app.use(express.json({ limit: '2mb' }));
+  app.use(express.json({ limit: '5mb' }));
 
   const httpServer = http.createServer(app);
   const io = new SocketIOServer(httpServer, {
@@ -50,14 +58,71 @@ async function bootstrap(): Promise<void> {
     res.json({ status: 'ok', db: db.engine, timestamp: new Date().toISOString() });
   });
 
-  app.use('/api/auth', authRoutes);
-  app.use('/api', devicesRoutes);
-  app.use('/api', monitoringRoutes);
-  app.use('/api', topologyRoutes);
-  app.use('/api', alertsRoutes);
-  app.use('/api', adminRoutes);
-  app.use('/api', latencyRoutes);
-  app.use('/api', pppoeRoutes);
+  const wrapRouterAsync = (router: express.Router): express.Router => {
+    const stack = (router as unknown as {
+      stack?: Array<{
+        route?: {
+          stack: Array<{ handle: (...args: unknown[]) => unknown }>;
+        };
+      }>;
+    }).stack;
+    if (Array.isArray(stack)) {
+      for (const layer of stack) {
+        if (layer.route && Array.isArray(layer.route.stack)) {
+          for (const routeLayer of layer.route.stack) {
+            const orig = routeLayer.handle;
+            if (typeof orig === 'function' && orig.length < 4) {
+              routeLayer.handle = (...args: unknown[]) => {
+                const next = args[2] as ((err?: unknown) => void) | undefined;
+                try {
+                  const ret = orig(...args);
+                  if (ret && typeof (ret as Promise<unknown>).catch === 'function' && typeof next === 'function') {
+                    (ret as Promise<unknown>).catch(next);
+                  }
+                } catch (err) {
+                  if (typeof next === 'function') next(err);
+                }
+              };
+            }
+          }
+        }
+      }
+    }
+    return router;
+  };
+
+  app.use('/api/auth', wrapRouterAsync(authRoutes));
+  app.use('/api', wrapRouterAsync(devicesRoutes));
+  app.use('/api', wrapRouterAsync(monitoringRoutes));
+  app.use('/api', wrapRouterAsync(topologyRoutes));
+  app.use('/api', wrapRouterAsync(alertsRoutes));
+  app.use('/api', wrapRouterAsync(adminRoutes));
+  app.use('/api', wrapRouterAsync(latencyRoutes));
+  app.use('/api', wrapRouterAsync(pppoeRoutes));
+  app.use('/api', wrapRouterAsync(billingCustomersRoutes));
+  app.use('/api', wrapRouterAsync(billingInvoicesRoutes));
+  app.use('/api', wrapRouterAsync(billingPaymentsRoutes));
+  app.use('/api', wrapRouterAsync(billingMikrotikRoutes));
+  app.use('/api', wrapRouterAsync(billingWhatsappRoutes));
+  app.use('/api', wrapRouterAsync(billingAdminRoutes));
+  app.use('/api', wrapRouterAsync(systemUpdateRoutes));
+
+  // Ensure unmatched /api/* and async route errors always return JSON instead of HTML
+  app.use('/api', (_req, res) => {
+    res.status(404).json({ error: 'Endpoint API tidak ditemukan' });
+  });
+
+  app.use('/api', (err: unknown, _req: express.Request, res: express.Response, _next: express.NextFunction) => {
+    console.error('[API Error]', err);
+    const status =
+      typeof (err as { status?: number })?.status === 'number'
+        ? (err as { status: number }).status
+        : 500;
+    const message = err instanceof Error ? err.message : 'Terjadi kesalahan internal server';
+    if (!res.headersSent) {
+      res.status(status).json({ error: message });
+    }
+  });
 
   if (process.env.NODE_ENV !== 'production') {
     const { createServer: createViteServer } = await import('vite');
@@ -77,11 +142,36 @@ async function bootstrap(): Promise<void> {
   initNotificationWorker();
   scheduler.attachSocket(io);
   scheduler.start();
+  startBillingWorkers(io);
 
-  const port = Number(process.env.PORT || 3000);
+  const cliPortIdx = process.argv.indexOf('--port');
+  const cliPort = cliPortIdx !== -1 ? Number(process.argv[cliPortIdx + 1]) : NaN;
+  const envPort = process.env.PORT ? Number(process.env.PORT) : NaN;
+  const port =
+    Number.isFinite(cliPort) && cliPort > 0
+      ? cliPort
+      : Number.isFinite(envPort) && envPort > 0
+        ? envPort
+        : 2999;
+
+  process.env.ACTIVE_APP_PORT = String(port);
+
   httpServer.listen(port, '0.0.0.0', () => {
-    console.log(`NetWatch listening on http://0.0.0.0:${port} (DB: ${db.engine})`);
+    console.log(`NetWatch & Khalifa Billing listening on http://0.0.0.0:${port} (DB: ${db.engine})`);
   });
+
+  // Keep both 2999 and 3000 accessible in AI Studio cloud preview if launched with --port 3000
+  const isCloudPreview = Boolean(process.env.APP_URL?.includes('.run.app'));
+  const companionPort = isCloudPreview && port === 3000 ? 2999 : isCloudPreview && port === 2999 ? 3000 : null;
+  if (companionPort) {
+    const companionServer = http.createServer(app);
+    companionServer.on('error', (err) => {
+      console.warn(`Companion listener on port ${companionPort} skipped:`, err.message);
+    });
+    companionServer.listen(companionPort, '0.0.0.0', () => {
+      console.log(`Companion listener active on http://0.0.0.0:${companionPort}`);
+    });
+  }
 }
 
 bootstrap().catch((err) => {

@@ -1,14 +1,17 @@
 import React, { useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { ShieldCheck, Lock, Server } from 'lucide-react';
+import { ShieldCheck, Lock } from 'lucide-react';
 import { apiFetch } from '../lib/api';
 import { useAppStore, type AuthUser } from '../store/authStore';
 import { connectRealtimeSocket } from '../lib/socket';
 import { Button, Input, Panel } from './ui';
+import { KhalifaLogo } from './billing/BillingStatus';
+import { useBranding } from '../lib/useBranding';
 
 export function AuthScreen() {
   const setAuth = useAppStore((s) => s.setAuth);
   const queryClient = useQueryClient();
+  const branding = useBranding();
 
   const { data: authStatus, isLoading } = useQuery({
     queryKey: ['auth-status'],
@@ -16,8 +19,8 @@ export function AuthScreen() {
   });
 
   const [username, setUsername] = useState('admin');
-  const [email, setEmail] = useState('admin@netwatch.local');
-  const [fullName, setFullName] = useState('NOC Administrator');
+  const [email, setEmail] = useState('admin@khalifanetwork.local');
+  const [fullName, setFullName] = useState('Administrator Khalifa');
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
   const [error, setError] = useState('');
@@ -30,7 +33,7 @@ export function AuthScreen() {
     setError('');
 
     if (needsSetup && password !== confirmPassword) {
-      setError('Passwords do not match.');
+      setError('Konfirmasi password tidak cocok.');
       return;
     }
 
@@ -49,7 +52,7 @@ export function AuthScreen() {
       setAuth(res.token, res.user);
       connectRealtimeSocket(res.token, queryClient);
     } catch (err: unknown) {
-      setError(err instanceof Error ? err.message : 'Authentication failed');
+      setError(err instanceof Error ? err.message : 'Autentikasi gagal');
     } finally {
       setSubmitting(false);
     }
@@ -58,22 +61,23 @@ export function AuthScreen() {
   return (
     <div className="min-h-screen flex items-center justify-center bg-slate-50 dark:bg-[#0B111E] px-4 py-10">
       <div className="w-full max-w-md space-y-6">
-        <div className="text-center space-y-2">
-          <div className="inline-flex h-12 w-12 items-center justify-center rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-[#11192B] text-blue-500 mx-auto">
-            <Server className="h-6 w-6" />
+        <div className="flex flex-col items-center text-center space-y-2">
+          <div className="inline-flex items-center justify-center rounded-xl bg-[#0B152A] px-4 py-2.5 border border-[#1E335A]">
+            <KhalifaLogo
+              businessName={branding.isp_name}
+              subtitle={branding.billing_title}
+              logoUrl={branding.isp_logo_data_url}
+            />
           </div>
-          <h1 className="text-2xl font-bold tracking-tight text-slate-900 dark:text-slate-100">
-            NetWatch
-          </h1>
-          <p className="text-sm text-slate-500 dark:text-slate-400">
-            Enterprise Network Monitoring &amp; Infrastructure Management
+          <p className="text-xs text-slate-500 dark:text-slate-400">
+            {branding.billing_title} &amp; NetWatch Enterprise NOC
           </p>
         </div>
 
         <Panel className="p-6 sm:p-8 space-y-5">
           {isLoading ? (
             <div className="py-8 text-center text-sm text-slate-500 dark:text-slate-400">
-              Checking local security configuration...
+              Memeriksa konfigurasi keamanan lokal...
             </div>
           ) : (
             <form onSubmit={handleSubmit} className="space-y-4">
@@ -82,19 +86,19 @@ export function AuthScreen() {
                   {needsSetup ? (
                     <>
                       <ShieldCheck className="h-4 w-4 text-emerald-500" />
-                      <span>Initial Administrator Setup</span>
+                      <span>Pengaturan Awal Super Administrator</span>
                     </>
                   ) : (
                     <>
-                      <Lock className="h-4 w-4 text-blue-500" />
-                      <span>Operator Sign In</span>
+                      <Lock className="h-4 w-4 text-sky-500" />
+                      <span>Masuk ke Sistem Billing &amp; NOC</span>
                     </>
                   )}
                 </div>
                 <p className="text-xs text-slate-500 dark:text-slate-400">
                   {needsSetup
-                    ? 'Claim the initial super administrator account for this on-premise NetWatch instance.'
-                    : 'Authenticate with your local NetWatch operator credentials.'}
+                    ? 'Buat akun Super Admin pertama untuk mengelola Khalifa Billing & NetWatch.'
+                    : 'Masukkan username atau email dan password akun operasional Anda.'}
                 </p>
               </div>
 
@@ -106,7 +110,7 @@ export function AuthScreen() {
 
               <div className="space-y-1.5">
                 <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
-                  {needsSetup ? 'Admin Username' : 'Username or Email'}
+                  {needsSetup ? 'Username Admin' : 'Username atau Email'}
                 </label>
                 <Input
                   value={username}
@@ -121,7 +125,7 @@ export function AuthScreen() {
                 <>
                   <div className="space-y-1.5">
                     <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
-                      Email Address
+                      Alamat Email
                     </label>
                     <Input
                       type="email"
@@ -132,7 +136,7 @@ export function AuthScreen() {
                   </div>
                   <div className="space-y-1.5">
                     <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
-                      Full Name
+                      Nama Lengkap
                     </label>
                     <Input
                       value={fullName}
@@ -151,7 +155,7 @@ export function AuthScreen() {
                   type="password"
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
-                  placeholder={needsSetup ? 'Minimum 8 characters' : 'Enter password'}
+                  placeholder={needsSetup ? 'Minimal 8 karakter' : 'Masukkan password'}
                   required
                   minLength={needsSetup ? 8 : 1}
                   autoComplete={needsSetup ? 'new-password' : 'current-password'}
@@ -161,13 +165,13 @@ export function AuthScreen() {
               {needsSetup && (
                 <div className="space-y-1.5">
                   <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
-                    Confirm Password
+                    Konfirmasi Password
                   </label>
                   <Input
                     type="password"
                     value={confirmPassword}
                     onChange={(e) => setConfirmPassword(e.target.value)}
-                    placeholder="Re-enter password"
+                    placeholder="Ulangi password"
                     required
                     minLength={8}
                     autoComplete="new-password"
@@ -177,17 +181,17 @@ export function AuthScreen() {
 
               <Button type="submit" className="w-full" disabled={submitting}>
                 {submitting
-                  ? 'Authenticating...'
+                  ? 'Memproses...'
                   : needsSetup
-                    ? 'Claim Administrator Account'
-                    : 'Sign In to NOC'}
+                    ? 'Buat Akun Super Admin'
+                    : 'Masuk'}
               </Button>
             </form>
           )}
         </Panel>
 
         <p className="text-center text-xs text-slate-500 dark:text-slate-500">
-          On-premise deployment · AES-256-GCM encrypted credential vault · Zero cloud dependencies
+          {branding.footer_text || `On-premise server · Enkripsi kredensial AES-256-GCM · ${branding.isp_name}`}
         </p>
       </div>
     </div>

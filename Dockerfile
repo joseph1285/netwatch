@@ -10,9 +10,9 @@ RUN npm ci --omit=dev=false
 COPY . .
 RUN npm run build
 
-EXPOSE 3000
+EXPOSE 2999
 
 ENV NODE_ENV=production
-ENV PORT=3000
+ENV PORT=2999
 
-CMD ["node", "server.ts"]
+CMD ["npx", "tsx", "server.ts"]

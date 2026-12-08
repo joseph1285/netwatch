@@ -1,8 +1,48 @@
 import net from 'node:net';
 import tls from 'node:tls';
+import https from 'node:https';
 import crypto from 'node:crypto';
 import snmp from 'net-snmp';
 import { isValidTargetHost } from '../crypto.ts';
+
+let cachedOutboundIp: { ip: string | null; checkedAt: number } = { ip: null, checkedAt: 0 };
+
+export async function getServerOutboundPublicIp(): Promise<string | null> {
+  if (Date.now() - cachedOutboundIp.checkedAt < 5 * 60_000 && cachedOutboundIp.ip) {
+    return cachedOutboundIp.ip;
+  }
+  const fetchIp = (url: string) =>
+    new Promise<string | null>((resolve) => {
+      const req = https.get(url, { timeout: 1800 }, (res) => {
+        let body = '';
+        res.on('data', (c) => {
+          body += String(c);
+          if (body.length > 256) req.destroy();
+        });
+        res.on('end', () => {
+          const trimmed = body.trim();
+          if (net.isIP(trimmed)) resolve(trimmed);
+          else {
+            try {
+              const parsed = JSON.parse(trimmed) as { ip?: string };
+              resolve(parsed.ip && net.isIP(parsed.ip) ? parsed.ip : null);
+            } catch {
+              resolve(null);
+            }
+          }
+        });
+      });
+      req.on('error', () => resolve(null));
+      req.on('timeout', () => {
+        req.destroy();
+        resolve(null);
+      });
+    });
+
+  const ip = (await fetchIp('https://api.ipify.org?format=json')) || (await fetchIp('https://ifconfig.me/ip'));
+  cachedOutboundIp = { ip, checkedAt: Date.now() };
+  return ip;
+}
 
 export interface CollectedInterface {
   ifIndex: number;
@@ -123,35 +163,87 @@ function encodeSentence(words: string[]): Buffer {
   return Buffer.concat(parts);
 }
 
-class RouterOsApiClient {
+export class RouterOsApiClient {
   private socket: net.Socket | tls.TLSSocket | null = null;
   private buffer = Buffer.alloc(0);
   private pendingResolve: ((sentences: string[][]) => void) | null = null;
   private pendingReject: ((err: Error) => void) | null = null;
   private currentSentences: string[][] = [];
   private currentWords: string[] = [];
+  private useTls = false;
+  private targetLabel = '';
+  public closedImmediately = false;
+  private receivedAnySentence = false;
 
-  async connect(host: string, port: number, useTls: boolean, timeoutMs = 5000): Promise<void> {
+  async connect(host: string, port: number, useTls: boolean, timeoutMs = 8000): Promise<void> {
+    this.useTls = useTls;
+    this.targetLabel = `${host}:${port}`;
+    this.closedImmediately = false;
+    this.receivedAnySentence = false;
+
     await new Promise<void>((resolve, reject) => {
+      let settled = false;
       const sock = useTls
-        ? tls.connect({ host, port, rejectUnauthorized: false, timeout: timeoutMs })
+        ? tls.connect({
+            host,
+            port,
+            servername: net.isIP(host) === 0 ? host : undefined,
+            rejectUnauthorized: false,
+            minVersion: 'TLSv1',
+            ciphers: 'DEFAULT:@SECLEVEL=0',
+            timeout: timeoutMs,
+          })
         : net.connect({ host, port, timeout: timeoutMs });
 
       this.socket = sock;
-      const onError = (err: Error) => {
+
+      const failConnect = (err: Error) => {
+        if (settled) return;
+        settled = true;
+        sock.setTimeout(0);
         sock.destroy();
-        reject(err);
+        reject(this.formatSocketError(err));
       };
-      sock.once('error', onError);
-      sock.once('timeout', () => onError(new Error('RouterOS API connection timeout')));
+
+      const onTimeout = () => {
+        failConnect(
+          new Error(
+            `TCP connection timeout to ${this.targetLabel} (check public IP, firewall input rule, or NAT port forwarding)`
+          )
+        );
+      };
+
+      sock.once('error', failConnect);
+      sock.once('timeout', onTimeout);
       sock.once(useTls ? 'secureConnect' : 'connect', () => {
-        sock.removeListener('error', onError);
+        if (settled) return;
+        settled = true;
+        sock.removeListener('error', failConnect);
+        sock.removeListener('timeout', onTimeout);
+        sock.setTimeout(0);
+
         sock.on('data', (chunk) => this.handleData(chunk));
         sock.on('error', (err) => {
           if (this.pendingReject) {
-            this.pendingReject(err);
+            const rej = this.pendingReject;
             this.pendingResolve = null;
             this.pendingReject = null;
+            rej(this.formatSocketError(err));
+          }
+        });
+        sock.on('close', () => {
+          if (!this.receivedAnySentence) {
+            this.closedImmediately = true;
+          }
+          if (this.pendingReject) {
+            const rej = this.pendingReject;
+            this.pendingResolve = null;
+            this.pendingReject = null;
+            const err = new Error(
+              `Connection closed by ${this.targetLabel} (verify MikroTik /ip/service 'available-from' allowlist or API vs API-SSL mode)`
+            );
+            (err as Error & { code?: string }).code = 'ROUTEROS_CONN_CLOSED';
+            rej(err);
           }
         });
         resolve();
@@ -159,7 +251,79 @@ class RouterOsApiClient {
     });
   }
 
+  private formatSocketError(err: Error): Error {
+    const code = (err as NodeJS.ErrnoException).code || '';
+    const msg = err.message || 'Socket error';
+    if (code === 'ECONNREFUSED') {
+      return new Error(
+        `Connection refused on ${this.targetLabel} (enable /ip/service api on this port and check firewall)`
+      );
+    }
+    if (code === 'ETIMEDOUT') {
+      return new Error(
+        `Connection timed out to ${this.targetLabel} (firewall drop or unreachable public IP)`
+      );
+    }
+    if (code === 'EHOSTUNREACH' || code === 'ENETUNREACH') {
+      return new Error(`Host unreachable at ${this.targetLabel} (${code})`);
+    }
+    if (code === 'ECONNRESET' || /socket disconnected before secure TLS|wrong version number|packet length too long|ssl routines/i.test(msg)) {
+      const tlsErr = new Error(
+        `TLS handshake failed on ${this.targetLabel}. If this port uses plain RouterOS API, switch protocol from API-SSL to RouterOS API.`
+      );
+      (tlsErr as Error & { code?: string }).code = 'ROUTEROS_TLS_MISMATCH';
+      return tlsErr;
+    }
+    return err;
+  }
+
   private handleData(chunk: Buffer): void {
+    // Detect TLS record header when plaintext RouterOS API was selected against an API-SSL port
+    if (
+      !this.useTls &&
+      this.buffer.length === 0 &&
+      this.currentSentences.length === 0 &&
+      this.currentWords.length === 0 &&
+      chunk.length >= 3 &&
+      (chunk[0] === 0x15 || chunk[0] === 0x16) &&
+      chunk[1] === 0x03
+    ) {
+      if (this.pendingReject) {
+        const rej = this.pendingReject;
+        this.pendingResolve = null;
+        this.pendingReject = null;
+        const tlsErr = new Error(
+          `Remote port ${this.targetLabel} responded with TLS/SSL. Switch protocol to MikroTik RouterOS API-SSL.`
+        );
+        (tlsErr as Error & { code?: string }).code = 'ROUTEROS_TLS_MISMATCH';
+        rej(tlsErr);
+      }
+      return;
+    }
+
+    // Detect wrong service port (HTTP/www or SSH banner instead of RouterOS binary API)
+    if (this.buffer.length === 0 && this.currentSentences.length === 0 && this.currentWords.length === 0) {
+      const head = chunk.subarray(0, 16).toString('utf8');
+      if (/^HTTP\/1\.[01]/i.test(head)) {
+        if (this.pendingReject) {
+          const rej = this.pendingReject;
+          this.pendingResolve = null;
+          this.pendingReject = null;
+          rej(new Error(`Port ${this.targetLabel} merespons HTTP (WebFig/REST), bukan RouterOS Binary API (port 8728/8729/custom api).`));
+        }
+        return;
+      }
+      if (/^SSH-/i.test(head)) {
+        if (this.pendingReject) {
+          const rej = this.pendingReject;
+          this.pendingResolve = null;
+          this.pendingReject = null;
+          rej(new Error(`Port ${this.targetLabel} adalah port SSH, bukan RouterOS API.`));
+        }
+        return;
+      }
+    }
+
     this.buffer = Buffer.concat([this.buffer, chunk]);
     while (this.buffer.length > 0) {
       const first = this.buffer[0];
@@ -178,11 +342,21 @@ class RouterOsApiClient {
         offset = 3;
       } else if ((first & 0xf0) === 0xe0) {
         if (this.buffer.length < 4) return;
-        len = ((first & ~0xf0) << 24) + (this.buffer[1] << 16) + (this.buffer[2] << 8) + this.buffer[3];
+        len =
+          ((first & ~0xe0) * 0x1000000 +
+            (this.buffer[1] << 16) +
+            (this.buffer[2] << 8) +
+            this.buffer[3]) >>>
+          0;
         offset = 4;
       } else {
         if (this.buffer.length < 5) return;
-        len = (this.buffer[1] << 24) + (this.buffer[2] << 16) + (this.buffer[3] << 8) + this.buffer[4];
+        len =
+          (this.buffer[1] * 0x1000000 +
+            (this.buffer[2] << 16) +
+            (this.buffer[3] << 8) +
+            this.buffer[4]) >>>
+          0;
         offset = 5;
       }
 
@@ -192,24 +366,31 @@ class RouterOsApiClient {
 
       if (len === 0) {
         if (this.currentWords.length > 0) {
+          this.receivedAnySentence = true;
           this.currentSentences.push(this.currentWords);
           const tag = this.currentWords[0];
           this.currentWords = [];
           if (tag === '!done' || tag === '!trap' || tag === '!fatal') {
-            if (tag === '!done' && this.pendingResolve) {
+            if (tag === '!done') {
               const res = this.currentSentences;
               this.currentSentences = [];
-              const cb = this.pendingResolve;
-              this.pendingResolve = null;
-              this.pendingReject = null;
-              cb(res);
-            } else if ((tag === '!trap' || tag === '!fatal') && this.pendingReject) {
-              const msg = this.currentSentences.flat().find((w) => w.startsWith('=message='))?.slice(9) || 'RouterOS API error';
+              if (this.pendingResolve) {
+                const cb = this.pendingResolve;
+                this.pendingResolve = null;
+                this.pendingReject = null;
+                cb(res);
+              }
+            } else {
+              const msg =
+                this.currentSentences.flat().find((w) => w.startsWith('=message='))?.slice(9) ||
+                'RouterOS API error';
               this.currentSentences = [];
-              const rej = this.pendingReject;
-              this.pendingResolve = null;
-              this.pendingReject = null;
-              rej(new Error(msg));
+              if (this.pendingReject) {
+                const rej = this.pendingReject;
+                this.pendingResolve = null;
+                this.pendingReject = null;
+                rej(new Error(msg));
+              }
             }
           }
         }
@@ -225,8 +406,8 @@ class RouterOsApiClient {
       const timer = setTimeout(() => {
         this.pendingResolve = null;
         this.pendingReject = null;
-        reject(new Error(`RouterOS command timeout: ${words[0]}`));
-      }, 6000);
+        reject(new Error(`RouterOS command timeout (${words[0]}) on ${this.targetLabel}`));
+      }, 12000);
       this.pendingResolve = (res) => {
         clearTimeout(timer);
         resolve(res);
@@ -275,15 +456,89 @@ class RouterOsApiClient {
   }
 }
 
-async function collectViaRouterOsApi(creds: MikroTikCredentials): Promise<MikroTikTelemetry> {
-  const useTls = creds.protocol === 'routeros_api_ssl';
-  const port = creds.port || (useTls ? 8729 : 8728);
-  const client = new RouterOsApiClient();
-  const warnings: string[] = [];
+export async function connectRouterOsApiWithFallback(params: {
+  host: string;
+  port: number;
+  useTls: boolean;
+  username: string;
+  password: string;
+  timeoutMs?: number;
+}): Promise<{ client: RouterOsApiClient; resolvedUseTls: boolean; usedFallback: boolean }> {
+  const timeoutMs = params.timeoutMs ?? 8000;
+  const tryConnect = async (tlsMode: boolean): Promise<RouterOsApiClient> => {
+    const client = new RouterOsApiClient();
+    try {
+      await client.connect(params.host, params.port, tlsMode, timeoutMs);
+      await client.login(params.username || 'admin', params.password || '');
+      return client;
+    } catch (err) {
+      client.close();
+      throw err;
+    }
+  };
 
   try {
-    await client.connect(creds.host, port, useTls, 5000);
-    await client.login(creds.username || 'admin', creds.password || '');
+    const client = await tryConnect(params.useTls);
+    return { client, resolvedUseTls: params.useTls, usedFallback: false };
+  } catch (primaryErr) {
+    const errCode = (primaryErr as Error & { code?: string })?.code || '';
+    const errMsg = primaryErr instanceof Error ? primaryErr.message : String(primaryErr);
+    const shouldTryOppositeMode =
+      errCode === 'ROUTEROS_CONN_CLOSED' ||
+      errCode === 'ROUTEROS_TLS_MISMATCH' ||
+      /Connection closed by|TLS handshake failed|responded with TLS\/SSL/i.test(errMsg);
+
+    if (!shouldTryOppositeMode) {
+      throw primaryErr;
+    }
+
+    try {
+      const client = await tryConnect(!params.useTls);
+      return { client, resolvedUseTls: !params.useTls, usedFallback: true };
+    } catch (secondaryErr) {
+      const secCode = (secondaryErr as Error & { code?: string })?.code || '';
+      const secMsg = secondaryErr instanceof Error ? secondaryErr.message : String(secondaryErr);
+      const bothClosedOrTls =
+        errCode === 'ROUTEROS_CONN_CLOSED' ||
+        secCode === 'ROUTEROS_CONN_CLOSED' ||
+        /Connection closed by/i.test(errMsg) ||
+        /Connection closed by/i.test(secMsg);
+
+      if (bothClosedOrTls) {
+        const outboundIp = await getServerOutboundPublicIp().catch(() => null);
+        const ipHint = outboundIp
+          ? `Server IP saat ini: ${outboundIp}. Tambahkan IP ini ke MikroTik '/ip service set api address=${outboundIp}' (atau kosongkan 'Available From' agar 0.0.0.0/0 diizinkan lalu batasi via Firewall).`
+          : `Periksa MikroTik '/ip service' kolom 'Available From' (kosongkan atau izinkan IP publik server aplikasi ini).`;
+        throw new Error(
+          `Connection closed by ${params.host}:${params.port} (Plain API & API-SSL ditolak langsung setelah TCP connect). ${ipHint} Pastikan juga port ${params.port} benar-benar mengarah ke service 'api'/'api-ssl' (bukan Winbox/HTTP atau NAT ke IP lokal mati).`
+        );
+      }
+
+      throw primaryErr;
+    }
+  }
+}
+
+async function collectViaRouterOsApi(creds: MikroTikCredentials): Promise<MikroTikTelemetry> {
+  const requestedTls = creds.protocol === 'routeros_api_ssl';
+  const port = creds.port || (requestedTls ? 8729 : 8728);
+  const warnings: string[] = [];
+  const { client, resolvedUseTls, usedFallback } = await connectRouterOsApiWithFallback({
+    host: creds.host,
+    port,
+    useTls: requestedTls,
+    username: creds.username || 'admin',
+    password: creds.password || '',
+    timeoutMs: 8000,
+  });
+
+  if (usedFallback) {
+    warnings.push(
+      `Connected via automatic ${resolvedUseTls ? 'API-SSL (TLS)' : 'Plain RouterOS API'} fallback; update device protocol to match.`
+    );
+  }
+
+  try {
 
     const identityRows = await client.command(['/system/identity/print']);
     const resourceRows = await client.command(['/system/resource/print']);

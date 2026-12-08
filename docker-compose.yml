@@ -39,7 +39,7 @@ services:
       - NET_RAW
     environment:
       NODE_ENV: production
-      PORT: 3000
+      PORT: 2999
       DB_CLIENT: postgres
       PGHOST: postgres
       PGPORT: 5432

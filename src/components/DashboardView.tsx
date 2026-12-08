@@ -420,7 +420,7 @@ export function DashboardView() {
               }
             />
           ) : (
-            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-px bg-slate-200 dark:bg-slate-800 rounded-md overflow-hidden border border-slate-200 dark:border-slate-800">
+            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-px bg-slate-200 dark:bg-slate-800 rounded-md overflow-hidden border border-slate-200 dark:border-slate-800">
               {latencyTargets.map((t) => (
                 <button
                   key={t.id}

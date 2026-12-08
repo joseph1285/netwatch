@@ -10,7 +10,33 @@ export interface AuthUser {
 }
 
 export type TimeRange = '15m' | '1h' | '6h' | '24h' | '7d' | '30d';
-export type NavSection = 'dashboard' | 'devices' | 'latency' | 'pppoe' | 'topology' | 'alerts' | 'admin';
+export type NavSection =
+  | 'billing-dashboard-utama'
+  | 'billing-dashboard-billing'
+  | 'billing-customers'
+  | 'billing-customer-add'
+  | 'billing-packages'
+  | 'billing-invoices'
+  | 'billing-payments'
+  | 'billing-finance'
+  | 'billing-wa-bulk'
+  | 'billing-set-whatsapp'
+  | 'billing-set-mikrotik'
+  | 'billing-set-radius'
+  | 'billing-set-isolir'
+  | 'billing-set-system'
+  | 'billing-set-branding'
+  | 'billing-set-backup'
+  | 'billing-set-update'
+  | 'billing-hapus-data'
+  | 'billing-setting-bill'
+  | 'dashboard'
+  | 'devices'
+  | 'latency'
+  | 'pppoe'
+  | 'topology'
+  | 'alerts'
+  | 'admin';
 
 export type DashboardWidgetKey =
   | 'externalLatency'
@@ -82,16 +108,24 @@ interface AppState {
   theme: 'dark' | 'light';
   timeRange: TimeRange;
   activeNav: NavSection;
+  sidebarCollapsed: boolean;
   selectedDeviceId: number | null;
+  selectedCustomerId: number | null;
+  selectedInvoiceId: number | null;
   wsConnected: boolean;
   dashboardWidgets: DashboardWidgetVisibility;
   setAuth: (token: string, user: AuthUser) => void;
   clearAuth: () => void;
   toggleTheme: () => void;
+  toggleSidebar: () => void;
   setTimeRange: (range: TimeRange) => void;
   setActiveNav: (nav: NavSection) => void;
   openDeviceDetail: (id: number) => void;
   closeDeviceDetail: () => void;
+  openCustomerDetail: (id: number) => void;
+  closeCustomerDetail: () => void;
+  openInvoiceDetail: (id: number) => void;
+  closeInvoiceDetail: () => void;
   setWsConnected: (connected: boolean) => void;
   toggleDashboardWidget: (key: DashboardWidgetKey) => void;
   setAllDashboardWidgets: (visible: boolean) => void;
@@ -105,11 +139,22 @@ export const useAppStore = create<AppState>((set) => ({
   theme: 'dark',
   timeRange: '1h',
   activeNav: 'dashboard',
+  sidebarCollapsed: false,
   selectedDeviceId: null,
+  selectedCustomerId: null,
+  selectedInvoiceId: null,
   wsConnected: false,
   dashboardWidgets: loadDashboardWidgets(),
   setAuth: (token, user) => set({ token, user }),
-  clearAuth: () => set({ token: null, user: null, wsConnected: false, selectedDeviceId: null }),
+  clearAuth: () =>
+    set({
+      token: null,
+      user: null,
+      wsConnected: false,
+      selectedDeviceId: null,
+      selectedCustomerId: null,
+      selectedInvoiceId: null,
+    }),
   toggleTheme: () =>
     set((state) => {
       const next = state.theme === 'dark' ? 'light' : 'dark';
@@ -118,10 +163,21 @@ export const useAppStore = create<AppState>((set) => ({
       }
       return { theme: next };
     }),
+  toggleSidebar: () => set((state) => ({ sidebarCollapsed: !state.sidebarCollapsed })),
   setTimeRange: (timeRange) => set({ timeRange }),
-  setActiveNav: (activeNav) => set({ activeNav, selectedDeviceId: null }),
+  setActiveNav: (activeNav) =>
+    set({
+      activeNav,
+      selectedDeviceId: null,
+      selectedCustomerId: null,
+      selectedInvoiceId: null,
+    }),
   openDeviceDetail: (selectedDeviceId) => set({ activeNav: 'devices', selectedDeviceId }),
   closeDeviceDetail: () => set({ selectedDeviceId: null }),
+  openCustomerDetail: (selectedCustomerId) => set({ activeNav: 'billing-customers', selectedCustomerId }),
+  closeCustomerDetail: () => set({ selectedCustomerId: null }),
+  openInvoiceDetail: (selectedInvoiceId) => set({ activeNav: 'billing-invoices', selectedInvoiceId }),
+  closeInvoiceDetail: () => set({ selectedInvoiceId: null }),
   setWsConnected: (wsConnected) => set({ wsConnected }),
   toggleDashboardWidget: (key) =>
     set((state) => {

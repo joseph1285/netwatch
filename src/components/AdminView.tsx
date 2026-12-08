@@ -49,7 +49,7 @@ export function AdminView() {
   const [email, setEmail] = useState('');
   const [fullName, setFullName] = useState('');
   const [password, setPassword] = useState('');
-  const [role, setRole] = useState('operator');
+  const [role, setRole] = useState('admin');
   const [userError, setUserError] = useState('');
 
   const [settingDraft, setSettingDraft] = useState<Record<string, string>>({});
@@ -161,7 +161,7 @@ export function AdminView() {
         <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
           <Panel className="lg:col-span-2 overflow-hidden">
             <div className="p-4 border-b border-slate-200 dark:border-slate-800 text-sm font-semibold">
-              Operator Accounts
+              Operator &amp; Billing Staff Accounts
             </div>
             <table className="w-full text-left text-xs">
               <thead>
@@ -200,7 +200,7 @@ export function AdminView() {
           <Panel className="p-4 space-y-3">
             <div className="flex items-center gap-2 text-sm font-semibold">
               <UserPlus className="h-4 w-4 text-blue-500" />
-              <span>Create Operator</span>
+              <span>Create Account</span>
             </div>
             {userError && (
               <div className="text-xs text-red-500">{userError}</div>
@@ -228,9 +228,13 @@ export function AdminView() {
               placeholder="Password (min 8 chars)"
             />
             <Select value={role} onChange={(e) => setRole(e.target.value)}>
-              <option value="super_admin">super_admin (Full Control)</option>
-              <option value="operator">operator (Devices &amp; Alerts)</option>
-              <option value="viewer">viewer (Read-Only NOC)</option>
+              <option value="super_admin">super_admin (Full Control &amp; Hapus Data)</option>
+              <option value="admin">admin (Operasional Billing &amp; Pelanggan)</option>
+              <option value="keuangan">keuangan (Invoice, Pembayaran &amp; Kas)</option>
+              <option value="customer_service">customer_service (Pelanggan, WA &amp; Tagihan)</option>
+              <option value="teknisi">teknisi (NOC, MikroTik &amp; RADIUS)</option>
+              <option value="operator">operator (NOC Devices &amp; Alerts)</option>
+              <option value="viewer">viewer (Read-Only Dashboard)</option>
             </Select>
             <Button
               className="w-full"

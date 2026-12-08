@@ -1,6 +1,7 @@
 import { Router } from 'express';
+import net from 'node:net';
 import { db } from '../db/index.ts';
-import { encryptSecret, isValidTargetHost } from '../crypto.ts';
+import { encryptSecret, decryptSecret, isValidTargetHost } from '../crypto.ts';
 import {
   requireAuth,
   requirePermission,
@@ -8,12 +9,45 @@ import {
   type AuthenticatedRequest,
 } from '../middleware/auth.ts';
 import { runIcmpPing } from '../collectors/icmp.ts';
-import { collectMikroTikMetrics } from '../collectors/mikrotik.ts';
+import { collectMikroTikMetrics, getServerOutboundPublicIp } from '../collectors/mikrotik.ts';
 import { collectLinuxMetrics } from '../collectors/linux.ts';
 import { scheduler } from '../engine/scheduler.ts';
 
 const router = Router();
 router.use(requireAuth);
+
+function normalizeHostAndPort(rawHost: unknown, rawPort: unknown): { host: string; portInput: unknown } {
+  let host = String(rawHost || '').trim().replace(/^https?:\/\//i, '').replace(/\/.*$/, '').trim();
+  let portInput = rawPort;
+  if (net.isIP(host) === 0) {
+    const m = host.match(/^([^:\[\]]+):(\d{1,5})$/);
+    if (m) {
+      host = m[1].trim();
+      if (portInput === undefined || portInput === null || portInput === '' || Number(portInput) === 0) {
+        portInput = m[2];
+      }
+    }
+  }
+  return { host, portInput };
+}
+
+function defaultPortForProtocol(protocol: string): number | undefined {
+  switch (protocol) {
+    case 'routeros_api':
+      return 8728;
+    case 'routeros_api_ssl':
+      return 8729;
+    case 'snmp_v2c':
+    case 'snmp_v3':
+      return 161;
+    case 'node_exporter':
+      return 9100;
+    case 'ssh':
+      return 22;
+    default:
+      return undefined;
+  }
+}
 
 function parsePortInput(raw: unknown): { ok: true; port: number } | { ok: false; error: string } {
   if (raw === undefined || raw === null || raw === '' || Number(raw) === 0) {
@@ -127,10 +161,11 @@ router.get('/devices', async (req, res) => {
 // Live Connection Test (before or after saving)
 router.post('/devices/test-connection', requirePermission('devices:write'), async (req, res) => {
   try {
-    const host = String(req.body?.managementIp || '').trim();
+    const { host, portInput } = normalizeHostAndPort(req.body?.managementIp, req.body?.port);
     const deviceType = String(req.body?.deviceType || 'linux_server');
     const protocol = String(req.body?.monitoringProtocol || 'icmp');
-    const parsedPort = parsePortInput(req.body?.port);
+    const deviceId = req.body?.id ? Number(req.body.id) : null;
+    const parsedPort = parsePortInput(portInput);
     if (!parsedPort.ok) {
       res.status(400).json({ error: parsedPort.error });
       return;
@@ -142,10 +177,37 @@ router.post('/devices/test-connection', requirePermission('devices:write'), asyn
       return;
     }
 
+    // Load stored encrypted secrets if testing an existing device with blank password fields
+    let storedCred: Record<string, string> | null = null;
+    if (deviceId && Number.isFinite(deviceId)) {
+      storedCred = await db.queryOne<Record<string, string>>(
+        'SELECT * FROM device_credentials WHERE device_id = $1',
+        [deviceId]
+      );
+    }
+
+    const password =
+      req.body?.password ||
+      (storedCred?.encrypted_password ? decryptSecret(storedCred.encrypted_password) : undefined);
+    const privateKey =
+      req.body?.privateKey ||
+      (storedCred?.encrypted_private_key ? decryptSecret(storedCred.encrypted_private_key) : undefined);
+    const snmpCommunity =
+      req.body?.snmpCommunity ||
+      (storedCred?.encrypted_snmp_community ? decryptSecret(storedCred.encrypted_snmp_community) : undefined);
+    const snmpV3AuthPass =
+      req.body?.snmpV3AuthPass ||
+      (storedCred?.encrypted_snmp_v3_auth_pass ? decryptSecret(storedCred.encrypted_snmp_v3_auth_pass) : undefined);
+    const snmpV3PrivPass =
+      req.body?.snmpV3PrivPass ||
+      (storedCred?.encrypted_snmp_v3_priv_pass ? decryptSecret(storedCred.encrypted_snmp_v3_priv_pass) : undefined);
+
+    const effectiveFallbackPort = port > 0 ? port : defaultPortForProtocol(protocol);
     const ping = await runIcmpPing(host, {
       count: 2,
-      timeoutMs: Number(req.body?.pingTimeoutMs || 2000),
-      fallbackPort: port || undefined,
+      timeoutMs: Number(req.body?.pingTimeoutMs || 2500),
+      fallbackPort: effectiveFallbackPort,
+      allowTcpFallback: protocol !== 'icmp',
     });
 
     let collectorOk = ping.reachable;
@@ -161,10 +223,10 @@ router.post('/devices/test-connection', requirePermission('devices:write'), asyn
               ? protocol
               : 'node_exporter'),
             port: port || undefined,
-            username: req.body?.username,
-            password: req.body?.password,
-            privateKey: req.body?.privateKey,
-            nodeExporterUrl: req.body?.nodeExporterUrl,
+            username: req.body?.username || storedCred?.username || undefined,
+            password,
+            privateKey,
+            nodeExporterUrl: req.body?.nodeExporterUrl || storedCred?.node_exporter_url || undefined,
           });
           collectorOk = true;
           collectorDetails = {
@@ -180,14 +242,14 @@ router.post('/devices/test-connection', requirePermission('devices:write'), asyn
             host,
             protocol: (protocol as 'routeros_api' | 'routeros_api_ssl' | 'snmp_v2c' | 'snmp_v3'),
             port: port || undefined,
-            username: req.body?.username,
-            password: req.body?.password,
-            snmpCommunity: req.body?.snmpCommunity,
+            username: req.body?.username || storedCred?.username || undefined,
+            password,
+            snmpCommunity,
             snmpV3SecurityLevel: req.body?.snmpV3SecurityLevel,
             snmpV3AuthProto: req.body?.snmpV3AuthProto,
-            snmpV3AuthPass: req.body?.snmpV3AuthPass,
+            snmpV3AuthPass,
             snmpV3PrivProto: req.body?.snmpV3PrivProto,
-            snmpV3PrivPass: req.body?.snmpV3PrivPass,
+            snmpV3PrivPass,
           });
           collectorOk = true;
           collectorDetails = {
@@ -208,11 +270,17 @@ router.post('/devices/test-connection', requirePermission('devices:write'), asyn
       }
     }
 
+    const serverOutboundIp =
+      !collectorOk && deviceType.startsWith('mikrotik')
+        ? await getServerOutboundPublicIp().catch(() => null)
+        : null;
+
     res.json({
       ping,
       collectorOk,
       collectorDetails,
       collectorError,
+      serverOutboundIp,
     });
   } catch (err) {
     console.error('Test connection error:', err);
@@ -225,7 +293,7 @@ router.post('/devices', requirePermission('devices:write'), async (req: Authenti
   try {
     const b = req.body || {};
     const deviceName = String(b.deviceName || '').trim();
-    const managementIp = String(b.managementIp || '').trim();
+    const { host: managementIp, portInput } = normalizeHostAndPort(b.managementIp, b.port);
     const deviceType = String(b.deviceType || 'mikrotik_router');
 
     if (!deviceName || !isValidTargetHost(managementIp)) {
@@ -246,7 +314,7 @@ router.post('/devices', requirePermission('devices:write'), async (req: Authenti
 
     const protocol = String(b.monitoringProtocol || 'icmp');
 
-    const parsedPort = parsePortInput(b.port);
+    const parsedPort = parsePortInput(portInput);
     if (!parsedPort.ok) {
       res.status(400).json({ error: parsedPort.error });
       return;
@@ -492,13 +560,17 @@ router.put('/devices/:id', requirePermission('devices:write'), async (req: Authe
     }
 
     const b = req.body || {};
-    if (b.managementIp && !isValidTargetHost(String(b.managementIp))) {
+    const normalizedUpdate = b.managementIp
+      ? normalizeHostAndPort(b.managementIp, b.port)
+      : { host: '', portInput: b.port };
+
+    if (b.managementIp && !isValidTargetHost(normalizedUpdate.host)) {
       res.status(400).json({ error: 'Invalid IP address or hostname' });
       return;
     }
 
-    const parsedPort = parsePortInput(b.port);
-    if (b.port !== undefined && !parsedPort.ok) {
+    const parsedPort = parsePortInput(normalizedUpdate.portInput);
+    if (normalizedUpdate.portInput !== undefined && !parsedPort.ok) {
       res.status(400).json({ error: parsedPort.error });
       return;
     }
@@ -530,7 +602,7 @@ router.put('/devices/:id', requirePermission('devices:write'), async (req: Authe
         b.groupId !== undefined ? (b.groupId ? Number(b.groupId) : null) : null,
         b.deviceName ?? '',
         b.hostname ?? '',
-        b.managementIp ?? '',
+        normalizedUpdate.host,
         b.macAddress ?? '',
         b.vendor ?? '',
         b.model ?? '',
@@ -555,7 +627,7 @@ router.put('/devices/:id', requirePermission('devices:write'), async (req: Authe
       'SELECT * FROM device_credentials WHERE device_id = $1',
       [id]
     );
-    const nextPort = b.port !== undefined && parsedPort.ok ? parsedPort.port : null;
+    const nextPort = normalizedUpdate.portInput !== undefined && parsedPort.ok ? parsedPort.port : null;
     if (currCred) {
       await db.run(
         `UPDATE device_credentials

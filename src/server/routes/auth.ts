@@ -41,6 +41,30 @@ router.get('/status', async (_req, res) => {
   }
 });
 
+router.get('/branding', async (_req, res) => {
+  try {
+    const row = await db.queryOne<{
+      isp_name: string;
+      billing_title: string;
+      isp_logo_data_url: string;
+      footer_text: string;
+    }>('SELECT isp_name, billing_title, isp_logo_data_url, footer_text FROM billing_settings WHERE id = 1');
+    res.json({
+      isp_name: row?.isp_name || 'Khalifa Network',
+      billing_title: row?.billing_title || 'Khalifa Billing',
+      isp_logo_data_url: row?.isp_logo_data_url || '',
+      footer_text: row?.footer_text || 'Khalifa Network · Sistem Billing & Monitoring Jaringan',
+    });
+  } catch {
+    res.json({
+      isp_name: 'Khalifa Network',
+      billing_title: 'Khalifa Billing',
+      isp_logo_data_url: '',
+      footer_text: 'Khalifa Network · Sistem Billing & Monitoring Jaringan',
+    });
+  }
+});
+
 router.post('/setup', async (req: AuthenticatedRequest, res) => {
   try {
     const envPass = process.env.NETWATCH_ADMIN_PASSWORD?.trim();

@@ -129,6 +129,11 @@ export function LatencyMonitorView() {
     onSuccess: () => void queryClient.invalidateQueries({ queryKey: ['latency-targets'] }),
   });
 
+  const seedDefaults = useMutation({
+    mutationFn: () => apiFetch('/api/latency-targets/seed-defaults', { method: 'POST' }),
+    onSuccess: () => void queryClient.invalidateQueries({ queryKey: ['latency-targets'] }),
+  });
+
   const targets = data?.targets || [];
   const dnsTargets = targets.filter((t) => t.category === 'dns' && t.latency_ms !== null);
   const socialTargets = targets.filter((t) => t.category === 'social_media' && t.latency_ms !== null);
@@ -203,6 +208,15 @@ export function LatencyMonitorView() {
           >
             <RefreshCw className={`h-3.5 w-3.5 ${probeAll.isPending ? 'animate-spin' : ''}`} />
             Probe All
+          </Button>
+          <Button
+            variant="secondary"
+            size="sm"
+            onClick={() => seedDefaults.mutate()}
+            disabled={seedDefaults.isPending}
+          >
+            <Activity className="h-3.5 w-3.5" />
+            {seedDefaults.isPending ? 'Mengisi...' : 'Isi Target Default'}
           </Button>
           <Button
             size="sm"
@@ -343,9 +357,14 @@ export function LatencyMonitorView() {
             title="No latency targets in this category"
             description="Add a DNS server IP, social media domain, or custom endpoint to begin latency tracking."
             action={
-              <Button size="sm" onClick={() => setShowAddModal(true)}>
-                Add Address / IP
-              </Button>
+              <div className="flex flex-wrap items-center justify-center gap-2">
+                <Button variant="secondary" size="sm" onClick={() => seedDefaults.mutate()} disabled={seedDefaults.isPending}>
+                  Isi Target Default (DNS &amp; Sosmed)
+                </Button>
+                <Button size="sm" onClick={() => setShowAddModal(true)}>
+                  Add Address / IP
+                </Button>
+              </div>
             }
           />
         ) : (
@@ -448,13 +467,46 @@ export function LatencyMonitorView() {
               </div>
             )}
 
+            <div className="space-y-2">
+              <div className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                Preset Cepat (DNS &amp; Sosial Media)
+              </div>
+              <div className="flex flex-wrap gap-1.5">
+                {[
+                  { n: 'Cloudflare DNS', h: '1.1.1.1', c: 'dns' as const, p: '53' },
+                  { n: 'Google DNS', h: '8.8.8.8', c: 'dns' as const, p: '53' },
+                  { n: 'OpenDNS', h: '208.67.222.222', c: 'dns' as const, p: '53' },
+                  { n: 'Facebook', h: 'facebook.com', c: 'social_media' as const, p: '443' },
+                  { n: 'WhatsApp', h: 'web.whatsapp.com', c: 'social_media' as const, p: '443' },
+                  { n: 'YouTube', h: 'youtube.com', c: 'social_media' as const, p: '443' },
+                  { n: 'TikTok', h: 'tiktok.com', c: 'social_media' as const, p: '443' },
+                  { n: 'Instagram', h: 'instagram.com', c: 'social_media' as const, p: '443' },
+                ].map((preset) => (
+                  <button
+                    key={preset.h}
+                    type="button"
+                    onClick={() => {
+                      setName(preset.n);
+                      setHost(preset.h);
+                      setCategory(preset.c);
+                      setPort(preset.p);
+                      setFormError('');
+                    }}
+                    className="px-2 py-1 text-[11px] rounded border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/70 hover:border-sky-500 text-slate-700 dark:text-slate-200 cursor-pointer"
+                  >
+                    {preset.n}
+                  </button>
+                ))}
+              </div>
+            </div>
+
             <div className="space-y-3">
               <div>
                 <label className="block text-xs font-medium mb-1">Target Name *</label>
                 <Input
                   value={name}
                   onChange={(e) => setName(e.target.value)}
-                  placeholder="e.g. Cloudflare Secondary DNS or LinkedIn"
+                  placeholder="e.g. Cloudflare DNS or Facebook"
                 />
               </div>
               <div>
@@ -462,7 +514,7 @@ export function LatencyMonitorView() {
                 <Input
                   value={host}
                   onChange={(e) => setHost(e.target.value)}
-                  placeholder="e.g. 1.0.0.1 or linkedin.com"
+                  placeholder="e.g. 1.1.1.1 or facebook.com"
                 />
               </div>
               <div className="grid grid-cols-2 gap-3">

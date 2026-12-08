@@ -1,0 +1,1122 @@
+import type { Server as SocketIOServer } from 'socket.io';
+import { db } from '../db/index.ts';
+import { executeMikrotikIsolation, getDefaultActiveRouter } from './mikrotikBillingAdapter.ts';
+import { syncCustomerToRadius } from './radiusAdapter.ts';
+import { dispatchViaAdapter, enqueueWhatsAppMessage, renderWaTemplate } from './whatsappGateway.ts';
+
+let billingIo: SocketIOServer | null = null;
+let billingWorkerStarted = false;
+let queueProcessing = false;
+let lastAutoBillingRunDay = '';
+let lastAutoIsolirRunKey = '';
+
+export function formatRupiahServer(amount: number): string {
+  const num = Math.round(Number(amount || 0));
+  return 'Rp ' + num.toLocaleString('id-ID');
+}
+
+export function formatTanggalIndonesiaServer(isoDate: string): string {
+  if (!isoDate) return '-';
+  const d = new Date(isoDate.length === 10 ? `${isoDate}T00:00:00` : isoDate);
+  if (Number.isNaN(d.getTime())) return isoDate;
+  return d.toLocaleDateString('id-ID', {
+    day: 'numeric',
+    month: 'long',
+    year: 'numeric',
+  });
+}
+
+export function formatPeriodeLabel(period: string): string {
+  const [y, m] = period.split('-').map(Number);
+  if (!y || !m) return period;
+  const d = new Date(y, m - 1, 1);
+  return d.toLocaleDateString('id-ID', { month: 'long', year: 'numeric' });
+}
+
+function roundToUnit(value: number, unit: number): { rounded: number; adjustment: number } {
+  if (!unit || unit <= 1) {
+    const r = Math.round(value);
+    return { rounded: r, adjustment: r - value };
+  }
+  const rounded = Math.ceil(value / unit) * unit;
+  return { rounded, adjustment: rounded - Math.round(value) };
+}
+
+export interface BillingSettingsRow {
+  id: number;
+  auto_generate_enabled: number | boolean;
+  generate_day: number;
+  due_day: number;
+  billing_mode: 'start_of_month' | 'installation_date';
+  grace_period_days: number;
+  auto_isolir_enabled: number | boolean;
+  isolir_hour: string;
+  auto_unisolir_enabled: number | boolean;
+  unisolir_schedule: string;
+  holidays_json: string;
+  prorata_enabled: number | boolean;
+  installation_fee_default: number;
+  late_fee_enabled: number | boolean;
+  late_fee_amount: number;
+  tax_percent: number;
+  rounding_unit: number;
+  notify_before_isolir_days: number;
+  isp_name: string;
+  isp_address: string;
+  isp_phone: string;
+  isp_email: string;
+  isp_logo_data_url: string;
+  billing_title: string;
+  footer_text: string;
+}
+
+export async function getBillingSettings(): Promise<BillingSettingsRow> {
+  const row = await db.queryOne<BillingSettingsRow>('SELECT * FROM billing_settings WHERE id = 1');
+  if (row) {
+    return {
+      ...row,
+      billing_title: row.billing_title || 'Khalifa Billing',
+      footer_text: row.footer_text || `${row.isp_name || 'Khalifa Network'} · Sistem Billing & Monitoring Jaringan`,
+    };
+  }
+  return {
+    id: 1,
+    auto_generate_enabled: 1,
+    generate_day: 1,
+    due_day: 10,
+    billing_mode: 'start_of_month',
+    grace_period_days: 2,
+    auto_isolir_enabled: 1,
+    isolir_hour: '01:00',
+    auto_unisolir_enabled: 1,
+    unisolir_schedule: 'realtime',
+    holidays_json: '[]',
+    prorata_enabled: 1,
+    installation_fee_default: 150000,
+    late_fee_enabled: 0,
+    late_fee_amount: 10000,
+    tax_percent: 0,
+    rounding_unit: 100,
+    notify_before_isolir_days: 2,
+    isp_name: 'Khalifa Network',
+    isp_address: 'Jl. Telekomunikasi No. 1, Indonesia',
+    isp_phone: '0812-0000-0000',
+    isp_email: 'billing@khalifanetwork.id',
+    isp_logo_data_url: '',
+    billing_title: 'Khalifa Billing',
+    footer_text: 'Khalifa Network · Sistem Billing & Monitoring Jaringan',
+  };
+}
+
+function emitBillingUpdate(event: string, payload: unknown = {}): void {
+  if (billingIo) {
+    billingIo.emit(event, payload);
+  }
+}
+
+export async function generateInvoicesForPeriod(params: {
+  period: string;
+  customerId?: number;
+  includeInstallationFee?: boolean;
+  sendWhatsapp?: boolean;
+  actor?: string;
+  respectScheduleDay?: boolean;
+}): Promise<{
+  period: string;
+  createdCount: number;
+  skippedDuplicate: number;
+  skippedFreeOrInactive: number;
+  totalBilled: number;
+  createdInvoiceIds: number[];
+}> {
+  const settings = await getBillingSettings();
+  const [yearNum, monthNum] = params.period.split('-').map(Number);
+  if (!yearNum || !monthNum || monthNum < 1 || monthNum > 12) {
+    throw new Error('Format periode harus YYYY-MM (contoh: 2026-12)');
+  }
+
+  const today = new Date();
+  const todayDay = today.getDate();
+  const daysInMonth = new Date(yearNum, monthNum, 0).getDate();
+
+  const customers = await db.query<{
+    id: number;
+    customer_code: string;
+    full_name: string;
+    whatsapp_number: string;
+    installation_date: string;
+    due_day: number;
+    status: string;
+    is_free_customer: number | boolean;
+    custom_discount: number;
+    package_id: number | null;
+    package_name: string | null;
+    package_price: number | null;
+    extra_fee: number | null;
+    installation_fee: number | null;
+    price_override: number | null;
+  }>(
+    `SELECT c.id, c.customer_code, c.full_name, c.whatsapp_number, c.installation_date,
+            c.due_day, c.status, c.is_free_customer, c.custom_discount,
+            cs.package_id, cs.price_override,
+            p.name as package_name, p.price as package_price, p.extra_fee, p.installation_fee
+     FROM customers c
+     LEFT JOIN customer_services cs ON cs.customer_id = c.id AND cs.is_active = 1
+     LEFT JOIN packages p ON p.id = cs.package_id
+     WHERE c.is_deleted = 0
+       AND ($1 IS NULL OR c.id = $1)`,
+    [params.customerId ?? null]
+  );
+
+  let createdCount = 0;
+  let skippedDuplicate = 0;
+  let skippedFreeOrInactive = 0;
+  let totalBilled = 0;
+  const createdInvoiceIds: number[] = [];
+
+  const invoiceTemplateRow = await db.queryOne<{ content: string }>(
+    "SELECT content FROM whatsapp_templates WHERE template_key = 'invoice'"
+  );
+
+  for (const cust of customers) {
+    if (cust.status === 'inactive' || cust.status === 'suspended' || Boolean(cust.is_free_customer) || !cust.package_id) {
+      skippedFreeOrInactive++;
+      continue;
+    }
+
+    // If running in automatic installation_date mode, only generate when customer's install day matches today
+    if (params.respectScheduleDay && settings.billing_mode === 'installation_date' && cust.installation_date) {
+      const instDay = Number(cust.installation_date.slice(8, 10) || 1);
+      const targetDay = Math.min(instDay, daysInMonth);
+      if (todayDay < targetDay) {
+        continue;
+      }
+    }
+
+    const activePeriodKey = `${cust.id}:${params.period}`;
+    const existing = await db.queryOne<{ id: number }>(
+      `SELECT id FROM invoices
+       WHERE active_period_key = $1 AND is_deleted = 0 AND status != 'cancelled'`,
+      [activePeriodKey]
+    );
+    if (existing) {
+      skippedDuplicate++;
+      continue;
+    }
+
+    const basePrice = Number(cust.price_override ?? cust.package_price ?? 0);
+    const extraFee = Number(cust.extra_fee || 0);
+    const discount = Math.max(0, Number(cust.custom_discount || 0));
+
+    // Prorata calculation if installed in this same YYYY-MM and prorata_enabled
+    let prorataAdjustment = 0;
+    let effectivePackagePrice = basePrice;
+    if (Boolean(settings.prorata_enabled) && cust.installation_date && cust.installation_date.startsWith(params.period)) {
+      const installDay = Math.max(1, Math.min(daysInMonth, Number(cust.installation_date.slice(8, 10) || 1)));
+      if (installDay > 1) {
+        const remainingDays = Math.max(1, daysInMonth - installDay + 1);
+        const prorated = Math.round((basePrice * remainingDays) / daysInMonth);
+        prorataAdjustment = prorated - basePrice;
+        effectivePackagePrice = basePrice;
+      }
+    }
+
+    const prevInvCount = await db.queryOne<{ cnt: number }>(
+      'SELECT COUNT(*) as cnt FROM invoices WHERE customer_id = $1 AND is_deleted = 0',
+      [cust.id]
+    );
+    const applyInstallFee =
+      Boolean(params.includeInstallationFee) && (!prevInvCount || Number(prevInvCount.cnt) === 0)
+        ? Number(cust.installation_fee || settings.installation_fee_default || 0)
+        : 0;
+
+    const subtotal = Math.max(0, effectivePackagePrice + prorataAdjustment + extraFee + applyInstallFee - discount);
+    const taxAmount = settings.tax_percent > 0 ? Math.round((subtotal * Number(settings.tax_percent)) / 100) : 0;
+    const rawTotal = subtotal + taxAmount;
+    const { rounded: totalAmount, adjustment: roundingAdj } = roundToUnit(rawTotal, Number(settings.rounding_unit || 1));
+
+    const issueDate = new Date().toISOString().slice(0, 10);
+    const dueDayNum = Math.min(
+      daysInMonth,
+      Math.max(1, Number(cust.due_day || settings.due_day || 10))
+    );
+    const dueDate = `${params.period}-${String(dueDayNum).padStart(2, '0')}`;
+    const periodCompact = params.period.replace('-', '');
+    const invNumber = `INV-${periodCompact}-${String(cust.id).padStart(4, '0')}-${Math.floor(100 + Math.random() * 899)}`;
+
+    const invId = await db.transaction(async () => {
+      // Double check inside tx for race safety
+      const dupInTx = await db.queryOne<{ id: number }>(
+        `SELECT id FROM invoices WHERE active_period_key = $1 AND is_deleted = 0 AND status != 'cancelled'`,
+        [activePeriodKey]
+      );
+      if (dupInTx) return 0;
+
+      // Clear stale cancelled active_period_key if re-generating
+      await db.run(
+        `UPDATE invoices SET active_period_key = NULL WHERE active_period_key = $1 AND (status = 'cancelled' OR is_deleted = 1)`,
+        [activePeriodKey]
+      );
+
+      const ins = await db.run(
+        `INSERT INTO invoices (
+          invoice_number, customer_id, package_id, package_name_snapshot, billing_period,
+          active_period_key, issue_date, due_date, package_price, extra_fee, prorata_amount,
+          discount_amount, tax_amount, late_fee, rounding_adjustment, total_amount,
+          paid_amount, remaining_amount, status, notes, created_by
+        ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, 0, $14, $15, 0, $15, 'unpaid', '', $16)`,
+        [
+          invNumber,
+          cust.id,
+          cust.package_id,
+          cust.package_name || 'Paket Internet',
+          params.period,
+          activePeriodKey,
+          issueDate,
+          dueDate,
+          effectivePackagePrice,
+          extraFee + applyInstallFee,
+          prorataAdjustment,
+          discount,
+          taxAmount,
+          roundingAdj,
+          totalAmount,
+          params.actor || 'system',
+        ]
+      );
+
+      const newId = ins.lastInsertId;
+      await db.run(
+        `INSERT INTO invoice_items (invoice_id, description, item_type, qty, unit_price, total_price)
+         VALUES ($1, $2, 'subscription', 1, $3, $3)`,
+        [newId, `Langganan ${cust.package_name || 'Internet'} (${formatPeriodeLabel(params.period)})`, effectivePackagePrice]
+      );
+      if (prorataAdjustment !== 0) {
+        await db.run(
+          `INSERT INTO invoice_items (invoice_id, description, item_type, qty, unit_price, total_price)
+           VALUES ($1, 'Penyesuaian Prorata Bulan Pertama', 'prorata', 1, $2, $2)`,
+          [newId, prorataAdjustment]
+        );
+      }
+      if (applyInstallFee > 0) {
+        await db.run(
+          `INSERT INTO invoice_items (invoice_id, description, item_type, qty, unit_price, total_price)
+           VALUES ($1, 'Biaya Pemasangan Baru', 'installation', 1, $2, $2)`,
+          [newId, applyInstallFee]
+        );
+      }
+      if (extraFee > 0) {
+        await db.run(
+          `INSERT INTO invoice_items (invoice_id, description, item_type, qty, unit_price, total_price)
+           VALUES ($1, 'Biaya Tambahan Paket', 'extra', 1, $2, $2)`,
+          [newId, extraFee]
+        );
+      }
+      if (discount > 0) {
+        await db.run(
+          `INSERT INTO invoice_items (invoice_id, description, item_type, qty, unit_price, total_price)
+           VALUES ($1, 'Diskon Pelanggan', 'discount', 1, $2, $2)`,
+          [newId, -discount]
+        );
+      }
+      if (taxAmount > 0) {
+        await db.run(
+          `INSERT INTO invoice_items (invoice_id, description, item_type, qty, unit_price, total_price)
+           VALUES ($1, $2, 'tax', 1, $3, $3)`,
+          [newId, `PPN (${settings.tax_percent}%)`, taxAmount]
+        );
+      }
+
+      // Sync customer payment status if unpaid
+      await db.run(
+        `UPDATE customers SET payment_status = CASE WHEN payment_status = 'overdue' THEN 'overdue' ELSE 'unpaid' END, updated_at = CURRENT_TIMESTAMP WHERE id = $1`,
+        [cust.id]
+      );
+
+      return newId;
+    });
+
+    if (!invId) {
+      skippedDuplicate++;
+      continue;
+    }
+
+    createdCount++;
+    totalBilled += totalAmount;
+    createdInvoiceIds.push(invId);
+
+    if (params.sendWhatsapp && cust.whatsapp_number && invoiceTemplateRow?.content) {
+      const msg = renderWaTemplate(invoiceTemplateRow.content, {
+        nama_pelanggan: cust.full_name,
+        periode: formatPeriodeLabel(params.period),
+        nomor_invoice: invNumber,
+        nama_paket: cust.package_name || 'Paket Internet',
+        total_tagihan: formatRupiahServer(totalAmount),
+        tanggal_jatuh_tempo: formatTanggalIndonesiaServer(dueDate),
+      });
+      await enqueueWhatsAppMessage({
+        customerId: cust.id,
+        invoiceId: invId,
+        phone: cust.whatsapp_number,
+        recipientName: cust.full_name,
+        templateKey: 'invoice',
+        messageBody: msg,
+        attachmentType: 'invoice_pdf',
+      });
+    }
+  }
+
+  emitBillingUpdate('billing:updated', { type: 'invoices_generated', period: params.period, createdCount });
+  return {
+    period: params.period,
+    createdCount,
+    skippedDuplicate,
+    skippedFreeOrInactive,
+    totalBilled,
+    createdInvoiceIds,
+  };
+}
+
+export async function refreshCustomerPaymentStatus(customerId: number): Promise<void> {
+  const counts = await db.queryOne<{
+    overdue_cnt: number;
+    unpaid_cnt: number;
+    partial_cnt: number;
+  }>(
+    `SELECT
+       SUM(CASE WHEN status = 'overdue' THEN 1 ELSE 0 END) as overdue_cnt,
+       SUM(CASE WHEN status = 'unpaid' THEN 1 ELSE 0 END) as unpaid_cnt,
+       SUM(CASE WHEN status = 'partial' THEN 1 ELSE 0 END) as partial_cnt
+     FROM invoices
+     WHERE customer_id = $1 AND is_deleted = 0 AND status IN ('unpaid', 'partial', 'overdue')`,
+    [customerId]
+  );
+
+  let nextStatus: 'paid' | 'unpaid' | 'partial' | 'overdue' = 'paid';
+  if (Number(counts?.overdue_cnt || 0) > 0) nextStatus = 'overdue';
+  else if (Number(counts?.partial_cnt || 0) > 0) nextStatus = 'partial';
+  else if (Number(counts?.unpaid_cnt || 0) > 0) nextStatus = 'unpaid';
+
+  await db.run(
+    'UPDATE customers SET payment_status = $1, updated_at = CURRENT_TIMESTAMP WHERE id = $2',
+    [nextStatus, customerId]
+  );
+}
+
+export async function tryAutoUnisolateCustomer(
+  customerId: number,
+  actor: string,
+  triggerType: 'auto' | 'manual'
+): Promise<{ unisolated: boolean; reason: string }> {
+  const settings = await getBillingSettings();
+  const cust = await db.queryOne<{
+    id: number;
+    full_name: string;
+    whatsapp_number: string;
+    status: string;
+  }>('SELECT id, full_name, whatsapp_number, status FROM customers WHERE id = $1 AND is_deleted = 0', [customerId]);
+
+  if (!cust) return { unisolated: false, reason: 'Pelanggan tidak ditemukan' };
+  if (cust.status !== 'isolated') {
+    return { unisolated: false, reason: 'Pelanggan tidak sedang terisolir' };
+  }
+
+  if (triggerType === 'auto' && !Boolean(settings.auto_unisolir_enabled)) {
+    return { unisolated: false, reason: 'Auto-unisolir dinonaktifkan pada Setting Bill' };
+  }
+
+  // CRITICAL BUSINESS RULE:
+  // Do NOT open isolation just because one invoice is paid if OTHER isolir-eligible overdue/unpaid past-due invoices still exist!
+  const todayStr = new Date().toISOString().slice(0, 10);
+  const graceDays = Number(settings.grace_period_days || 0);
+  const cutoffDate = new Date(Date.now() - graceDays * 86400000).toISOString().slice(0, 10);
+
+  const blockingInvoices = await db.query<{ id: number; invoice_number: string; due_date: string }>(
+    `SELECT id, invoice_number, due_date
+     FROM invoices
+     WHERE customer_id = $1
+       AND is_deleted = 0
+       AND status IN ('unpaid', 'partial', 'overdue')
+       AND remaining_amount > 0
+       AND (status = 'overdue' OR due_date <= $2)`,
+    [customerId, cutoffDate <= todayStr ? cutoffDate : todayStr]
+  );
+
+  if (triggerType === 'auto' && blockingInvoices.length > 0) {
+    return {
+      unisolated: false,
+      reason: `Masih terdapat ${blockingInvoices.length} tagihan lain yang belum lunas (${blockingInvoices.map((b) => b.invoice_number).join(', ')})`,
+    };
+  }
+
+  const svc = await db.queryOne<{
+    router_id: number | null;
+    service_type: 'pppoe' | 'hotspot' | 'static_ip';
+    pppoe_username: string;
+    ip_address: string;
+    mikrotik_profile: string | null;
+    radius_group: string | null;
+  }>(
+    `SELECT cs.router_id, cs.service_type, cs.pppoe_username, cs.ip_address, p.mikrotik_profile, p.radius_group
+     FROM customer_services cs
+     LEFT JOIN packages p ON p.id = cs.package_id
+     WHERE cs.customer_id = $1 AND cs.is_active = 1
+     LIMIT 1`,
+    [customerId]
+  );
+
+  const routerId = svc?.router_id ?? (await getDefaultActiveRouter())?.id ?? null;
+  let execOk = true;
+  let execMethod = 'database_only';
+  let execDetails = 'Status pelanggan diaktifkan kembali';
+
+  if (routerId && svc) {
+    const res = await executeMikrotikIsolation({
+      action: 'unisolate',
+      routerId,
+      serviceType: svc.service_type || 'pppoe',
+      pppoeUsername: svc.pppoe_username || '',
+      ipAddress: svc.ip_address || '',
+      normalProfileOverride: svc.mikrotik_profile || undefined,
+    });
+    execOk = res.ok;
+    execMethod = res.method;
+    execDetails = res.details;
+  }
+
+  if (svc?.pppoe_username) {
+    await syncCustomerToRadius({
+      customerId,
+      username: svc.pppoe_username,
+      groupName: svc.radius_group || svc.mikrotik_profile || 'default',
+      ipAddress: svc.ip_address,
+      isolated: !execOk,
+    });
+  }
+
+  await db.run(
+    `INSERT INTO isolation_logs (customer_id, router_id, action, method, trigger_type, status, reason, details, executed_by)
+     VALUES ($1, $2, 'unisolate', $3, $4, $5, $6, $7, $8)`,
+    [
+      customerId,
+      routerId,
+      execMethod,
+      triggerType,
+      execOk ? 'success' : 'failed',
+      triggerType === 'auto' ? 'Seluruh tagihan syarat isolir telah lunas' : 'Pembukaan isolir manual oleh admin',
+      execDetails,
+      actor,
+    ]
+  );
+
+  if (execOk) {
+    await db.run(`UPDATE customers SET status = 'active', updated_at = CURRENT_TIMESTAMP WHERE id = $1`, [customerId]);
+
+    if (cust.whatsapp_number) {
+      const tpl = await db.queryOne<{ content: string }>(
+        "SELECT content FROM whatsapp_templates WHERE template_key = 'unisolir'"
+      );
+      if (tpl?.content) {
+        const msg = renderWaTemplate(tpl.content, { nama_pelanggan: cust.full_name });
+        await enqueueWhatsAppMessage({
+          customerId,
+          phone: cust.whatsapp_number,
+          recipientName: cust.full_name,
+          templateKey: 'unisolir',
+          messageBody: msg,
+        });
+      }
+    }
+  }
+
+  emitBillingUpdate('billing:updated', { type: 'unisolated', customerId, ok: execOk });
+  return { unisolated: execOk, reason: execDetails };
+}
+
+export async function isolateCustomerNow(params: {
+  customerId: number;
+  triggerType: 'auto' | 'manual';
+  reason: string;
+  actor: string;
+  invoiceForNotify?: { id: number; invoice_number: string; billing_period: string; total_amount: number; remaining_amount: number } | null;
+}): Promise<{ ok: boolean; details: string; rolledBack: boolean }> {
+  const cust = await db.queryOne<{
+    id: number;
+    full_name: string;
+    whatsapp_number: string;
+    status: string;
+    isolir_exempt: number | boolean;
+    is_free_customer: number | boolean;
+  }>('SELECT * FROM customers WHERE id = $1 AND is_deleted = 0', [params.customerId]);
+
+  if (!cust) return { ok: false, details: 'Pelanggan tidak ditemukan', rolledBack: false };
+  if (params.triggerType === 'auto' && (Boolean(cust.isolir_exempt) || Boolean(cust.is_free_customer))) {
+    return { ok: false, details: 'Pelanggan memiliki pengecualian isolir / pelanggan gratis', rolledBack: false };
+  }
+
+  const svc = await db.queryOne<{
+    router_id: number | null;
+    service_type: 'pppoe' | 'hotspot' | 'static_ip';
+    pppoe_username: string;
+    ip_address: string;
+    mikrotik_isolir_profile: string | null;
+  }>(
+    `SELECT cs.router_id, cs.service_type, cs.pppoe_username, cs.ip_address, p.mikrotik_isolir_profile
+     FROM customer_services cs
+     LEFT JOIN packages p ON p.id = cs.package_id
+     WHERE cs.customer_id = $1 AND cs.is_active = 1
+     LIMIT 1`,
+    [params.customerId]
+  );
+
+  const routerId = svc?.router_id ?? (await getDefaultActiveRouter())?.id ?? null;
+  let execOk = true;
+  let rolledBack = false;
+  let execMethod = 'database_only';
+  let execDetails = 'Status pelanggan ditandai terisolir (Router belum terhubung)';
+
+  if (routerId && svc) {
+    const res = await executeMikrotikIsolation({
+      action: 'isolate',
+      routerId,
+      serviceType: svc.service_type || 'pppoe',
+      pppoeUsername: svc.pppoe_username || '',
+      ipAddress: svc.ip_address || '',
+      isolirProfileOverride: svc.mikrotik_isolir_profile || undefined,
+    });
+    execOk = res.ok;
+    rolledBack = res.rolledBack;
+    execMethod = res.method;
+    execDetails = res.details;
+  }
+
+  if (svc?.pppoe_username) {
+    await syncCustomerToRadius({
+      customerId: params.customerId,
+      username: svc.pppoe_username,
+      groupName: 'ISOLIR',
+      ipAddress: svc.ip_address,
+      isolated: execOk,
+    });
+  }
+
+  await db.run(
+    `INSERT INTO isolation_logs (customer_id, router_id, action, method, trigger_type, status, reason, details, executed_by)
+     VALUES ($1, $2, 'isolate', $3, $4, $5, $6, $7, $8)`,
+    [
+      params.customerId,
+      routerId,
+      execMethod,
+      params.triggerType,
+      execOk ? 'success' : rolledBack ? 'rolled_back' : 'failed',
+      params.reason,
+      execDetails,
+      params.actor,
+    ]
+  );
+
+  if (execOk) {
+    await db.run(`UPDATE customers SET status = 'isolated', updated_at = CURRENT_TIMESTAMP WHERE id = $1`, [params.customerId]);
+
+    if (cust.whatsapp_number) {
+      const tpl = await db.queryOne<{ content: string }>(
+        "SELECT content FROM whatsapp_templates WHERE template_key = 'isolir'"
+      );
+      if (tpl?.content) {
+        const inv = params.invoiceForNotify;
+        const msg = renderWaTemplate(tpl.content, {
+          nama_pelanggan: cust.full_name,
+          periode: inv ? formatPeriodeLabel(inv.billing_period) : formatPeriodeLabel(new Date().toISOString().slice(0, 7)),
+          total_tagihan: inv ? formatRupiahServer(inv.remaining_amount || inv.total_amount) : '-',
+          nomor_invoice: inv?.invoice_number || '-',
+        });
+        await enqueueWhatsAppMessage({
+          customerId: params.customerId,
+          invoiceId: inv?.id ?? null,
+          phone: cust.whatsapp_number,
+          recipientName: cust.full_name,
+          templateKey: 'isolir',
+          messageBody: msg,
+        });
+      }
+    }
+  }
+
+  emitBillingUpdate('billing:updated', { type: 'isolated', customerId: params.customerId, ok: execOk });
+  return { ok: execOk, details: execDetails, rolledBack };
+}
+
+export async function recordAndVerifyPayment(params: {
+  customerId: number;
+  invoiceIds?: number[];
+  cashAccountId: number;
+  paymentMethod: 'cash' | 'bank_transfer' | 'qris' | 'va' | 'manual';
+  amount: number;
+  adminFee?: number;
+  status?: 'pending' | 'verified';
+  idempotencyKey?: string;
+  proofFileName?: string;
+  proofDataUrl?: string;
+  notes?: string;
+  paidAt?: string;
+  actor: string;
+}): Promise<{
+  paymentId: number;
+  paymentNumber: string;
+  allocatedInvoices: Array<{ invoiceId: number; invoiceNumber: string; allocated: number; remaining: number }>;
+  unisolirResult: { unisolated: boolean; reason: string } | null;
+  duplicate?: boolean;
+}> {
+  const idemKey = params.idempotencyKey?.trim() || null;
+  if (idemKey) {
+    const existing = await db.queryOne<{ id: number; payment_number: string }>(
+      'SELECT id, payment_number FROM payments WHERE idempotency_key = $1 AND is_deleted = 0',
+      [idemKey]
+    );
+    if (existing) {
+      return {
+        paymentId: existing.id,
+        paymentNumber: existing.payment_number,
+        allocatedInvoices: [],
+        unisolirResult: null,
+        duplicate: true,
+      };
+    }
+  }
+
+  const amount = Math.max(0, Math.round(Number(params.amount || 0)));
+  const adminFee = Math.max(0, Math.round(Number(params.adminFee || 0)));
+  if (amount <= 0) {
+    throw new Error('Nominal pembayaran harus lebih dari Rp 0');
+  }
+
+  const totalPaid = amount + adminFee;
+  const status = params.status || 'verified';
+  const paidAt = params.paidAt || new Date().toISOString().slice(0, 10);
+  const payNum = `PAY-${paidAt.replace(/-/g, '')}-${Math.floor(1000 + Math.random() * 8999)}`;
+
+  const txResult = await db.transaction(async () => {
+    const payIns = await db.run(
+      `INSERT INTO payments (
+        payment_number, idempotency_key, customer_id, cash_account_id, payment_method,
+        amount, admin_fee, total_paid, status, proof_file_name, proof_data_url, notes,
+        paid_at, verified_by, verified_at, created_by
+      ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)`,
+      [
+        payNum,
+        idemKey,
+        params.customerId,
+        params.cashAccountId,
+        params.paymentMethod,
+        amount,
+        adminFee,
+        totalPaid,
+        status,
+        params.proofFileName || '',
+        params.proofDataUrl || '',
+        params.notes || '',
+        paidAt,
+        status === 'verified' ? params.actor : '',
+        status === 'verified' ? new Date().toISOString() : null,
+        params.actor,
+      ]
+    );
+
+    const paymentId = payIns.lastInsertId;
+    const allocatedInvoices: Array<{ invoiceId: number; invoiceNumber: string; allocated: number; remaining: number; period: string }> = [];
+
+    if (status === 'verified') {
+      // Select target invoices (explicit or oldest unpaid/partial/overdue)
+      let targetInvoices = await db.query<{
+        id: number;
+        invoice_number: string;
+        billing_period: string;
+        total_amount: number;
+        paid_amount: number;
+        remaining_amount: number;
+      }>(
+        `SELECT id, invoice_number, billing_period, total_amount, paid_amount, remaining_amount
+         FROM invoices
+         WHERE customer_id = $1 AND is_deleted = 0 AND status IN ('unpaid', 'partial', 'overdue') AND remaining_amount > 0
+         ORDER BY due_date ASC, id ASC`,
+        [params.customerId]
+      );
+
+      if (params.invoiceIds && params.invoiceIds.length > 0) {
+        const allowSet = new Set(params.invoiceIds);
+        targetInvoices = targetInvoices.filter((inv) => allowSet.has(inv.id));
+      }
+
+      let remainingBudget = amount;
+      for (const inv of targetInvoices) {
+        if (remainingBudget <= 0) break;
+        const alloc = Math.min(remainingBudget, Number(inv.remaining_amount));
+        if (alloc <= 0) continue;
+        remainingBudget -= alloc;
+
+        const nextPaid = Number(inv.paid_amount) + alloc;
+        const nextRem = Math.max(0, Number(inv.total_amount) - nextPaid);
+        const nextInvStatus = nextRem === 0 ? 'paid' : 'partial';
+
+        await db.run(
+          `INSERT INTO payment_allocations (payment_id, invoice_id, allocated_amount) VALUES ($1, $2, $3)`,
+          [paymentId, inv.id, alloc]
+        );
+        await db.run(
+          `UPDATE invoices SET paid_amount = $1, remaining_amount = $2, status = $3, updated_at = CURRENT_TIMESTAMP WHERE id = $4`,
+          [nextPaid, nextRem, nextInvStatus, inv.id]
+        );
+        allocatedInvoices.push({
+          invoiceId: inv.id,
+          invoiceNumber: inv.invoice_number,
+          allocated: alloc,
+          remaining: nextRem,
+          period: inv.billing_period,
+        });
+      }
+
+      await db.run(
+        'UPDATE cash_accounts SET balance = balance + $1 WHERE id = $2',
+        [totalPaid, params.cashAccountId]
+      );
+      await refreshCustomerPaymentStatus(params.customerId);
+    }
+
+    return { paymentId, allocatedInvoices };
+  });
+
+  let unisolirResult: { unisolated: boolean; reason: string } | null = null;
+  if (status === 'verified') {
+    const cust = await db.queryOne<{ full_name: string; whatsapp_number: string }>(
+      'SELECT full_name, whatsapp_number FROM customers WHERE id = $1',
+      [params.customerId]
+    );
+    if (cust?.whatsapp_number && txResult.allocatedInvoices.length > 0) {
+      const firstInv = txResult.allocatedInvoices[0];
+      const tpl = await db.queryOne<{ content: string }>(
+        "SELECT content FROM whatsapp_templates WHERE template_key = 'payment'"
+      );
+      if (tpl?.content) {
+        const msg = renderWaTemplate(tpl.content, {
+          nama_pelanggan: cust.full_name,
+          nomor_invoice: txResult.allocatedInvoices.map((i) => i.invoiceNumber).join(', '),
+          periode: formatPeriodeLabel(firstInv.period),
+          jumlah_pembayaran: formatRupiahServer(totalPaid),
+          sisa_tagihan: formatRupiahServer(
+            txResult.allocatedInvoices.reduce((acc, i) => acc + i.remaining, 0)
+          ),
+        });
+        await enqueueWhatsAppMessage({
+          customerId: params.customerId,
+          invoiceId: firstInv.invoiceId,
+          phone: cust.whatsapp_number,
+          recipientName: cust.full_name,
+          templateKey: 'payment',
+          messageBody: msg,
+          attachmentType: 'receipt_pdf',
+        });
+      }
+    }
+
+    unisolirResult = await tryAutoUnisolateCustomer(params.customerId, params.actor, 'auto');
+  }
+
+  emitBillingUpdate('billing:updated', { type: 'payment_recorded', paymentId: txResult.paymentId });
+  return {
+    paymentId: txResult.paymentId,
+    paymentNumber: payNum,
+    allocatedInvoices: txResult.allocatedInvoices.map(({ period: _p, ...rest }) => rest),
+    unisolirResult,
+  };
+}
+
+export async function runAutoIsolirCycle(options: {
+  manual?: boolean;
+  actor?: string;
+} = {}): Promise<{
+  checked: number;
+  isolatedCount: number;
+  skippedHoliday: boolean;
+  details: string[];
+}> {
+  const settings = await getBillingSettings();
+  const todayStr = new Date().toISOString().slice(0, 10);
+
+  // Check holidays if automatic run
+  if (!options.manual) {
+    let holidays: string[] = [];
+    try {
+      holidays = JSON.parse(settings.holidays_json || '[]');
+    } catch {
+      holidays = [];
+    }
+    if (Array.isArray(holidays) && holidays.includes(todayStr)) {
+      return {
+        checked: 0,
+        isolatedCount: 0,
+        skippedHoliday: true,
+        details: [`Lewati auto-isolir karena ${todayStr} terdaftar sebagai hari libur`],
+      };
+    }
+  }
+
+  // Mark overdue invoices past due_date
+  await db.run(
+    `UPDATE invoices SET status = 'overdue', updated_at = CURRENT_TIMESTAMP
+     WHERE is_deleted = 0 AND status IN ('unpaid', 'partial') AND due_date < $1`,
+    [todayStr]
+  );
+
+  // Cutoff date = today - grace_period_days
+  const graceDays = Math.max(0, Number(settings.grace_period_days || 0));
+  const cutoffDate = new Date(Date.now() - graceDays * 86400000).toISOString().slice(0, 10);
+
+  // Pre-isolir reminder notifications
+  const preDays = Math.max(0, Number(settings.notify_before_isolir_days || 2));
+  const reminderTargetDate = new Date(Date.now() + preDays * 86400000).toISOString().slice(0, 10);
+  const preDueRows = await db.query<{
+    invoice_id: number;
+    invoice_number: string;
+    billing_period: string;
+    due_date: string;
+    remaining_amount: number;
+    customer_id: number;
+    full_name: string;
+    whatsapp_number: string;
+  }>(
+    `SELECT i.id as invoice_id, i.invoice_number, i.billing_period, i.due_date, i.remaining_amount,
+            c.id as customer_id, c.full_name, c.whatsapp_number
+     FROM invoices i
+     JOIN customers c ON c.id = i.customer_id
+     WHERE i.is_deleted = 0 AND c.is_deleted = 0 AND c.status = 'active'
+       AND c.isolir_exempt = 0 AND c.is_free_customer = 0
+       AND i.status IN ('unpaid', 'partial') AND i.due_date = $1`,
+    [reminderTargetDate]
+  );
+
+  if (preDueRows.length > 0) {
+    const preTpl = await db.queryOne<{ content: string }>(
+      "SELECT content FROM whatsapp_templates WHERE template_key = 'pre_isolir'"
+    );
+    if (preTpl?.content) {
+      for (const row of preDueRows) {
+        if (!row.whatsapp_number) continue;
+        const msg = renderWaTemplate(preTpl.content, {
+          nama_pelanggan: row.full_name,
+          periode: formatPeriodeLabel(row.billing_period),
+          total_tagihan: formatRupiahServer(row.remaining_amount),
+          nomor_invoice: row.invoice_number,
+          tanggal_jatuh_tempo: formatTanggalIndonesiaServer(row.due_date),
+        });
+        await enqueueWhatsAppMessage({
+          customerId: row.customer_id,
+          invoiceId: row.invoice_id,
+          phone: row.whatsapp_number,
+          recipientName: row.full_name,
+          templateKey: 'pre_isolir',
+          messageBody: msg,
+        });
+      }
+    }
+  }
+
+  // Eligible customers for isolation
+  const candidates = await db.query<{
+    customer_id: number;
+    full_name: string;
+    invoice_id: number;
+    invoice_number: string;
+    billing_period: string;
+    total_amount: number;
+    remaining_amount: number;
+    due_date: string;
+  }>(
+    `SELECT c.id as customer_id, c.full_name,
+            i.id as invoice_id, i.invoice_number, i.billing_period, i.total_amount, i.remaining_amount, i.due_date
+     FROM customers c
+     JOIN invoices i ON i.customer_id = c.id
+     WHERE c.is_deleted = 0
+       AND c.status = 'active'
+       AND c.isolir_exempt = 0
+       AND c.is_free_customer = 0
+       AND i.is_deleted = 0
+       AND i.status IN ('unpaid', 'partial', 'overdue')
+       AND i.remaining_amount > 0
+       AND i.due_date <= $1
+     ORDER BY i.due_date ASC`,
+    [cutoffDate]
+  );
+
+  const seenCustomers = new Set<number>();
+  let isolatedCount = 0;
+  const details: string[] = [];
+
+  for (const cand of candidates) {
+    if (seenCustomers.has(cand.customer_id)) continue;
+    seenCustomers.add(cand.customer_id);
+
+    await refreshCustomerPaymentStatus(cand.customer_id);
+    const res = await isolateCustomerNow({
+      customerId: cand.customer_id,
+      triggerType: options.manual ? 'manual' : 'auto',
+      reason: `Melewati jatuh tempo ${cand.due_date} + masa tenggang ${graceDays} hari (${cand.invoice_number})`,
+      actor: options.actor || 'auto-isolir-scheduler',
+      invoiceForNotify: {
+        id: cand.invoice_id,
+        invoice_number: cand.invoice_number,
+        billing_period: cand.billing_period,
+        total_amount: cand.total_amount,
+        remaining_amount: cand.remaining_amount,
+      },
+    });
+    if (res.ok) {
+      isolatedCount++;
+      details.push(`${cand.full_name}: Diisolir (${cand.invoice_number})`);
+    } else {
+      details.push(`${cand.full_name}: Gagal isolir - ${res.details}`);
+    }
+  }
+
+  return {
+    checked: seenCustomers.size,
+    isolatedCount,
+    skippedHoliday: false,
+    details,
+  };
+}
+
+async function processWhatsAppQueueTick(): Promise<void> {
+  if (queueProcessing) return;
+  queueProcessing = true;
+  try {
+    const nowIso = new Date().toISOString();
+    const job = await db.queryOne<{
+      id: number;
+      payload_json: string;
+      delay_ms: number;
+      attempts: number;
+    }>(
+      `SELECT id, payload_json, delay_ms, attempts
+       FROM notification_queue
+       WHERE status = 'pending' AND (scheduled_at IS NULL OR scheduled_at <= $1)
+       ORDER BY id ASC
+       LIMIT 1`,
+      [nowIso]
+    );
+    if (!job) return;
+
+    await db.run(
+      `UPDATE notification_queue SET status = 'processing', updated_at = CURRENT_TIMESTAMP WHERE id = $1`,
+      [job.id]
+    );
+
+    const payload = JSON.parse(job.payload_json) as { messageId: number };
+    const msg = await db.queryOne<{
+      id: number;
+      recipient_phone: string;
+      message_body: string;
+      status: string;
+      retry_count: number;
+    }>('SELECT id, recipient_phone, message_body, status, retry_count FROM whatsapp_messages WHERE id = $1', [
+      payload.messageId,
+    ]);
+
+    if (!msg || msg.status === 'cancelled') {
+      await db.run(
+        `UPDATE notification_queue SET status = 'stopped', updated_at = CURRENT_TIMESTAMP WHERE id = $1`,
+        [job.id]
+      );
+      return;
+    }
+
+    await db.run(`UPDATE whatsapp_messages SET status = 'sending' WHERE id = $1`, [msg.id]);
+    const sendRes = await dispatchViaAdapter({
+      phone: msg.recipient_phone,
+      message: msg.message_body,
+    });
+
+    if (sendRes.ok) {
+      await db.run(
+        `UPDATE whatsapp_messages SET status = 'sent', error_message = '', sent_at = CURRENT_TIMESTAMP WHERE id = $1`,
+        [msg.id]
+      );
+      await db.run(
+        `UPDATE notification_queue SET status = 'done', last_error = '', updated_at = CURRENT_TIMESTAMP WHERE id = $1`,
+        [job.id]
+      );
+    } else {
+      const nextAttempts = Number(job.attempts || 0) + 1;
+      await db.run(
+        `UPDATE whatsapp_messages SET status = 'failed', error_message = $1, retry_count = $2 WHERE id = $3`,
+        [sendRes.error || 'Gagal mengirim pesan', nextAttempts, msg.id]
+      );
+      await db.run(
+        `UPDATE notification_queue SET status = 'failed', attempts = $1, last_error = $2, updated_at = CURRENT_TIMESTAMP WHERE id = $3`,
+        [nextAttempts, sendRes.error || 'Gagal mengirim pesan', job.id]
+      );
+    }
+
+    emitBillingUpdate('whatsapp:queue_updated', { messageId: msg.id, ok: sendRes.ok });
+
+    // Throttle delay between queued dispatches so server & WA session are protected
+    const waitMs = Math.min(15000, Math.max(400, Number(job.delay_ms || 1500)));
+    await new Promise((r) => setTimeout(r, waitMs));
+  } catch (err) {
+    console.error('[WA Queue Worker] Error:', err);
+  } finally {
+    queueProcessing = false;
+  }
+}
+
+async function runScheduledBillingAndIsolirTick(): Promise<void> {
+  try {
+    const settings = await getBillingSettings();
+    const now = new Date();
+    const todayStr = now.toISOString().slice(0, 10);
+    const currentPeriod = todayStr.slice(0, 7);
+    const currentDay = now.getDate();
+    const hhmm = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
+
+    // 1. Scheduled Auto Invoice Generation
+    if (Boolean(settings.auto_generate_enabled) && lastAutoBillingRunDay !== todayStr) {
+      if (
+        (settings.billing_mode === 'start_of_month' && currentDay >= Number(settings.generate_day || 1)) ||
+        settings.billing_mode === 'installation_date'
+      ) {
+        lastAutoBillingRunDay = todayStr;
+        await generateInvoicesForPeriod({
+          period: currentPeriod,
+          sendWhatsapp: true,
+          actor: 'auto-billing-scheduler',
+          respectScheduleDay: true,
+        });
+      }
+    }
+
+    // 2. Scheduled Auto Isolir at configured isolir_hour (e.g. 01:00)
+    const isolirHour = settings.isolir_hour || '01:00';
+    const isolirRunKey = `${todayStr}:${isolirHour}`;
+    if (Boolean(settings.auto_isolir_enabled) && lastAutoIsolirRunKey !== isolirRunKey && hhmm >= isolirHour) {
+      lastAutoIsolirRunKey = isolirRunKey;
+      await runAutoIsolirCycle({ manual: false, actor: 'auto-isolir-scheduler' });
+    }
+  } catch (err) {
+    console.error('[Billing Scheduler] Error:', err);
+  }
+}
+
+export function startBillingWorkers(io: SocketIOServer): void {
+  billingIo = io;
+  if (billingWorkerStarted) return;
+  billingWorkerStarted = true;
+
+  // WhatsApp queue worker every 2 seconds
+  setInterval(() => {
+    void processWhatsAppQueueTick();
+  }, 2000);
+
+  // Billing & auto-isolir scheduler every 60 seconds
+  setInterval(() => {
+    void runScheduledBillingAndIsolirTick();
+  }, 60000);
+}

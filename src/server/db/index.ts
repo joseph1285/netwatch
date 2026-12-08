@@ -3,6 +3,7 @@ import path from 'node:path';
 import os from 'node:os';
 import { DatabaseSync } from 'node:sqlite';
 import { Pool } from 'pg';
+import { initBillingSqliteTables, seedBillingDefaults } from './billingSchema.ts';
 
 export type DbEngine = 'postgres' | 'sqlite';
 
@@ -10,6 +11,7 @@ class NetWatchDatabase {
   public readonly engine: DbEngine;
   private pgPool: Pool | null = null;
   private sqliteDb: DatabaseSync | null = null;
+  private txChain: Promise<unknown> = Promise.resolve();
 
   constructor() {
     const usePostgres =
@@ -35,20 +37,11 @@ class NetWatchDatabase {
       const dbPath = path.resolve(process.cwd(), process.env.SQLITE_PATH || 'data/netwatch.db');
       fs.mkdirSync(path.dirname(dbPath), { recursive: true });
       this.sqliteDb = new DatabaseSync(dbPath);
-      this.sqliteDb.exec('PRAGMA journal_mode = WAL;');
+      this.sqliteDb.exec('PRAGMA busy_timeout = 5000;');
+      this.sqliteDb.exec('PRAGMA journal_mode = TRUNCATE;');
       this.sqliteDb.exec('PRAGMA foreign_keys = ON;');
-      this.sqliteDb.exec('PRAGMA synchronous = NORMAL;');
+      this.sqliteDb.exec('PRAGMA synchronous = FULL;');
     }
-  }
-
-  private translateSqlForSqlite(sql: string): string {
-    // Convert $1, $2... positional placeholders to ? for SQLite
-    let out = sql.replace(/\$(\d+)/g, '?');
-    // Convert PostgreSQL NOW() to CURRENT_TIMESTAMP
-    out = out.replace(/\bNOW\(\)/gi, 'CURRENT_TIMESTAMP');
-    // Convert ILIKE to LIKE
-    out = out.replace(/\bILIKE\b/gi, 'LIKE');
-    return out;
   }
 
   private normalizeParams(params: unknown[]): (string | number | bigint | Uint8Array | null)[] {
@@ -62,14 +55,71 @@ class NetWatchDatabase {
     });
   }
 
+  private prepareSqliteQuery(
+    sql: string,
+    params: unknown[]
+  ): { sql: string; params: (string | number | bigint | Uint8Array | null)[] } {
+    const normalized = this.normalizeParams(params);
+    const expanded: (string | number | bigint | Uint8Array | null)[] = [];
+    let hasPositional = false;
+
+    // Parse outside single-quoted string literals so string content is untouched
+    let out = '';
+    let i = 0;
+    while (i < sql.length) {
+      const ch = sql[i];
+      if (ch === "'") {
+        let j = i + 1;
+        while (j < sql.length) {
+          if (sql[j] === "'" && sql[j + 1] === "'") {
+            j += 2;
+            continue;
+          }
+          if (sql[j] === "'") {
+            j += 1;
+            break;
+          }
+          j += 1;
+        }
+        out += sql.slice(i, j);
+        i = j;
+        continue;
+      }
+
+      if (ch === '$') {
+        const rest = sql.slice(i);
+        const match = /^\$(\d+)/.exec(rest);
+        if (match) {
+          hasPositional = true;
+          const idx = Number(match[1]) - 1;
+          expanded.push(idx >= 0 && idx < normalized.length ? normalized[idx] : null);
+          out += '?';
+          i += match[0].length;
+          continue;
+        }
+      }
+
+      out += ch;
+      i += 1;
+    }
+
+    out = out.replace(/\bNOW\(\)/gi, 'CURRENT_TIMESTAMP').replace(/\bILIKE\b/gi, 'LIKE');
+
+    return {
+      sql: out,
+      params: hasPositional ? expanded : normalized,
+    };
+  }
+
   async query<T = Record<string, unknown>>(sql: string, params: unknown[] = []): Promise<T[]> {
     if (this.engine === 'postgres' && this.pgPool) {
       const res = await this.pgPool.query(sql, params);
       return res.rows as T[];
     }
     if (!this.sqliteDb) throw new Error('SQLite not initialized');
-    const stmt = this.sqliteDb.prepare(this.translateSqlForSqlite(sql));
-    const rows = stmt.all(...this.normalizeParams(params));
+    const prepared = this.prepareSqliteQuery(sql, params);
+    const stmt = this.sqliteDb.prepare(prepared.sql);
+    const rows = stmt.all(...prepared.params);
     return rows as T[];
   }
 
@@ -94,13 +144,47 @@ class NetWatchDatabase {
       };
     }
     if (!this.sqliteDb) throw new Error('SQLite not initialized');
-    const cleanSql = this.translateSqlForSqlite(sql).replace(/\s+RETURNING\s+id\s*$/i, '');
-    const stmt = this.sqliteDb.prepare(cleanSql);
-    const info = stmt.run(...this.normalizeParams(params));
+    const withoutReturning = sql.replace(/\s+RETURNING\s+id\s*$/i, '');
+    const prepared = this.prepareSqliteQuery(withoutReturning, params);
+    const stmt = this.sqliteDb.prepare(prepared.sql);
+    const info = stmt.run(...prepared.params);
     return {
       lastInsertId: Number(info.lastInsertRowid || 0),
       changes: Number(info.changes || 0),
     };
+  }
+
+  async transaction<T>(fn: () => Promise<T>): Promise<T> {
+    const runTx = async (): Promise<T> => {
+      if (this.engine === 'postgres' && this.pgPool) {
+        const client = await this.pgPool.connect();
+        try {
+          await client.query('BEGIN');
+          const res = await fn();
+          await client.query('COMMIT');
+          return res;
+        } catch (err) {
+          await client.query('ROLLBACK');
+          throw err;
+        } finally {
+          client.release();
+        }
+      }
+      if (!this.sqliteDb) throw new Error('SQLite not initialized');
+      this.sqliteDb.exec('BEGIN IMMEDIATE;');
+      try {
+        const res = await fn();
+        this.sqliteDb.exec('COMMIT;');
+        return res;
+      } catch (err) {
+        this.sqliteDb.exec('ROLLBACK;');
+        throw err;
+      }
+    };
+
+    const next = this.txChain.then(runTx, runTx);
+    this.txChain = next.catch(() => undefined);
+    return next;
   }
 
   async initSchemaAndSeeds(): Promise<void> {
@@ -109,6 +193,11 @@ class NetWatchDatabase {
       if (fs.existsSync(migrationPath)) {
         const sql = fs.readFileSync(migrationPath, 'utf8');
         await this.pgPool.query(sql);
+      }
+      const billingMigrationPath = path.resolve(process.cwd(), 'db/migrations/002_khalifa_billing.sql');
+      if (fs.existsSync(billingMigrationPath)) {
+        const billingSql = fs.readFileSync(billingMigrationPath, 'utf8');
+        await this.pgPool.query(billingSql);
       }
     } else if (this.sqliteDb) {
       this.sqliteDb.exec(`
@@ -492,6 +581,8 @@ class NetWatchDatabase {
       this.ensureSqliteColumn('device_metrics', 'pppoe_total', 'INTEGER');
       this.ensureSqliteColumn('device_metrics', 'pppoe_active', 'INTEGER');
       this.ensureSqliteColumn('device_metrics', 'pppoe_inactive', 'INTEGER');
+
+      initBillingSqliteTables(this.sqliteDb);
     }
 
     await this.seedDefaults();
@@ -690,15 +781,13 @@ class NetWatchDatabase {
     if (!targetCount || Number(targetCount.cnt) === 0) {
       const defaults: Array<[string, string, string, string, number, number]> = [
         ['Cloudflare DNS', '1.1.1.1', 'dns', 'auto', 53, 15],
-        ['Google Public DNS', '8.8.8.8', 'dns', 'auto', 53, 15],
-        ['Quad9 DNS', '9.9.9.9', 'dns', 'auto', 53, 15],
+        ['Google DNS', '8.8.8.8', 'dns', 'auto', 53, 15],
         ['OpenDNS', '208.67.222.222', 'dns', 'auto', 53, 15],
-        ['YouTube', 'youtube.com', 'social_media', 'auto', 443, 15],
-        ['Instagram', 'instagram.com', 'social_media', 'auto', 443, 15],
-        ['TikTok', 'tiktok.com', 'social_media', 'auto', 443, 15],
         ['Facebook', 'facebook.com', 'social_media', 'auto', 443, 15],
-        ['X (Twitter)', 'x.com', 'social_media', 'auto', 443, 15],
         ['WhatsApp', 'web.whatsapp.com', 'social_media', 'auto', 443, 15],
+        ['YouTube', 'youtube.com', 'social_media', 'auto', 443, 15],
+        ['TikTok', 'tiktok.com', 'social_media', 'auto', 443, 15],
+        ['Instagram', 'instagram.com', 'social_media', 'auto', 443, 15],
       ];
       for (const t of defaults) {
         await this.run(
@@ -708,6 +797,9 @@ class NetWatchDatabase {
         );
       }
     }
+
+    // 7. Seed Khalifa Billing defaults
+    await seedBillingDefaults(this);
   }
 }
 

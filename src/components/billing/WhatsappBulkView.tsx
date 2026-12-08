@@ -1,0 +1,373 @@
+import React, { useState } from 'react';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { Eye, RefreshCw, Send, Square } from 'lucide-react';
+import { apiFetch } from '../../lib/api';
+import { Button, Input, Panel, Select } from '../ui';
+import { BillingStatusBadge } from './BillingStatus';
+
+interface WaTemplate {
+  id: number;
+  template_key: string;
+  title: string;
+  content: string;
+}
+
+interface WaMessageRow {
+  id: number;
+  customer_code: string | null;
+  recipient_name: string;
+  recipient_phone: string;
+  template_key: string;
+  message_body: string;
+  status: string;
+  error_message: string;
+  retry_count: number;
+  sent_at: string | null;
+  created_at: string;
+}
+
+export function WhatsappBulkView() {
+  const queryClient = useQueryClient();
+  const [filterType, setFilterType] = useState<'all' | 'unpaid' | 'due_soon' | 'isolated' | 'active'>('unpaid');
+  const [area, setArea] = useState('all');
+  const [packageId, setPackageId] = useState('');
+  const [templateKey, setTemplateKey] = useState('invoice');
+  const [customMessage, setCustomMessage] = useState('');
+  const [delaySec, setDelaySec] = useState(3);
+  const [scheduledAt, setScheduledAt] = useState('');
+  const [preventDuplicate, setPreventDuplicate] = useState(true);
+  const [notice, setNotice] = useState('');
+
+  const { data: templates = [] } = useQuery({
+    queryKey: ['billing-wa-templates'],
+    queryFn: () => apiFetch<WaTemplate[]>('/api/billing/whatsapp/templates'),
+  });
+
+  const { data: packages = [] } = useQuery({
+    queryKey: ['billing-packages'],
+    queryFn: () => apiFetch<Array<{ id: number; name: string }>>('/api/billing/packages'),
+  });
+
+  const { data: custMeta } = useQuery({
+    queryKey: ['billing-customers-areas'],
+    queryFn: () => apiFetch<{ areas: string[] }>('/api/billing/customers?limit=1'),
+  });
+
+  const { data: msgData, refetch: refetchMsgs } = useQuery({
+    queryKey: ['billing-wa-messages'],
+    queryFn: () =>
+      apiFetch<{
+        items: WaMessageRow[];
+        stats: { queued: number; sent: number; failed: number; cancelled: number };
+      }>('/api/billing/whatsapp/messages'),
+    refetchInterval: 4000,
+  });
+
+  const previewMutation = useMutation({
+    mutationFn: () =>
+      apiFetch<{
+        recipientCount: number;
+        recipients: Array<{ id: number; full_name: string; whatsapp_number: string; area: string }>;
+        samplePreview: string;
+      }>('/api/billing/whatsapp/preview-bulk', {
+        method: 'POST',
+        body: JSON.stringify({
+          filterType,
+          area,
+          packageId: packageId ? Number(packageId) : null,
+          templateKey,
+          customMessage,
+        }),
+      }),
+  });
+
+  const sendBulkMutation = useMutation({
+    mutationFn: () =>
+      apiFetch<{ campaignId: string; queuedCount: number; skippedDuplicate: number; totalMatched: number }>(
+        '/api/billing/whatsapp/send-bulk',
+        {
+          method: 'POST',
+          body: JSON.stringify({
+            filterType,
+            area,
+            packageId: packageId ? Number(packageId) : null,
+            templateKey,
+            customMessage,
+            delaySec,
+            scheduledAt: scheduledAt || null,
+            preventDuplicate,
+          }),
+        }
+      ),
+    onSuccess: (res) => {
+      setNotice(
+        `Kampanye ${res.campaignId}: ${res.queuedCount} pesan masuk antrean worker (${res.skippedDuplicate} duplikat dilewati dari ${res.totalMatched} target).`
+      );
+      void queryClient.invalidateQueries({ queryKey: ['billing-wa-messages'] });
+    },
+  });
+
+  const stopQueueMutation = useMutation({
+    mutationFn: () => apiFetch<{ stopped: number }>('/api/billing/whatsapp/queue/stop', { method: 'POST' }),
+    onSuccess: (res) => {
+      setNotice(`Pengiriman massal dihentikan (${res.stopped} antrean dibatalkan).`);
+      void queryClient.invalidateQueries({ queryKey: ['billing-wa-messages'] });
+    },
+  });
+
+  const retryMsgMutation = useMutation({
+    mutationFn: (id: number) => apiFetch(`/api/billing/whatsapp/messages/${id}/retry`, { method: 'POST' }),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ['billing-wa-messages'] });
+    },
+  });
+
+  const activeTemplate = templates.find((t) => t.template_key === templateKey);
+  const stats = msgData?.stats ?? { queued: 0, sent: 0, failed: 0, cancelled: 0 };
+
+  return (
+    <div className="space-y-6">
+      <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
+        <div>
+          <h1 className="text-xl font-bold">Kirim WA Tagihan &amp; Broadcast Massal</h1>
+          <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+            Menggunakan antrean background worker berjeda agar pengiriman massal stabil dan bebas duplikasi.
+          </p>
+        </div>
+
+        <div className="flex items-center gap-2">
+          <Button
+            variant="danger"
+            size="sm"
+            disabled={stats.queued === 0 || stopQueueMutation.isPending}
+            onClick={() => stopQueueMutation.mutate()}
+          >
+            <Square className="h-3.5 w-3.5" />
+            Hentikan Antrean ({stats.queued})
+          </Button>
+          <Button variant="secondary" size="sm" onClick={() => void refetchMsgs()}>
+            <RefreshCw className="h-3.5 w-3.5" />
+            Segarkan
+          </Button>
+        </div>
+      </div>
+
+      {notice && (
+        <div className="rounded-lg border border-sky-200 dark:border-sky-800 bg-sky-50 dark:bg-sky-950/30 px-4 py-2.5 text-xs flex justify-between">
+          <span>{notice}</span>
+          <button onClick={() => setNotice('')} className="underline cursor-pointer">Tutup</button>
+        </div>
+      )}
+
+      {/* Queue Stats */}
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+        <Panel className="p-4">
+          <div className="text-xs text-slate-500">Dalam Antrean</div>
+          <div className="mt-1 text-2xl font-bold font-mono tabular-nums text-amber-600 dark:text-amber-400">{stats.queued}</div>
+        </Panel>
+        <Panel className="p-4">
+          <div className="text-xs text-slate-500">Berhasil Terkirim</div>
+          <div className="mt-1 text-2xl font-bold font-mono tabular-nums text-emerald-600 dark:text-emerald-400">{stats.sent}</div>
+        </Panel>
+        <Panel className="p-4">
+          <div className="text-xs text-slate-500">Gagal Terkirim</div>
+          <div className="mt-1 text-2xl font-bold font-mono tabular-nums text-red-600 dark:text-red-400">{stats.failed}</div>
+        </Panel>
+        <Panel className="p-4">
+          <div className="text-xs text-slate-500">Dihentikan</div>
+          <div className="mt-1 text-2xl font-bold font-mono tabular-nums text-slate-500">{stats.cancelled}</div>
+        </Panel>
+      </div>
+
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+        {/* Form Filter & Dispatch */}
+        <Panel className="p-5 space-y-4">
+          <h3 className="text-sm font-semibold">Konfigurasi Pengiriman Massal</h3>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+            <div>
+              <label className="block mb-1 font-medium">Filter Target Pelanggan</label>
+              <Select value={filterType} onChange={(e) => setFilterType(e.target.value as typeof filterType)}>
+                <option value="unpaid">Pelanggan Belum Membayar</option>
+                <option value="due_soon">Pelanggan Akan Jatuh Tempo</option>
+                <option value="isolated">Pelanggan Sudah Terisolir</option>
+                <option value="active">Pelanggan Aktif</option>
+                <option value="all">Semua Pelanggan</option>
+              </Select>
+            </div>
+            <div>
+              <label className="block mb-1 font-medium">Filter Wilayah / Area</label>
+              <Select value={area} onChange={(e) => setArea(e.target.value)}>
+                <option value="all">Semua Wilayah</option>
+                {(custMeta?.areas || []).map((a) => (
+                  <option key={a} value={a}>{a}</option>
+                ))}
+              </Select>
+            </div>
+            <div>
+              <label className="block mb-1 font-medium">Filter Paket Internet</label>
+              <Select value={packageId} onChange={(e) => setPackageId(e.target.value)}>
+                <option value="">Semua Paket</option>
+                {packages.map((p) => (
+                  <option key={p.id} value={p.id}>{p.name}</option>
+                ))}
+              </Select>
+            </div>
+            <div>
+              <label className="block mb-1 font-medium">Template Pesan</label>
+              <Select
+                value={templateKey}
+                onChange={(e) => {
+                  setTemplateKey(e.target.value);
+                  setCustomMessage('');
+                }}
+              >
+                {templates.map((t) => (
+                  <option key={t.template_key} value={t.template_key}>{t.title}</option>
+                ))}
+              </Select>
+            </div>
+            <div>
+              <label className="block mb-1 font-medium">Jeda Antar Pesan (Detik)</label>
+              <Input
+                type="number"
+                min={1}
+                max={15}
+                value={delaySec}
+                onChange={(e) => setDelaySec(Number(e.target.value))}
+              />
+            </div>
+            <div>
+              <label className="block mb-1 font-medium">Jadwal Kirim (Opsional)</label>
+              <Input
+                type="datetime-local"
+                value={scheduledAt}
+                onChange={(e) => setScheduledAt(e.target.value)}
+              />
+            </div>
+          </div>
+
+          <div className="text-xs">
+            <label className="block mb-1 font-medium">
+              Isi Pesan (Kosongkan untuk menggunakan template: <span className="font-mono">{templateKey}</span>)
+            </label>
+            <textarea
+              rows={6}
+              value={customMessage || activeTemplate?.content || ''}
+              onChange={(e) => setCustomMessage(e.target.value)}
+              className="w-full rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#0B111E] p-3 text-xs font-sans focus:border-blue-500 focus:outline-none"
+            />
+            <div className="text-[11px] text-slate-500 mt-1">
+              Variabel: {'{{nama_pelanggan}}'}, {'{{periode}}'}, {'{{nomor_invoice}}'}, {'{{nama_paket}}'}, {'{{total_tagihan}}'}, {'{{tanggal_jatuh_tempo}}'}, {'{{wilayah}}'}
+            </div>
+          </div>
+
+          <label className="flex items-center gap-2 text-xs cursor-pointer">
+            <input
+              type="checkbox"
+              checked={preventDuplicate}
+              onChange={(e) => setPreventDuplicate(e.target.checked)}
+            />
+            <span>Hindari pengiriman ganda ke nomor &amp; pesan yang sama hari ini</span>
+          </label>
+
+          <div className="flex flex-wrap gap-2 pt-2">
+            <Button
+              variant="secondary"
+              size="sm"
+              onClick={() => previewMutation.mutate()}
+              disabled={previewMutation.isPending}
+            >
+              <Eye className="h-3.5 w-3.5" />
+              Preview Target &amp; Pesan
+            </Button>
+            <Button
+              size="sm"
+              onClick={() => sendBulkMutation.mutate()}
+              disabled={sendBulkMutation.isPending}
+            >
+              <Send className="h-3.5 w-3.5" />
+              {sendBulkMutation.isPending ? 'Mengantrekan...' : 'Kirim ke Antrean WA'}
+            </Button>
+          </div>
+        </Panel>
+
+        {/* Preview Panel */}
+        <Panel className="p-5 space-y-4">
+          <h3 className="text-sm font-semibold">Preview Pesan &amp; Daftar Penerima</h3>
+          {previewMutation.data ? (
+            <div className="space-y-3 text-xs">
+              <div className="font-mono font-semibold text-sky-600 dark:text-sky-400">
+                Total Target Cocok: {previewMutation.data.recipientCount} pelanggan memiliki nomor WA
+              </div>
+              <div className="rounded-md border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#0B111E] p-3 whitespace-pre-wrap leading-relaxed">
+                {previewMutation.data.samplePreview}
+              </div>
+              <div className="max-h-52 overflow-y-auto divide-y divide-slate-100 dark:divide-slate-800">
+                {previewMutation.data.recipients.map((r) => (
+                  <div key={r.id} className="py-1.5 flex items-center justify-between">
+                    <span>{r.full_name} ({r.area})</span>
+                    <span className="font-mono text-slate-500">{r.whatsapp_number}</span>
+                  </div>
+                ))}
+              </div>
+            </div>
+          ) : (
+            <div className="py-12 text-center text-xs text-slate-500">
+              Klik &ldquo;Preview Target &amp; Pesan&rdquo; untuk memeriksa hasil substitusi variabel dan jumlah penerima sebelum dikirim.
+            </div>
+          )}
+        </Panel>
+      </div>
+
+      {/* Queue & History Table */}
+      <Panel className="overflow-hidden">
+        <div className="px-4 py-3 border-b border-slate-200 dark:border-slate-800 font-semibold text-sm">
+          Riwayat &amp; Antrean Pengiriman WhatsApp
+        </div>
+        <div className="overflow-x-auto">
+          <table className="w-full text-xs">
+            <thead>
+              <tr className="border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900/50 text-slate-500">
+                <th className="px-4 py-2.5 text-left">Penerima</th>
+                <th className="px-4 py-2.5 text-left">Template</th>
+                <th className="px-4 py-2.5 text-left">Ringkasan Pesan</th>
+                <th className="px-4 py-2.5 text-left">Status</th>
+                <th className="px-4 py-2.5 text-right">Aksi</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-100 dark:divide-slate-800/70">
+              {(msgData?.items || []).map((m) => (
+                <tr key={m.id}>
+                  <td className="px-4 py-2.5">
+                    <div className="font-medium">{m.recipient_name}</div>
+                    <div className="text-[11px] font-mono text-slate-500">{m.recipient_phone}</div>
+                  </td>
+                  <td className="px-4 py-2.5 font-mono">{m.template_key}</td>
+                  <td className="px-4 py-2.5 max-w-md">
+                    <div className="truncate">{m.message_body}</div>
+                    {m.error_message && <div className="text-[11px] text-red-500">{m.error_message}</div>}
+                  </td>
+                  <td className="px-4 py-2.5"><BillingStatusBadge status={m.status} /></td>
+                  <td className="px-4 py-2.5 text-right">
+                    {m.status === 'failed' && (
+                      <Button variant="secondary" size="sm" onClick={() => retryMsgMutation.mutate(m.id)}>
+                        Kirim Ulang
+                      </Button>
+                    )}
+                  </td>
+                </tr>
+              ))}
+              {(msgData?.items || []).length === 0 && (
+                <tr>
+                  <td colSpan={5} className="py-8 text-center text-slate-500">
+                    Belum ada pesan WhatsApp dalam antrean atau riwayat.
+                  </td>
+                </tr>
+              )}
+            </tbody>
+          </table>
+        </div>
+      </Panel>
+    </div>
+  );
+}

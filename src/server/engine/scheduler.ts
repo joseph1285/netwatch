@@ -233,11 +233,26 @@ export class MonitoringScheduler {
         [deviceId]
       );
 
-      // 1. ICMP / Reachability Probe
+      const protocol = cred?.protocol || dev.monitoring_protocol || 'icmp';
+      const defaultProtoPort =
+        protocol === 'routeros_api'
+          ? 8728
+          : protocol === 'routeros_api_ssl'
+            ? 8729
+            : protocol === 'node_exporter'
+              ? 9100
+              : protocol === 'ssh'
+                ? 22
+                : protocol === 'snmp_v2c' || protocol === 'snmp_v3'
+                  ? 161
+                  : undefined;
+
+      // 1. ICMP / Reachability Probe (with TCP fallback to API/collector port if ICMP is filtered on WAN)
       const pingRes = await runIcmpPing(dev.management_ip, {
         count: Math.max(1, dev.ping_retries || 2),
         timeoutMs: dev.ping_timeout_ms || 2000,
-        fallbackPort: cred?.port || undefined,
+        fallbackPort: cred?.port && cred.port > 0 ? cred.port : defaultProtoPort,
+        allowTcpFallback: protocol !== 'icmp',
       });
 
       lastPingRun.set(deviceId, Date.now());
@@ -301,8 +316,6 @@ export class MonitoringScheduler {
       let pppoeInactive = dev.pppoe_inactive || 0;
       let collectedPppoeUsers: CollectedPppoeUser[] = [];
       let collectorError = '';
-
-      const protocol = cred?.protocol || dev.monitoring_protocol || 'icmp';
 
       if (pingRes.reachable && protocol !== 'icmp') {
         try {

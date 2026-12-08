@@ -17,9 +17,9 @@ export interface PingResult {
 
 async function tcpProbe(host: string, ports: number[], timeoutMs: number): Promise<PingResult> {
   const start = performance.now();
-  // For loopback, probe active local port (own server port or 3000)
+  // For loopback, probe active local port (own server port or 2999)
   const effectivePorts = host === '127.0.0.1' || host === 'localhost'
-    ? [Number(process.env.PORT || 3000)]
+    ? [Number(process.env.ACTIVE_APP_PORT || process.env.PORT || 2999)]
     : ports;
 
   for (const port of effectivePorts) {

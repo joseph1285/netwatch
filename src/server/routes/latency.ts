@@ -285,6 +285,58 @@ router.post('/latency-targets/probe-all', requirePermission('devices:write'), as
   }
 });
 
+router.post('/latency-targets/seed-defaults', requirePermission('devices:write'), async (req: AuthenticatedRequest, res) => {
+  try {
+    const defaults: Array<{
+      name: string;
+      host: string;
+      category: 'dns' | 'social_media';
+      port: number;
+    }> = [
+      { name: 'Cloudflare DNS', host: '1.1.1.1', category: 'dns', port: 53 },
+      { name: 'Google DNS', host: '8.8.8.8', category: 'dns', port: 53 },
+      { name: 'OpenDNS', host: '208.67.222.222', category: 'dns', port: 53 },
+      { name: 'Facebook', host: 'facebook.com', category: 'social_media', port: 443 },
+      { name: 'WhatsApp', host: 'web.whatsapp.com', category: 'social_media', port: 443 },
+      { name: 'YouTube', host: 'youtube.com', category: 'social_media', port: 443 },
+      { name: 'TikTok', host: 'tiktok.com', category: 'social_media', port: 443 },
+      { name: 'Instagram', host: 'instagram.com', category: 'social_media', port: 443 },
+    ];
+
+    const addedIds: number[] = [];
+    for (const item of defaults) {
+      const exists = await db.queryOne<{ id: number }>(
+        'SELECT id FROM latency_targets WHERE host = $1',
+        [item.host]
+      );
+      if (!exists) {
+        const ins = await db.run(
+          `INSERT INTO latency_targets (name, host, category, probe_method, port, interval_sec, enabled, status)
+           VALUES ($1, $2, $3, 'auto', $4, 15, 1, 'UNKNOWN')`,
+          [item.name, item.host, item.category, item.port]
+        );
+        if (ins.lastInsertId) addedIds.push(ins.lastInsertId);
+      }
+    }
+
+    if (addedIds.length > 0) {
+      await Promise.all(addedIds.map((id) => scheduler.pollSingleLatencyTarget(id)));
+      await writeAuditLog(
+        req,
+        'SEED_LATENCY_TARGETS',
+        'latency_target',
+        'defaults',
+        `Loaded ${addedIds.length} default DNS & social media targets`
+      );
+    }
+
+    res.json({ ok: true, added: addedIds.length });
+  } catch (err) {
+    console.error('Seed default latency targets error:', err);
+    res.status(500).json({ error: 'Failed to populate default targets' });
+  }
+});
+
 router.delete('/latency-targets/:id', requirePermission('devices:write'), async (req: AuthenticatedRequest, res) => {
   try {
     const id = Number(req.params.id);
