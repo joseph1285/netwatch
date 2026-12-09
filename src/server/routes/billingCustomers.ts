@@ -1,4 +1,5 @@
 import { Router } from 'express';
+import ExcelJS from 'exceljs';
 import { db } from '../db/index.ts';
 import { decryptSecret, encryptSecret } from '../crypto.ts';
 import { requireAuth, requirePermission, writeAuditLog, type AuthenticatedRequest } from '../middleware/auth.ts';
@@ -8,13 +9,17 @@ const router = Router();
 router.use(requireAuth);
 
 // --- PACKAGES ---
-router.get('/billing/packages', requirePermission('billing:read'), async (_req, res) => {
+router.get('/billing/packages', requirePermission('billing:read'), async (req, res) => {
+  const includeArchived = req.query.includeArchived === '1' || req.query.includeArchived === 'true';
+  const whereClause = includeArchived ? '' : 'WHERE COALESCE(p.is_archived, 0) = 0';
   const rows = await db.query(
     `SELECT p.*,
        (SELECT COUNT(*) FROM customer_services cs JOIN customers c ON c.id = cs.customer_id
-        WHERE cs.package_id = p.id AND cs.is_active = 1 AND c.is_deleted = 0) as subscriber_count
+        WHERE cs.package_id = p.id AND cs.is_active = 1 AND c.is_deleted = 0) as subscriber_count,
+       (SELECT COUNT(*) FROM invoices inv WHERE inv.package_id = p.id AND inv.is_deleted = 0) as invoice_count
      FROM packages p
-     ORDER BY p.download_mbps ASC, p.id ASC`
+     ${whereClause}
+     ORDER BY COALESCE(p.is_archived, 0) ASC, p.download_mbps ASC, p.id ASC`
   );
   res.json(rows);
 });
@@ -59,6 +64,12 @@ router.post('/billing/packages', requirePermission('packages:write'), async (req
 router.put('/billing/packages/:id', requirePermission('packages:write'), async (req: AuthenticatedRequest, res) => {
   const id = Number(req.params.id);
   const b = req.body || {};
+  const name = String(b.name || '').trim();
+  const code = String(b.code || '').trim().toUpperCase();
+  if (!name || !code) {
+    res.status(400).json({ error: 'Nama dan kode paket wajib diisi' });
+    return;
+  }
   await db.run(
     `UPDATE packages SET
       name = $1, code = $2, price = $3, download_mbps = $4, upload_mbps = $5,
@@ -67,8 +78,8 @@ router.put('/billing/packages/:id', requirePermission('packages:write'), async (
       description = $13, is_active = $14, updated_at = CURRENT_TIMESTAMP
      WHERE id = $15`,
     [
-      String(b.name || '').trim(),
-      String(b.code || '').trim(),
+      name,
+      code,
       Math.max(0, Math.round(Number(b.price || 0))),
       Math.max(1, Math.round(Number(b.download_mbps || 10))),
       Math.max(1, Math.round(Number(b.upload_mbps || 10))),
@@ -84,14 +95,61 @@ router.put('/billing/packages/:id', requirePermission('packages:write'), async (
       id,
     ]
   );
-  await writeAuditLog(req, 'UPDATE_PACKAGE', 'package', id, `Update paket ${b.name}`);
+  await writeAuditLog(req, 'UPDATE_PACKAGE', 'package', id, `Update paket ${name} (${code})`);
   res.json({ ok: true });
 });
 
 router.delete('/billing/packages/:id', requirePermission('packages:write'), async (req: AuthenticatedRequest, res) => {
   const id = Number(req.params.id);
-  await db.run('UPDATE packages SET is_active = 0, updated_at = CURRENT_TIMESTAMP WHERE id = $1', [id]);
-  await writeAuditLog(req, 'DEACTIVATE_PACKAGE', 'package', id, 'Menonaktifkan paket internet');
+  const pkg = await db.queryOne<{ id: number; name: string }>('SELECT id, name FROM packages WHERE id = $1', [id]);
+  if (!pkg) {
+    res.status(404).json({ error: 'Paket tidak ditemukan' });
+    return;
+  }
+
+  const svcUsed = await db.queryOne<{ cnt: number }>(
+    'SELECT COUNT(*) as cnt FROM customer_services WHERE package_id = $1',
+    [id]
+  );
+  const invUsed = await db.queryOne<{ cnt: number }>(
+    'SELECT COUNT(*) as cnt FROM invoices WHERE package_id = $1',
+    [id]
+  );
+
+  const hasHistory = Number(svcUsed?.cnt || 0) > 0 || Number(invUsed?.cnt || 0) > 0;
+  if (hasHistory) {
+    await db.run(
+      'UPDATE packages SET is_archived = 1, is_active = 0, updated_at = CURRENT_TIMESTAMP WHERE id = $1',
+      [id]
+    );
+    await writeAuditLog(
+      req,
+      'ARCHIVE_PACKAGE',
+      'package',
+      id,
+      `Mengarsipkan paket ${pkg.name} karena terhubung dengan data pelanggan/invoice`
+    );
+    res.json({
+      ok: true,
+      mode: 'archived',
+      message: `Paket "${pkg.name}" diarsipkan (soft-delete) agar riwayat invoice & pelanggan lama tetap utuh.`,
+    });
+    return;
+  }
+
+  await db.run('DELETE FROM packages WHERE id = $1', [id]);
+  await writeAuditLog(req, 'DELETE_PACKAGE', 'package', id, `Menghapus permanen paket belum terpakai: ${pkg.name}`);
+  res.json({
+    ok: true,
+    mode: 'deleted',
+    message: `Paket "${pkg.name}" dihapus permanen.`,
+  });
+});
+
+router.post('/billing/packages/:id/restore', requirePermission('packages:write'), async (req: AuthenticatedRequest, res) => {
+  const id = Number(req.params.id);
+  await db.run('UPDATE packages SET is_archived = 0, is_active = 1, updated_at = CURRENT_TIMESTAMP WHERE id = $1', [id]);
+  await writeAuditLog(req, 'RESTORE_PACKAGE', 'package', id, 'Mengaktifkan kembali paket dari arsip');
   res.json({ ok: true });
 });
 
@@ -154,11 +212,13 @@ router.get('/billing/customers', requirePermission('customers:read'), async (req
             cs.pppoe_username, cs.mac_address, cs.ip_address, cs.price_override,
             p.name as package_name, p.price as package_price, p.download_mbps, p.upload_mbps,
             r.name as router_name,
+            odp.code as odp_code, odp.name as odp_name,
             COALESCE((SELECT SUM(remaining_amount) FROM invoices i WHERE i.customer_id = c.id AND i.is_deleted = 0 AND i.status IN ('unpaid', 'partial', 'overdue')), 0) as total_unpaid
      FROM customers c
      LEFT JOIN customer_services cs ON cs.customer_id = c.id AND cs.is_active = 1
      LEFT JOIN packages p ON p.id = cs.package_id
      LEFT JOIN routers r ON r.id = cs.router_id
+     LEFT JOIN fiber_odps odp ON odp.id = c.odp_id
      WHERE ${whereSql}
      ORDER BY c.id DESC
      LIMIT $${params.length + 1} OFFSET $${params.length + 2}`,
@@ -176,6 +236,214 @@ router.get('/billing/customers', requirePermission('customers:read'), async (req
     limit,
     areas: areas.map((a) => a.area),
   });
+});
+
+router.get('/billing/customers/export-xlsx', requirePermission('customers:read'), async (req, res) => {
+  const scope = req.query.scope === 'filtered' ? 'filtered' : 'all';
+  const where: string[] = ['c.is_deleted = 0'];
+  const params: unknown[] = [];
+
+  if (scope === 'filtered') {
+    const search = String(req.query.search || '').trim();
+    const area = String(req.query.area || '').trim();
+    const packageId = req.query.packageId ? Number(req.query.packageId) : null;
+    const paymentStatus = String(req.query.paymentStatus || '').trim();
+    const connectionStatus = String(req.query.connectionStatus || '').trim();
+    const status = String(req.query.status || '').trim();
+
+    if (search) {
+      params.push(`%${search}%`);
+      const idx = params.length;
+      where.push(
+        `(c.full_name ILIKE $${idx} OR c.customer_code ILIKE $${idx} OR c.whatsapp_number ILIKE $${idx} OR c.address ILIKE $${idx} OR COALESCE(cs.pppoe_username, '') ILIKE $${idx})`
+      );
+    }
+    if (area && area !== 'all') {
+      params.push(area);
+      where.push(`c.area = $${params.length}`);
+    }
+    if (packageId) {
+      params.push(packageId);
+      where.push(`cs.package_id = $${params.length}`);
+    }
+    if (paymentStatus && paymentStatus !== 'all') {
+      params.push(paymentStatus);
+      where.push(`c.payment_status = $${params.length}`);
+    }
+    if (connectionStatus && connectionStatus !== 'all') {
+      params.push(connectionStatus);
+      where.push(`c.connection_status = $${params.length}`);
+    }
+    if (status && status !== 'all') {
+      params.push(status);
+      where.push(`c.status = $${params.length}`);
+    }
+  }
+
+  const rows = await db.query<{
+    customer_code: string;
+    full_name: string;
+    area: string;
+    whatsapp_number: string;
+    address: string;
+    odp_code: string | null;
+    package_name: string;
+    package_price: number;
+    pppoe_username: string;
+    ip_address: string;
+    mac_address: string;
+    installation_date: string;
+    due_day: number;
+    status: string;
+    payment_status: string;
+    connection_status: string;
+    total_unpaid: number;
+  }>(
+    `SELECT c.customer_code, c.full_name, c.area, c.whatsapp_number, c.address,
+            odp.code as odp_code,
+            COALESCE(p.name, '-') as package_name,
+            COALESCE(cs.price_override, p.price, 0) as package_price,
+            COALESCE(cs.pppoe_username, '') as pppoe_username,
+            COALESCE(cs.ip_address, '') as ip_address,
+            COALESCE(cs.mac_address, '') as mac_address,
+            c.installation_date, c.due_day,
+            c.status, c.payment_status, c.connection_status,
+            COALESCE((SELECT SUM(remaining_amount) FROM invoices i WHERE i.customer_id = c.id AND i.is_deleted = 0 AND i.status IN ('unpaid', 'partial', 'overdue')), 0) as total_unpaid
+     FROM customers c
+     LEFT JOIN customer_services cs ON cs.customer_id = c.id AND cs.is_active = 1
+     LEFT JOIN packages p ON p.id = cs.package_id
+     LEFT JOIN fiber_odps odp ON odp.id = c.odp_id
+     WHERE ${where.join(' AND ')}
+     ORDER BY c.id ASC`,
+    params
+  );
+
+  const statusMap: Record<string, string> = {
+    active: 'Aktif',
+    isolated: 'Terisolir',
+    suspended: 'Ditangguhkan',
+    inactive: 'Nonaktif',
+  };
+  const payMap: Record<string, string> = {
+    paid: 'Lunas',
+    unpaid: 'Belum Bayar',
+    partial: 'Sebagian',
+    overdue: 'Terlambat',
+  };
+  const connMap: Record<string, string> = {
+    online: 'Online',
+    offline: 'Offline',
+    unknown: 'Belum Dicek',
+  };
+
+  const wb = new ExcelJS.Workbook();
+  wb.creator = 'Khalifa Billing System';
+  wb.created = new Date();
+  const ws = wb.addWorksheet('Daftar Pelanggan', {
+    views: [{ state: 'frozen', ySplit: 1 }],
+  });
+
+  ws.columns = [
+    { header: 'ID Pelanggan', key: 'customer_code', width: 16 },
+    { header: 'Nama Lengkap', key: 'full_name', width: 26 },
+    { header: 'Wilayah / Area', key: 'area', width: 16 },
+    { header: 'No. WhatsApp', key: 'whatsapp_number', width: 18 },
+    { header: 'Alamat Pemasangan', key: 'address', width: 32 },
+    { header: 'Kode ODP', key: 'odp_code', width: 14 },
+    { header: 'Paket Internet', key: 'package_name', width: 22 },
+    { header: 'Harga Paket (IDR)', key: 'package_price', width: 18 },
+    { header: 'Username PPPoE', key: 'pppoe_username', width: 20 },
+    { header: 'IP Address', key: 'ip_address', width: 16 },
+    { header: 'MAC Address', key: 'mac_address', width: 19 },
+    { header: 'Tgl Pasang', key: 'installation_date', width: 15 },
+    { header: 'Jatuh Tempo', key: 'due_day', width: 13 },
+    { header: 'Status Layanan', key: 'status', width: 15 },
+    { header: 'Status Bayar', key: 'payment_status', width: 15 },
+    { header: 'Koneksi PPPoE', key: 'connection_status', width: 15 },
+    { header: 'Total Tunggakan', key: 'total_unpaid', width: 18 },
+  ];
+
+  const headerRow = ws.getRow(1);
+  headerRow.height = 24;
+  headerRow.eachCell((cell) => {
+    cell.font = { bold: true, color: { argb: 'FFFFFFFF' }, size: 11 };
+    cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF0B152A' } };
+    cell.alignment = { vertical: 'middle', horizontal: 'center', wrapText: true };
+    cell.border = {
+      top: { style: 'thin', color: { argb: 'FF1E293B' } },
+      left: { style: 'thin', color: { argb: 'FF1E293B' } },
+      bottom: { style: 'medium', color: { argb: 'FF0284C7' } },
+      right: { style: 'thin', color: { argb: 'FF1E293B' } },
+    };
+  });
+
+  rows.forEach((r, idx) => {
+    const row = ws.addRow({
+      customer_code: String(r.customer_code || ''),
+      full_name: String(r.full_name || ''),
+      area: String(r.area || ''),
+      whatsapp_number: String(r.whatsapp_number || ''),
+      address: String(r.address || ''),
+      odp_code: String(r.odp_code || '-'),
+      package_name: String(r.package_name || '-'),
+      package_price: Number(r.package_price || 0),
+      pppoe_username: String(r.pppoe_username || '-'),
+      ip_address: String(r.ip_address || '-'),
+      mac_address: String(r.mac_address || '-'),
+      installation_date: r.installation_date || '-',
+      due_day: `Tgl ${r.due_day || 10}`,
+      status: statusMap[r.status] || r.status,
+      payment_status: payMap[r.payment_status] || r.payment_status,
+      connection_status: connMap[r.connection_status] || r.connection_status,
+      total_unpaid: Number(r.total_unpaid || 0),
+    });
+
+    row.height = 20;
+    const isAlt = idx % 2 === 1;
+    row.eachCell((cell, colNum) => {
+      cell.border = {
+        top: { style: 'thin', color: { argb: 'FFE2E8F0' } },
+        left: { style: 'thin', color: { argb: 'FFE2E8F0' } },
+        bottom: { style: 'thin', color: { argb: 'FFE2E8F0' } },
+        right: { style: 'thin', color: { argb: 'FFE2E8F0' } },
+      };
+      if (isAlt) {
+        cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFF8FAFC' } };
+      }
+      // Preserve leading zeros on IDs, Phone, PPPoE, IP, MAC
+      if ([1, 4, 9, 10, 11].includes(colNum)) {
+        cell.numFmt = '@';
+      }
+      if (colNum === 8 || colNum === 17) {
+        cell.numFmt = '"Rp "#,##0';
+        cell.alignment = { vertical: 'middle', horizontal: 'right' };
+      } else {
+        cell.alignment = { vertical: 'middle', horizontal: 'left' };
+      }
+    });
+  });
+
+  // Auto-fit columns cleanly
+  ws.columns.forEach((col) => {
+    let maxLen = String(col.header || '').length + 4;
+    col.eachCell?.({ includeEmpty: false }, (cell) => {
+      const len = String(cell.value ?? '').length + 3;
+      if (len > maxLen) maxLen = len;
+    });
+    col.width = Math.min(42, Math.max(12, maxLen));
+  });
+
+  ws.autoFilter = {
+    from: { row: 1, column: 1 },
+    to: { row: Math.max(1, rows.length + 1), column: ws.columns.length },
+  };
+
+  const todayStr = new Date().toISOString().slice(0, 10);
+  const fileName = `daftar-pelanggan-${todayStr}.xlsx`;
+  const buf = await wb.xlsx.writeBuffer();
+  res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
+  res.setHeader('Content-Disposition', `attachment; filename="${fileName}"`);
+  res.send(Buffer.from(buf));
 });
 
 router.get('/billing/customers/export', requirePermission('customers:read'), async (_req, res) => {
@@ -217,11 +485,14 @@ router.get('/billing/customers/:id', requirePermission('customers:read'), async 
             cs.pppoe_username, cs.mac_address, cs.ip_address, cs.price_override,
             CASE WHEN cs.encrypted_pppoe_password != '' THEN 1 ELSE 0 END as has_pppoe_password,
             p.name as package_name, p.price as package_price, p.download_mbps, p.upload_mbps, p.mikrotik_profile,
-            r.name as router_name
+            r.name as router_name,
+            odp.code as odp_code, odp.name as odp_name, odc.code as odc_code, odc.name as odc_name
      FROM customers c
      LEFT JOIN customer_services cs ON cs.customer_id = c.id AND cs.is_active = 1
      LEFT JOIN packages p ON p.id = cs.package_id
      LEFT JOIN routers r ON r.id = cs.router_id
+     LEFT JOIN fiber_odps odp ON odp.id = c.odp_id
+     LEFT JOIN fiber_odcs odc ON odc.id = odp.odc_id
      WHERE c.id = $1 AND c.is_deleted = 0`,
     [id]
   );
@@ -310,20 +581,42 @@ router.post('/billing/customers', requirePermission('customers:write'), async (r
     return;
   }
 
+  const parseLatLng = (body: Record<string, unknown>): { lat: number | null; lng: number | null; coordStr: string } => {
+    let lat = body.latitude !== undefined && body.latitude !== null && body.latitude !== '' ? Number(body.latitude) : null;
+    let lng = body.longitude !== undefined && body.longitude !== null && body.longitude !== '' ? Number(body.longitude) : null;
+    const rawCoord = String(body.coordinates || '').trim();
+    if ((lat === null || lng === null || Number.isNaN(lat) || Number.isNaN(lng)) && rawCoord) {
+      const m = rawCoord.match(/(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)/);
+      if (m) {
+        lat = Number(m[1]);
+        lng = Number(m[2]);
+      }
+    }
+    const validLat = lat !== null && Number.isFinite(lat) && lat >= -90 && lat <= 90 ? lat : null;
+    const validLng = lng !== null && Number.isFinite(lng) && lng >= -180 && lng <= 180 ? lng : null;
+    const coordStr = rawCoord || (validLat !== null && validLng !== null ? `${validLat.toFixed(6)}, ${validLng.toFixed(6)}` : '');
+    return { lat: validLat, lng: validLng, coordStr };
+  };
+  const coords = parseLatLng(b);
+  const odpId = b.odp_id ? Number(b.odp_id) : null;
+  const ontPort = String(b.ont_port || '').trim();
+  const ontSerial = String(b.ont_serial || '').trim();
+
   const customerId = await db.transaction(async () => {
     const ins = await db.run(
       `INSERT INTO customers (
         customer_code, full_name, address, area, whatsapp_number, coordinates, technician_notes,
         installation_date, due_day, status, payment_status, connection_status,
-        isolir_exempt, is_free_customer, custom_discount, mikrotik_id, radius_id
-      ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, 'paid', 'unknown', $11, $12, $13, $14, $15)`,
+        isolir_exempt, is_free_customer, custom_discount, mikrotik_id, radius_id,
+        odp_id, ont_port, ont_serial, latitude, longitude
+      ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, 'paid', 'unknown', $11, $12, $13, $14, $15, $16, $17, $18, $19, $20)`,
       [
         code,
         fullName,
         String(b.address || '').trim(),
         String(b.area || 'Umum').trim(),
         String(b.whatsapp_number || '').trim(),
-        String(b.coordinates || '').trim(),
+        coords.coordStr,
         String(b.technician_notes || '').trim(),
         String(b.installation_date || new Date().toISOString().slice(0, 10)),
         Math.min(28, Math.max(1, Number(b.due_day || 10))),
@@ -333,6 +626,11 @@ router.post('/billing/customers', requirePermission('customers:write'), async (r
         Math.max(0, Math.round(Number(b.custom_discount || 0))),
         String(b.mikrotik_id || '').trim(),
         String(b.radius_id || '').trim(),
+        odpId,
+        ontPort,
+        ontSerial,
+        coords.lat,
+        coords.lng,
       ]
     );
 
@@ -403,21 +701,37 @@ router.put('/billing/customers/:id', requirePermission('customers:write'), async
       ? Math.max(0, Math.round(Number(b.price_override)))
       : null;
 
+  let lat = b.latitude !== undefined && b.latitude !== null && b.latitude !== '' ? Number(b.latitude) : null;
+  let lng = b.longitude !== undefined && b.longitude !== null && b.longitude !== '' ? Number(b.longitude) : null;
+  const rawCoord = String(b.coordinates || '').trim();
+  if ((lat === null || lng === null || Number.isNaN(lat) || Number.isNaN(lng)) && rawCoord) {
+    const m = rawCoord.match(/(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)/);
+    if (m) {
+      lat = Number(m[1]);
+      lng = Number(m[2]);
+    }
+  }
+  const validLat = lat !== null && Number.isFinite(lat) && lat >= -90 && lat <= 90 ? lat : null;
+  const validLng = lng !== null && Number.isFinite(lng) && lng >= -180 && lng <= 180 ? lng : null;
+  const coordStr = rawCoord || (validLat !== null && validLng !== null ? `${validLat.toFixed(6)}, ${validLng.toFixed(6)}` : '');
+
   await db.transaction(async () => {
     await db.run(
       `UPDATE customers SET
         customer_code = $1, full_name = $2, address = $3, area = $4, whatsapp_number = $5,
         coordinates = $6, technician_notes = $7, installation_date = $8, due_day = $9,
         status = $10, isolir_exempt = $11, is_free_customer = $12, custom_discount = $13,
-        mikrotik_id = $14, radius_id = $15, updated_at = CURRENT_TIMESTAMP
-       WHERE id = $16`,
+        mikrotik_id = $14, radius_id = $15, odp_id = $16, ont_port = $17,
+        ont_serial = CASE WHEN $18 IS NOT NULL THEN $18 ELSE ont_serial END,
+        latitude = $19, longitude = $20, updated_at = CURRENT_TIMESTAMP
+       WHERE id = $21`,
       [
         String(b.customer_code || '').trim(),
         String(b.full_name || '').trim(),
         String(b.address || '').trim(),
         String(b.area || 'Umum').trim(),
         String(b.whatsapp_number || '').trim(),
-        String(b.coordinates || '').trim(),
+        coordStr,
         String(b.technician_notes || '').trim(),
         String(b.installation_date || '').trim(),
         Math.min(28, Math.max(1, Number(b.due_day || 10))),
@@ -427,6 +741,11 @@ router.put('/billing/customers/:id', requirePermission('customers:write'), async
         Math.max(0, Math.round(Number(b.custom_discount || 0))),
         String(b.mikrotik_id || '').trim(),
         String(b.radius_id || '').trim(),
+        b.odp_id ? Number(b.odp_id) : null,
+        String(b.ont_port || '').trim(),
+        b.ont_serial !== undefined ? String(b.ont_serial || '').trim() : null,
+        validLat,
+        validLng,
         id,
       ]
     );

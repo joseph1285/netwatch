@@ -302,98 +302,210 @@ export async function fetchRouterLiveSessions(routerId: number): Promise<{
   }
 }
 
-export async function syncPppoeUsersFromRouter(routerId: number, defaultPackageId: number | null): Promise<{
+export interface PppoeSyncRunResult {
   synced: number;
-  created: number;
+  matchedCount: number;
+  unmatchedCount: number;
   updatedOnline: number;
-}> {
+  syncedAt: string;
+  runId: number;
+}
+
+export async function syncPppoeUsersFromRouter(
+  routerId: number,
+  actor = 'system'
+): Promise<PppoeSyncRunResult> {
   const router = await getRouterWithCreds(routerId);
   if (!router) throw new Error('Router MikroTik tidak ditemukan');
 
   const password = router.encrypted_password ? decryptSecret(router.encrypted_password) : '';
-  const { client } = await connectRouterClient({
-    host: router.host,
-    apiPort: router.api_port || (router.use_tls ? 8729 : 8728),
-    useTls: Boolean(router.use_tls),
-    username: router.username || 'admin',
-    password,
-  });
+  const syncedAt = new Date().toISOString();
 
+  let client: RouterOsApiClient | null = null;
   try {
+    const conn = await connectRouterClient({
+      host: router.host,
+      apiPort: router.api_port || (router.use_tls ? 8729 : 8728),
+      useTls: Boolean(router.use_tls),
+      username: router.username || 'admin',
+      password,
+    });
+    client = conn.client;
+
     const secrets = await client.command(['/ppp/secret/print']);
     const actives = await client.command(['/ppp/active/print']).catch(() => []);
     const activeMap = new Map<string, Record<string, string>>();
     for (const a of actives) {
-      if (a.name) activeMap.set(a.name, a);
+      if (a.name) activeMap.set(a.name.trim().toLowerCase(), a);
     }
 
-    const packages = await db.query<{ id: number; mikrotik_profile: string }>('SELECT id, mikrotik_profile FROM packages');
+    // Load active customer services mapped by PPPoE username WITHOUT mutating administrative data
+    const services = await db.query<{
+      id: number;
+      customer_id: number;
+      pppoe_username: string;
+    }>(
+      `SELECT cs.id, cs.customer_id, cs.pppoe_username
+       FROM customer_services cs
+       JOIN customers c ON c.id = cs.customer_id
+       WHERE cs.is_active = 1 AND c.is_deleted = 0 AND cs.pppoe_username != ''`
+    );
+
+    const svcByExact = new Map<string, { id: number; customer_id: number }>();
+    const svcByLower = new Map<string, { id: number; customer_id: number }>();
+    for (const s of services) {
+      const uname = s.pppoe_username.trim();
+      if (!uname) continue;
+      svcByExact.set(uname, { id: s.id, customer_id: s.customer_id });
+      const lower = uname.toLowerCase();
+      if (!svcByLower.has(lower)) {
+        svcByLower.set(lower, { id: s.id, customer_id: s.customer_id });
+      }
+    }
+
+    const runIns = await db.run(
+      `INSERT INTO mikrotik_sync_runs (router_id, status, total_secrets, matched_count, unmatched_count, online_count, error_message, synced_by)
+       VALUES ($1, 'success', 0, 0, 0, 0, '', $2)`,
+      [routerId, actor]
+    );
+    const runId = runIns.lastInsertId;
+
     let synced = 0;
-    let created = 0;
+    let matchedCount = 0;
+    let unmatchedCount = 0;
     let updatedOnline = 0;
 
     for (const sec of secrets) {
       const uname = (sec.name || '').trim();
       if (!uname) continue;
       synced++;
-      const active = activeMap.get(uname);
+
+      const active = activeMap.get(uname.toLowerCase());
       const isOnline = Boolean(active);
       if (isOnline) updatedOnline++;
-      const isIsolirProfile = sec.profile === router.isolir_pppoe_profile || sec.disabled === 'true';
 
-      const existingSvc = await db.queryOne<{ id: number; customer_id: number }>(
-        'SELECT id, customer_id FROM customer_services WHERE pppoe_username = $1',
-        [uname]
-      );
+      const ipAddr = (active?.address || sec['remote-address'] || '').trim();
+      const macAddr = (active?.['caller-id'] || sec['caller-id'] || '').trim();
+      const uptime = (active?.uptime || '').trim();
+      const profile = (sec.profile || active?.service || 'default').trim();
+      const comment = (sec.comment || '').trim();
+      const disabled = sec.disabled === 'true' || sec.disabled === 'yes' ? 1 : 0;
+      const secretId = (sec['.id'] || '').trim();
 
-      if (existingSvc) {
+      const matchedSvc = svcByExact.get(uname) || svcByLower.get(uname.toLowerCase()) || null;
+      const matchedCustId = matchedSvc?.customer_id ?? null;
+
+      if (matchedSvc) {
+        matchedCount++;
+        // ONLY update technical PPPoE telemetry; NEVER alter customer name, phone, address, package, or bank account
         await db.run(
-          `UPDATE customer_services SET ip_address = COALESCE(NULLIF($1, ''), ip_address), mac_address = COALESCE(NULLIF($2, ''), mac_address), updated_at = CURRENT_TIMESTAMP WHERE id = $3`,
-          [active?.address || sec['remote-address'] || '', active?.['caller-id'] || sec['caller-id'] || '', existingSvc.id]
+          `UPDATE customer_services
+           SET ip_address = COALESCE(NULLIF($1, ''), ip_address),
+               mac_address = COALESCE(NULLIF($2, ''), mac_address),
+               last_online_at = CASE WHEN $3 = 1 THEN $4 ELSE last_online_at END,
+               updated_at = CURRENT_TIMESTAMP
+           WHERE id = $5`,
+          [ipAddr, macAddr, isOnline ? 1 : 0, syncedAt, matchedSvc.id]
         );
         await db.run(
-          `UPDATE customers SET connection_status = $1, mikrotik_id = $2, updated_at = CURRENT_TIMESTAMP WHERE id = $3`,
-          [isOnline ? 'online' : 'offline', sec['.id'] || '', existingSvc.customer_id]
+          `UPDATE customers
+           SET connection_status = $1,
+               mikrotik_id = COALESCE(NULLIF($2, ''), mikrotik_id),
+               updated_at = CURRENT_TIMESTAMP
+           WHERE id = $3`,
+          [isOnline ? 'online' : 'offline', secretId, matchedSvc.customer_id]
         );
       } else {
-        const matchedPkg = packages.find(
-          (p) => p.mikrotik_profile.toLowerCase() === (sec.profile || '').toLowerCase()
-        );
-        const pkgId = matchedPkg?.id ?? defaultPackageId;
-        const code = `KHL-${Date.now().toString().slice(-4)}-${Math.floor(100 + Math.random() * 899)}`;
-        const custRes = await db.run(
-          `INSERT INTO customers (customer_code, full_name, address, area, status, payment_status, connection_status, mikrotik_id, installation_date, due_day)
-           VALUES ($1, $2, $3, 'MikroTik Sync', $4, 'paid', $5, $6, date('now'), 10)`,
+        unmatchedCount++;
+      }
+
+      // Stage / upsert technical sync record for admin inspection & manual customer linking
+      const existingItem = await db.queryOne<{ id: number }>(
+        'SELECT id FROM mikrotik_pppoe_sync_items WHERE router_id = $1 AND pppoe_username = $2',
+        [routerId, uname]
+      );
+      if (existingItem) {
+        await db.run(
+          `UPDATE mikrotik_pppoe_sync_items SET
+             sync_run_id = $1, secret_id = $2, connection_status = $3, ip_address = $4,
+             mac_address = $5, uptime = $6, service_profile = $7, router_comment = $8,
+             disabled = $9, matched_customer_id = $10,
+             last_seen_at = CASE WHEN $3 = 'online' THEN $11 ELSE last_seen_at END,
+             updated_at = CURRENT_TIMESTAMP
+           WHERE id = $12`,
           [
-            code,
-            sec.comment ? `${uname} (${sec.comment})` : uname,
-            sec.comment || 'Sinkronisasi dari RouterOS',
-            isIsolirProfile ? 'isolated' : 'active',
+            runId,
+            secretId,
             isOnline ? 'online' : 'offline',
-            sec['.id'] || '',
+            ipAddr,
+            macAddr,
+            uptime,
+            profile,
+            comment,
+            disabled,
+            matchedCustId,
+            syncedAt,
+            existingItem.id,
           ]
         );
-        if (custRes.lastInsertId) {
-          created++;
-          await db.run(
-            `INSERT INTO customer_services (customer_id, package_id, router_id, service_type, pppoe_username, ip_address, mac_address, is_active)
-             VALUES ($1, $2, $3, 'pppoe', $4, $5, $6, 1)`,
-            [
-              custRes.lastInsertId,
-              pkgId,
-              router.id,
-              uname,
-              active?.address || sec['remote-address'] || '',
-              active?.['caller-id'] || sec['caller-id'] || '',
-            ]
-          );
-        }
+      } else {
+        await db.run(
+          `INSERT INTO mikrotik_pppoe_sync_items (
+             router_id, sync_run_id, pppoe_username, secret_id, connection_status,
+             ip_address, mac_address, uptime, service_profile, router_comment,
+             disabled, matched_customer_id, last_seen_at
+           ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)`,
+          [
+            routerId,
+            runId,
+            uname,
+            secretId,
+            isOnline ? 'online' : 'offline',
+            ipAddr,
+            macAddr,
+            uptime,
+            profile,
+            comment,
+            disabled,
+            matchedCustId,
+            isOnline ? syncedAt : null,
+          ]
+        );
       }
     }
 
-    return { synced, created, updatedOnline };
+    await db.run(
+      `UPDATE mikrotik_sync_runs
+       SET total_secrets = $1, matched_count = $2, unmatched_count = $3, online_count = $4,
+           status = $5
+       WHERE id = $6`,
+      [synced, matchedCount, unmatchedCount, updatedOnline, unmatchedCount > 0 ? 'partial' : 'success', runId]
+    );
+
+    await db.run(
+      `UPDATE routers SET status = 'ONLINE', last_checked = CURRENT_TIMESTAMP, last_error = '' WHERE id = $1`,
+      [routerId]
+    );
+
+    return { synced, matchedCount, unmatchedCount, updatedOnline, syncedAt, runId };
+  } catch (err) {
+    const errMsg = err instanceof Error ? err.message : 'Gagal sinkronisasi PPPoE dari MikroTik';
+    await db
+      .run(
+        `INSERT INTO mikrotik_sync_runs (router_id, status, error_message, synced_by)
+         VALUES ($1, 'failed', $2, $3)`,
+        [routerId, errMsg.slice(0, 400), actor]
+      )
+      .catch(() => {});
+    await db
+      .run(`UPDATE routers SET status = 'OFFLINE', last_checked = CURRENT_TIMESTAMP, last_error = $1 WHERE id = $2`, [
+        errMsg.slice(0, 300),
+        routerId,
+      ])
+      .catch(() => {});
+    throw err;
   } finally {
-    client.close();
+    client?.close();
   }
 }
 

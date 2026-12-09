@@ -10,38 +10,171 @@ import {
 const router = Router();
 router.use(requireAuth);
 
-// --- CASH ACCOUNTS ---
-router.get('/billing/cash-accounts', requirePermission('payments:read'), async (_req, res) => {
-  const rows = await db.query('SELECT * FROM cash_accounts ORDER BY id ASC');
+// --- CASH ACCOUNTS & BANK REKENING ---
+router.get('/billing/cash-accounts', requirePermission('payments:read'), async (req, res) => {
+  const includeArchived = req.query.includeArchived === '1' || req.query.includeArchived === 'true';
+  const whereSql = includeArchived ? '' : 'WHERE COALESCE(ca.is_archived, 0) = 0';
+  const rows = await db.query(
+    `SELECT ca.*,
+            (SELECT COUNT(*) FROM payments p WHERE p.cash_account_id = ca.id AND p.is_deleted = 0) as payment_count,
+            (SELECT COUNT(*) FROM expenses e WHERE e.cash_account_id = ca.id AND e.is_deleted = 0) as expense_count,
+            (SELECT COALESCE(SUM(p.total_paid), 0) FROM payments p WHERE p.cash_account_id = ca.id AND p.is_deleted = 0 AND p.status = 'verified') as verified_income,
+            (SELECT COALESCE(SUM(e.amount), 0) FROM expenses e WHERE e.cash_account_id = ca.id AND e.is_deleted = 0) as total_expense
+     FROM cash_accounts ca
+     ${whereSql}
+     ORDER BY COALESCE(ca.is_default, 0) DESC, ca.id ASC`
+  );
   res.json(rows);
 });
 
 router.post('/billing/cash-accounts', requirePermission('payments:write'), async (req: AuthenticatedRequest, res) => {
   const b = req.body || {};
   const name = String(b.name || '').trim();
+  const bankName = String(b.bank_name || '').trim();
   if (!name) {
-    res.status(400).json({ error: 'Nama akun kas wajib diisi' });
+    res.status(400).json({ error: 'Nama rekening / akun kas wajib diisi' });
     return;
   }
-  const ins = await db.run(
-    `INSERT INTO cash_accounts (name, account_type, account_number, holder_name, balance, is_active)
-     VALUES ($1, $2, $3, $4, $5, 1)`,
-    [
-      name,
-      ['cash', 'bank', 'qris', 'va'].includes(b.account_type) ? b.account_type : 'cash',
-      String(b.account_number || '').trim(),
-      String(b.holder_name || '').trim(),
-      Math.round(Number(b.balance || 0)),
-    ]
+  const accountType = ['cash', 'bank', 'qris', 'va'].includes(b.account_type) ? b.account_type : 'bank';
+  const isDefault = b.is_default ? 1 : 0;
+  const isActive = b.is_active === false || b.is_active === 0 ? 0 : 1;
+
+  const newId = await db.transaction(async () => {
+    if (isDefault) {
+      await db.run('UPDATE cash_accounts SET is_default = 0');
+    }
+    const ins = await db.run(
+      `INSERT INTO cash_accounts (name, bank_name, account_type, account_number, holder_name, balance, is_active, is_default, is_archived)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 0)`,
+      [
+        name,
+        bankName,
+        accountType,
+        String(b.account_number || '').trim(),
+        String(b.holder_name || '').trim(),
+        Math.round(Number(b.balance || 0)),
+        isActive,
+        isDefault,
+      ]
+    );
+    return ins.lastInsertId;
+  });
+
+  await writeAuditLog(req, 'CREATE_CASH_ACCOUNT', 'cash_account', newId, `Tambah rekening ${name}`);
+  res.status(201).json({ id: newId });
+});
+
+router.put('/billing/cash-accounts/:id', requirePermission('payments:write'), async (req: AuthenticatedRequest, res) => {
+  const id = Number(req.params.id);
+  const existing = await db.queryOne<{ id: number; name: string; is_archived: number; is_active: number; is_default: number }>(
+    'SELECT * FROM cash_accounts WHERE id = $1',
+    [id]
   );
-  await writeAuditLog(req, 'CREATE_CASH_ACCOUNT', 'cash_account', ins.lastInsertId, `Akun kas ${name}`);
-  res.status(201).json({ id: ins.lastInsertId });
+  if (!existing) {
+    res.status(404).json({ error: 'Rekening tidak ditemukan' });
+    return;
+  }
+
+  const b = req.body || {};
+  const name = String(b.name || existing.name).trim();
+  if (!name) {
+    res.status(400).json({ error: 'Nama rekening wajib diisi' });
+    return;
+  }
+  const accountType = ['cash', 'bank', 'qris', 'va'].includes(b.account_type) ? b.account_type : 'bank';
+  const isArchived = b.is_archived !== undefined ? (b.is_archived ? 1 : 0) : Number(existing.is_archived || 0);
+  const isActive = isArchived ? 0 : (b.is_active !== undefined ? (b.is_active ? 1 : 0) : Number(existing.is_active ?? 1));
+  const isDefault = isArchived || !isActive ? 0 : (b.is_default !== undefined ? (b.is_default ? 1 : 0) : Number(existing.is_default || 0));
+
+  await db.transaction(async () => {
+    if (isDefault) {
+      await db.run('UPDATE cash_accounts SET is_default = 0 WHERE id != $1', [id]);
+    }
+    await db.run(
+      `UPDATE cash_accounts SET
+        name = $1,
+        bank_name = $2,
+        account_type = $3,
+        account_number = $4,
+        holder_name = $5,
+        is_active = $6,
+        is_default = $7,
+        is_archived = $8
+       WHERE id = $9`,
+      [
+        name,
+        String(b.bank_name || '').trim(),
+        accountType,
+        String(b.account_number || '').trim(),
+        String(b.holder_name || '').trim(),
+        isActive,
+        isDefault,
+        isArchived,
+        id,
+      ]
+    );
+  });
+
+  await writeAuditLog(req, 'UPDATE_CASH_ACCOUNT', 'cash_account', id, `Update rekening ${name}`);
+  res.json({ ok: true });
+});
+
+router.post('/billing/cash-accounts/:id/default', requirePermission('payments:write'), async (req: AuthenticatedRequest, res) => {
+  const id = Number(req.params.id);
+  const existing = await db.queryOne<{ id: number; name: string }>('SELECT id, name FROM cash_accounts WHERE id = $1', [id]);
+  if (!existing) {
+    res.status(404).json({ error: 'Rekening tidak ditemukan' });
+    return;
+  }
+  await db.transaction(async () => {
+    await db.run('UPDATE cash_accounts SET is_default = 0');
+    await db.run('UPDATE cash_accounts SET is_default = 1, is_active = 1, is_archived = 0 WHERE id = $1', [id]);
+  });
+  await writeAuditLog(req, 'SET_DEFAULT_CASH_ACCOUNT', 'cash_account', id, `Jadikan ${existing.name} sebagai rekening default`);
+  res.json({ ok: true });
+});
+
+router.post('/billing/cash-accounts/:id/restore', requirePermission('payments:write'), async (req: AuthenticatedRequest, res) => {
+  const id = Number(req.params.id);
+  await db.run('UPDATE cash_accounts SET is_archived = 0, is_active = 1 WHERE id = $1', [id]);
+  await writeAuditLog(req, 'RESTORE_CASH_ACCOUNT', 'cash_account', id, `Pulihkan rekening #${id}`);
+  res.json({ ok: true });
+});
+
+router.delete('/billing/cash-accounts/:id', requirePermission('payments:write'), async (req: AuthenticatedRequest, res) => {
+  const id = Number(req.params.id);
+  const acc = await db.queryOne<{ id: number; name: string }>('SELECT id, name FROM cash_accounts WHERE id = $1', [id]);
+  if (!acc) {
+    res.status(404).json({ error: 'Rekening tidak ditemukan' });
+    return;
+  }
+
+  const payRef = await db.queryOne<{ cnt: number }>('SELECT COUNT(*) as cnt FROM payments WHERE cash_account_id = $1', [id]);
+  const expRef = await db.queryOne<{ cnt: number }>('SELECT COUNT(*) as cnt FROM expenses WHERE cash_account_id = $1', [id]);
+  const totalRefs = Number(payRef?.cnt || 0) + Number(expRef?.cnt || 0);
+
+  if (totalRefs > 0) {
+    await db.run('UPDATE cash_accounts SET is_archived = 1, is_active = 0, is_default = 0 WHERE id = $1', [id]);
+    await writeAuditLog(req, 'ARCHIVE_CASH_ACCOUNT', 'cash_account', id, `Arsipkan rekening ${acc.name} (memiliki ${totalRefs} riwayat transaksi)`);
+    res.json({
+      ok: true,
+      archived: true,
+      permanentDelete: false,
+      message: `Rekening "${acc.name}" memiliki ${totalRefs} riwayat transaksi sehingga diarsipkan dan dinonaktifkan (riwayat tetap aman).`,
+    });
+    return;
+  }
+
+  await db.run('DELETE FROM cash_accounts WHERE id = $1', [id]);
+  await writeAuditLog(req, 'DELETE_CASH_ACCOUNT', 'cash_account', id, `Hapus permanen rekening ${acc.name}`);
+  res.json({ ok: true, archived: false, permanentDelete: true, message: `Rekening "${acc.name}" dihapus permanen.` });
 });
 
 // --- PAYMENTS ---
 router.get('/billing/payments', requirePermission('payments:read'), async (req, res) => {
   const status = String(req.query.status || '').trim();
   const method = String(req.query.method || '').trim();
+  const cashAccountId = Number(req.query.cashAccountId || 0);
   const search = String(req.query.search || '').trim();
   const startDate = String(req.query.startDate || '').trim();
   const endDate = String(req.query.endDate || '').trim();
@@ -59,6 +192,10 @@ router.get('/billing/payments', requirePermission('payments:read'), async (req, 
   if (method && method !== 'all') {
     params.push(method);
     where.push(`py.payment_method = $${params.length}`);
+  }
+  if (cashAccountId > 0) {
+    params.push(cashAccountId);
+    where.push(`py.cash_account_id = $${params.length}`);
   }
   if (startDate) {
     params.push(startDate);
@@ -82,7 +219,7 @@ router.get('/billing/payments', requirePermission('payments:read'), async (req, 
 
   const items = await db.query(
     `SELECT py.*, c.customer_code, c.full_name as customer_name, c.whatsapp_number,
-            ca.name as cash_account_name
+            ca.name as cash_account_name, ca.bank_name as cash_account_bank
      FROM payments py
      JOIN customers c ON c.id = py.customer_id
      LEFT JOIN cash_accounts ca ON ca.id = py.cash_account_id
@@ -98,9 +235,18 @@ router.get('/billing/payments', requirePermission('payments:read'), async (req, 
 router.post('/billing/payments', requirePermission('payments:write'), async (req: AuthenticatedRequest, res) => {
   const b = req.body || {};
   const customerId = Number(b.customerId || 0);
-  const cashAccountId = Number(b.cashAccountId || 1);
+  const cashAccountId = Number(b.cashAccountId ?? b.cash_account_id ?? 1);
   if (!customerId) {
     res.status(400).json({ error: 'Pelanggan wajib dipilih' });
+    return;
+  }
+
+  const acc = await db.queryOne<{ id: number; is_active: number; is_archived: number }>(
+    'SELECT id, is_active, COALESCE(is_archived, 0) as is_archived FROM cash_accounts WHERE id = $1',
+    [cashAccountId]
+  );
+  if (!acc || !acc.is_active || acc.is_archived) {
+    res.status(400).json({ error: 'Akun kas / rekening yang dipilih tidak aktif atau sudah diarsipkan' });
     return;
   }
 
@@ -276,6 +422,7 @@ router.post('/billing/payments/:id/:action', requirePermission('payments:write')
 router.get('/billing/expenses', requirePermission('payments:read'), async (req, res) => {
   const startDate = String(req.query.startDate || '').trim();
   const endDate = String(req.query.endDate || '').trim();
+  const cashAccountId = Number(req.query.cashAccountId || 0);
   const where: string[] = ['e.is_deleted = 0'];
   const params: unknown[] = [];
 
@@ -286,6 +433,10 @@ router.get('/billing/expenses', requirePermission('payments:read'), async (req, 
   if (endDate) {
     params.push(endDate);
     where.push(`e.expense_date <= $${params.length}`);
+  }
+  if (cashAccountId > 0) {
+    params.push(cashAccountId);
+    where.push(`e.cash_account_id = $${params.length}`);
   }
 
   const rows = await db.query(
@@ -308,9 +459,18 @@ router.post('/billing/expenses', requirePermission('payments:write'), async (req
     return;
   }
 
+  const cashAccountId = Number(b.cashAccountId ?? b.cash_account_id ?? 1);
+  const acc = await db.queryOne<{ id: number; is_active: number; is_archived: number }>(
+    'SELECT id, is_active, COALESCE(is_archived, 0) as is_archived FROM cash_accounts WHERE id = $1',
+    [cashAccountId]
+  );
+  if (!acc || !acc.is_active || acc.is_archived) {
+    res.status(400).json({ error: 'Akun kas / rekening yang dipilih tidak aktif atau sudah diarsipkan' });
+    return;
+  }
+
   const expenseDate = String(b.expenseDate || new Date().toISOString().slice(0, 10));
   const expNumber = `EXP-${expenseDate.replace(/-/g, '')}-${Math.floor(1000 + Math.random() * 8999)}`;
-  const cashAccountId = Number(b.cashAccountId || 1);
 
   const expId = await db.transaction(async () => {
     const ins = await db.run(
@@ -362,30 +522,37 @@ router.delete('/billing/expenses/:id', requirePermission('payments:write'), asyn
 router.get('/billing/reports', requirePermission('payments:read'), async (req, res) => {
   const startDate = String(req.query.startDate || new Date().toISOString().slice(0, 7) + '-01');
   const endDate = String(req.query.endDate || new Date().toISOString().slice(0, 10));
+  const cashAccountId = Number(req.query.cashAccountId || 0);
+  const accFilterPay = cashAccountId > 0 ? ' AND cash_account_id = $3' : '';
+  const accFilterPayAlias = cashAccountId > 0 ? ' AND py.cash_account_id = $3' : '';
+  const accFilterExpAlias = cashAccountId > 0 ? ' AND e.cash_account_id = $3' : '';
+  const rangeParams = cashAccountId > 0 ? [startDate, endDate, cashAccountId] : [startDate, endDate];
 
   const dailyRevenue = await db.query<{ date: string; total: number; count: number }>(
     `SELECT paid_at as date, COALESCE(SUM(total_paid), 0) as total, COUNT(*) as count
      FROM payments
-     WHERE is_deleted = 0 AND status = 'verified' AND paid_at >= $1 AND paid_at <= $2
+     WHERE is_deleted = 0 AND status = 'verified' AND paid_at >= $1 AND paid_at <= $2${accFilterPay}
      GROUP BY paid_at
      ORDER BY paid_at ASC`,
-    [startDate, endDate]
+    rangeParams
   );
 
   const monthlyRevenue = await db.query<{ period: string; total: number; count: number }>(
     `SELECT substr(paid_at, 1, 7) as period, COALESCE(SUM(total_paid), 0) as total, COUNT(*) as count
      FROM payments
-     WHERE is_deleted = 0 AND status = 'verified' AND paid_at != ''
+     WHERE is_deleted = 0 AND status = 'verified' AND paid_at != ''${cashAccountId > 0 ? ' AND cash_account_id = $1' : ''}
      GROUP BY substr(paid_at, 1, 7)
-     ORDER BY period DESC LIMIT 12`
+     ORDER BY period DESC LIMIT 12`,
+    cashAccountId > 0 ? [cashAccountId] : []
   );
 
   const annualRevenue = await db.query<{ year: string; total: number; count: number }>(
     `SELECT substr(paid_at, 1, 4) as year, COALESCE(SUM(total_paid), 0) as total, COUNT(*) as count
      FROM payments
-     WHERE is_deleted = 0 AND status = 'verified' AND paid_at != ''
+     WHERE is_deleted = 0 AND status = 'verified' AND paid_at != ''${cashAccountId > 0 ? ' AND cash_account_id = $1' : ''}
      GROUP BY substr(paid_at, 1, 4)
-     ORDER BY year DESC`
+     ORDER BY year DESC`,
+    cashAccountId > 0 ? [cashAccountId] : []
   );
 
   const unpaidInvoices = await db.query(
@@ -409,21 +576,30 @@ router.get('/billing/reports', requirePermission('payments:read'), async (req, r
 
   const paymentsReport = await db.query(
     `SELECT py.payment_number, py.paid_at, py.payment_method, py.amount, py.admin_fee, py.total_paid, py.status,
-            c.customer_code, c.full_name as customer_name, ca.name as cash_account_name
+            py.cash_account_id, c.customer_code, c.full_name as customer_name, ca.name as cash_account_name
      FROM payments py
      JOIN customers c ON c.id = py.customer_id
      LEFT JOIN cash_accounts ca ON ca.id = py.cash_account_id
-     WHERE py.is_deleted = 0 AND py.paid_at >= $1 AND py.paid_at <= $2
+     WHERE py.is_deleted = 0 AND py.paid_at >= $1 AND py.paid_at <= $2${accFilterPayAlias}
      ORDER BY py.paid_at DESC, py.id DESC`,
-    [startDate, endDate]
+    rangeParams
   );
 
   const expensesReport = await db.query(
-    `SELECT e.expense_number, e.expense_date, e.category, e.description, e.amount, ca.name as cash_account_name
+    `SELECT e.expense_number, e.expense_date, e.category, e.description, e.amount, e.cash_account_id, ca.name as cash_account_name
      FROM expenses e
      LEFT JOIN cash_accounts ca ON ca.id = e.cash_account_id
-     WHERE e.is_deleted = 0 AND e.expense_date >= $1 AND e.expense_date <= $2
+     WHERE e.is_deleted = 0 AND e.expense_date >= $1 AND e.expense_date <= $2${accFilterExpAlias}
      ORDER BY e.expense_date DESC, e.id DESC`,
+    rangeParams
+  );
+
+  const accountSummary = await db.query(
+    `SELECT ca.id, ca.name, ca.bank_name, ca.account_type, ca.account_number, ca.balance, ca.is_active, COALESCE(ca.is_archived, 0) as is_archived,
+            COALESCE((SELECT SUM(p.total_paid) FROM payments p WHERE p.cash_account_id = ca.id AND p.is_deleted = 0 AND p.status = 'verified' AND p.paid_at >= $1 AND p.paid_at <= $2), 0) as period_income,
+            COALESCE((SELECT SUM(ex.amount) FROM expenses ex WHERE ex.cash_account_id = ca.id AND ex.is_deleted = 0 AND ex.expense_date >= $1 AND ex.expense_date <= $2), 0) as period_expense
+     FROM cash_accounts ca
+     ORDER BY COALESCE(ca.is_default, 0) DESC, ca.id ASC`,
     [startDate, endDate]
   );
 
@@ -452,12 +628,13 @@ router.get('/billing/reports', requirePermission('payments:read'), async (req, r
   const totalExpenses = expensesReport.reduce((acc, e) => acc + Number((e as { amount: number }).amount || 0), 0);
 
   res.json({
-    range: { startDate, endDate },
+    range: { startDate, endDate, cashAccountId: cashAccountId || null },
     profitAndLoss: {
       totalIncome,
       totalExpenses,
       netProfit: totalIncome - totalExpenses,
     },
+    accountSummary,
     dailyRevenue,
     monthlyRevenue,
     annualRevenue,

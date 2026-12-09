@@ -2,13 +2,16 @@ import type { Server as SocketIOServer } from 'socket.io';
 import { db } from '../db/index.ts';
 import { executeMikrotikIsolation, getDefaultActiveRouter } from './mikrotikBillingAdapter.ts';
 import { syncCustomerToRadius } from './radiusAdapter.ts';
-import { dispatchViaAdapter, enqueueWhatsAppMessage, renderWaTemplate } from './whatsappGateway.ts';
+import { dispatchViaAdapter, enqueueWhatsAppMessage, getWhatsAppRateConfig, renderWaTemplate } from './whatsappGateway.ts';
+import { runGenieAcsAutoSyncTick } from './genieacsClient.ts';
 
 let billingIo: SocketIOServer | null = null;
 let billingWorkerStarted = false;
 let queueProcessing = false;
 let lastAutoBillingRunDay = '';
 let lastAutoIsolirRunKey = '';
+let waBatchSentCount = 0;
+const waRecentMinuteTimestamps: number[] = [];
 
 export function formatRupiahServer(amount: number): string {
   const num = Math.round(Number(amount || 0));
@@ -985,11 +988,56 @@ export async function runAutoIsolirCycle(options: {
   };
 }
 
+function isWithinSendWindow(hhmmNow: string, startHour: string, endHour: string): boolean {
+  const s = startHour || '00:00';
+  const e = endHour || '23:59';
+  if (s === e) return true;
+  if (s < e) {
+    return hhmmNow >= s && hhmmNow <= e;
+  }
+  return hhmmNow >= s || hhmmNow <= e;
+}
+
 async function processWhatsAppQueueTick(): Promise<void> {
   if (queueProcessing) return;
   queueProcessing = true;
   try {
-    const nowIso = new Date().toISOString();
+    const rateCfg = await getWhatsAppRateConfig();
+    if (rateCfg.queue_paused) return;
+
+    const now = new Date();
+    const nowIso = now.toISOString();
+    const hhmm = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
+    const inSendWindow = isWithinSendWindow(hhmm, rateCfg.send_start_hour, rateCfg.send_end_hour);
+
+    // Prune per-minute sliding window
+    const oneMinuteAgo = Date.now() - 60000;
+    while (waRecentMinuteTimestamps.length > 0 && waRecentMinuteTimestamps[0] < oneMinuteAgo) {
+      waRecentMinuteTimestamps.shift();
+    }
+    if (waRecentMinuteTimestamps.length >= rateCfg.max_per_minute) {
+      return;
+    }
+
+    // Check daily & hourly caps from persistent DB
+    const todayStartIso = new Date(now.getFullYear(), now.getMonth(), now.getDate()).toISOString();
+    const oneHourAgoIso = new Date(Date.now() - 3600000).toISOString();
+    const capRow = await db.queryOne<{ daily_sent: number; hour_sent: number }>(
+      `SELECT
+         SUM(CASE WHEN sent_at >= $1 THEN 1 ELSE 0 END) as daily_sent,
+         SUM(CASE WHEN sent_at >= $2 THEN 1 ELSE 0 END) as hour_sent
+       FROM whatsapp_messages
+       WHERE status = 'sent' AND sent_at IS NOT NULL`,
+      [todayStartIso, oneHourAgoIso]
+    );
+    if (Number(capRow?.daily_sent || 0) >= rateCfg.daily_cap) {
+      return;
+    }
+    if (Number(capRow?.hour_sent || 0) >= rateCfg.max_per_hour) {
+      return;
+    }
+
+    // Fetch next ready pending job
     const job = await db.queryOne<{
       id: number;
       payload_json: string;
@@ -1005,19 +1053,15 @@ async function processWhatsAppQueueTick(): Promise<void> {
     );
     if (!job) return;
 
-    await db.run(
-      `UPDATE notification_queue SET status = 'processing', updated_at = CURRENT_TIMESTAMP WHERE id = $1`,
-      [job.id]
-    );
-
     const payload = JSON.parse(job.payload_json) as { messageId: number };
     const msg = await db.queryOne<{
       id: number;
       recipient_phone: string;
       message_body: string;
+      template_key: string;
       status: string;
       retry_count: number;
-    }>('SELECT id, recipient_phone, message_body, status, retry_count FROM whatsapp_messages WHERE id = $1', [
+    }>('SELECT id, recipient_phone, message_body, template_key, status, retry_count FROM whatsapp_messages WHERE id = $1', [
       payload.messageId,
     ]);
 
@@ -1029,6 +1073,17 @@ async function processWhatsAppQueueTick(): Promise<void> {
       return;
     }
 
+    // Allow portal OTP & direct manual tests outside bulk operational window
+    const bypassWindow = msg.template_key === 'portal_otp' || msg.template_key === 'manual';
+    if (!inSendWindow && !bypassWindow) {
+      return;
+    }
+
+    await db.run(
+      `UPDATE notification_queue SET status = 'processing', updated_at = CURRENT_TIMESTAMP WHERE id = $1`,
+      [job.id]
+    );
+
     await db.run(`UPDATE whatsapp_messages SET status = 'sending' WHERE id = $1`, [msg.id]);
     const sendRes = await dispatchViaAdapter({
       phone: msg.recipient_phone,
@@ -1036,9 +1091,12 @@ async function processWhatsAppQueueTick(): Promise<void> {
     });
 
     if (sendRes.ok) {
+      const sentIso = new Date().toISOString();
+      waRecentMinuteTimestamps.push(Date.now());
+      waBatchSentCount++;
       await db.run(
-        `UPDATE whatsapp_messages SET status = 'sent', error_message = '', sent_at = CURRENT_TIMESTAMP WHERE id = $1`,
-        [msg.id]
+        `UPDATE whatsapp_messages SET status = 'sent', error_message = '', sent_at = $1, next_retry_at = NULL WHERE id = $2`,
+        [sentIso, msg.id]
       );
       await db.run(
         `UPDATE notification_queue SET status = 'done', last_error = '', updated_at = CURRENT_TIMESTAMP WHERE id = $1`,
@@ -1046,21 +1104,39 @@ async function processWhatsAppQueueTick(): Promise<void> {
       );
     } else {
       const nextAttempts = Number(job.attempts || 0) + 1;
-      await db.run(
-        `UPDATE whatsapp_messages SET status = 'failed', error_message = $1, retry_count = $2 WHERE id = $3`,
-        [sendRes.error || 'Gagal mengirim pesan', nextAttempts, msg.id]
-      );
-      await db.run(
-        `UPDATE notification_queue SET status = 'failed', attempts = $1, last_error = $2, updated_at = CURRENT_TIMESTAMP WHERE id = $3`,
-        [nextAttempts, sendRes.error || 'Gagal mengirim pesan', job.id]
-      );
+      const errText = sendRes.error || 'Gagal mengirim pesan';
+      if (nextAttempts <= rateCfg.max_retries) {
+        const nextRetryIso = new Date(Date.now() + rateCfg.retry_delay_sec * 1000).toISOString();
+        await db.run(
+          `UPDATE whatsapp_messages SET status = 'queued', error_message = $1, retry_count = $2, next_retry_at = $3 WHERE id = $4`,
+          [`Menunggu retry (${nextAttempts}/${rateCfg.max_retries}): ${errText}`, nextAttempts, nextRetryIso, msg.id]
+        );
+        await db.run(
+          `UPDATE notification_queue SET status = 'pending', attempts = $1, last_error = $2, scheduled_at = $3, updated_at = CURRENT_TIMESTAMP WHERE id = $4`,
+          [nextAttempts, errText, nextRetryIso, job.id]
+        );
+      } else {
+        await db.run(
+          `UPDATE whatsapp_messages SET status = 'failed', error_message = $1, retry_count = $2, next_retry_at = NULL WHERE id = $3`,
+          [errText, nextAttempts, msg.id]
+        );
+        await db.run(
+          `UPDATE notification_queue SET status = 'failed', attempts = $1, last_error = $2, updated_at = CURRENT_TIMESTAMP WHERE id = $3`,
+          [nextAttempts, errText, job.id]
+        );
+      }
     }
 
     emitBillingUpdate('whatsapp:queue_updated', { messageId: msg.id, ok: sendRes.ok });
 
-    // Throttle delay between queued dispatches so server & WA session are protected
-    const waitMs = Math.min(15000, Math.max(400, Number(job.delay_ms || 1500)));
-    await new Promise((r) => setTimeout(r, waitMs));
+    // Batch cooldown pause or inter-message throttle delay
+    if (waBatchSentCount >= rateCfg.max_per_batch) {
+      waBatchSentCount = 0;
+      await new Promise((r) => setTimeout(r, Math.min(60000, Math.max(2000, rateCfg.delay_per_batch_ms))));
+    } else {
+      const waitMs = Math.min(30000, Math.max(rateCfg.delay_per_message_ms, Number(job.delay_ms || 1500)));
+      await new Promise((r) => setTimeout(r, waitMs));
+    }
   } catch (err) {
     console.error('[WA Queue Worker] Error:', err);
   } finally {
@@ -1100,6 +1176,9 @@ async function runScheduledBillingAndIsolirTick(): Promise<void> {
       lastAutoIsolirRunKey = isolirRunKey;
       await runAutoIsolirCycle({ manual: false, actor: 'auto-isolir-scheduler' });
     }
+
+    // 3. Scheduled GenieACS Auto-Sync (respects auto_sync_enabled & sync_interval_minutes)
+    void runGenieAcsAutoSyncTick();
   } catch (err) {
     console.error('[Billing Scheduler] Error:', err);
   }

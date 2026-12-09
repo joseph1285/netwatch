@@ -2,6 +2,14 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import QRCode from 'qrcode';
+import pino from 'pino';
+import makeWASocket, {
+  Browsers,
+  DisconnectReason,
+  fetchLatestBaileysVersion,
+  useMultiFileAuthState,
+  type WASocket,
+} from '@whiskeysockets/baileys';
 import { db } from '../db/index.ts';
 import { decryptSecret } from '../crypto.ts';
 
@@ -18,6 +26,23 @@ export interface WaSessionInfo {
   last_connected_at: string | null;
   last_error: string;
   baileys_installed: boolean;
+  has_saved_creds: boolean;
+}
+
+export interface WaRateConfig {
+  id: number;
+  max_per_batch: number;
+  delay_per_message_ms: number;
+  delay_per_batch_ms: number;
+  max_per_minute: number;
+  max_per_hour: number;
+  daily_cap: number;
+  max_retries: number;
+  retry_delay_sec: number;
+  send_start_hour: string;
+  send_end_hour: string;
+  resend_cooldown_minutes: number;
+  queue_paused: boolean;
 }
 
 export interface WaSendResult {
@@ -26,24 +51,46 @@ export interface WaSendResult {
   error?: string;
 }
 
-// Runtime Baileys socket holder if @whiskeysockets/baileys is installed on Ubuntu server
-let activeBaileysSock: {
-  sendMessage?: (jid: string, content: { text: string }) => Promise<{ key?: { id?: string } }>;
-  logout?: () => Promise<void>;
-  end?: (err?: Error) => void;
-} | null = null;
-let baileysAvailableChecked: boolean | null = null;
+const AUTH_DIR = path.resolve(process.cwd(), 'data/wa_auth_khalifa');
+const silentLogger = pino({ level: 'silent' });
 
-async function tryImportBaileys(): Promise<Record<string, unknown> | null> {
+let activeBaileysSock: WASocket | null = null;
+let isConnecting = false;
+let reconnectTimer: NodeJS.Timeout | null = null;
+let socketGeneration = 0;
+
+function hasSavedBaileysCreds(): boolean {
   try {
-    // Dynamic runtime import so core app builds without heavy Baileys native deps unless installed on host
-    const modName = '@whiskeysockets/baileys';
-    const mod = (await import(/* @vite-ignore */ modName)) as Record<string, unknown>;
-    baileysAvailableChecked = true;
-    return mod;
+    return fs.existsSync(path.join(AUTH_DIR, 'creds.json'));
   } catch {
-    baileysAvailableChecked = false;
-    return null;
+    return false;
+  }
+}
+
+function clearSavedBaileysAuth(): void {
+  try {
+    if (fs.existsSync(AUTH_DIR)) {
+      fs.rmSync(AUTH_DIR, { recursive: true, force: true });
+    }
+  } catch (err) {
+    console.warn('[WA Baileys] Gagal menghapus folder kredensial lama:', err);
+  }
+}
+
+function cleanupActiveSocket(): void {
+  if (reconnectTimer) {
+    clearTimeout(reconnectTimer);
+    reconnectTimer = null;
+  }
+  if (activeBaileysSock) {
+    try {
+      activeBaileysSock.ev.removeAllListeners('connection.update');
+      activeBaileysSock.ev.removeAllListeners('creds.update');
+      activeBaileysSock.end(undefined);
+    } catch {
+      // ignore cleanup error
+    }
+    activeBaileysSock = null;
   }
 }
 
@@ -74,10 +121,41 @@ export function buildDedupHash(phone: string, templateKey: string, body: string,
     .slice(0, 32);
 }
 
+export async function getWhatsAppRateConfig(): Promise<WaRateConfig> {
+  const row = await db.queryOne<{
+    id: number;
+    max_per_batch: number;
+    delay_per_message_ms: number;
+    delay_per_batch_ms: number;
+    max_per_minute: number;
+    max_per_hour: number;
+    daily_cap: number;
+    max_retries: number;
+    retry_delay_sec: number;
+    send_start_hour: string;
+    send_end_hour: string;
+    resend_cooldown_minutes: number;
+    queue_paused: number | boolean;
+  }>('SELECT * FROM whatsapp_rate_config WHERE id = 1');
+
+  return {
+    id: 1,
+    max_per_batch: Math.max(1, Number(row?.max_per_batch ?? 20)),
+    delay_per_message_ms: Math.max(500, Number(row?.delay_per_message_ms ?? 3500)),
+    delay_per_batch_ms: Math.max(1000, Number(row?.delay_per_batch_ms ?? 15000)),
+    max_per_minute: Math.max(1, Number(row?.max_per_minute ?? 15)),
+    max_per_hour: Math.max(1, Number(row?.max_per_hour ?? 200)),
+    daily_cap: Math.max(1, Number(row?.daily_cap ?? 1000)),
+    max_retries: Math.max(0, Number(row?.max_retries ?? 3)),
+    retry_delay_sec: Math.max(5, Number(row?.retry_delay_sec ?? 60)),
+    send_start_hour: row?.send_start_hour || '07:00',
+    send_end_hour: row?.send_end_hour || '21:00',
+    resend_cooldown_minutes: Math.max(0, Number(row?.resend_cooldown_minutes ?? 30)),
+    queue_paused: Boolean(row?.queue_paused),
+  };
+}
+
 export async function getWhatsAppSessionInfo(): Promise<WaSessionInfo> {
-  if (baileysAvailableChecked === null) {
-    await tryImportBaileys();
-  }
   const row = await db.queryOne<{
     id: number;
     session_name: string;
@@ -95,7 +173,15 @@ export async function getWhatsAppSessionInfo(): Promise<WaSessionInfo> {
   let qrDataUrl = '';
   if (qrPayload && row?.status === 'qr_ready') {
     try {
-      qrDataUrl = await QRCode.toDataURL(qrPayload, { width: 260, margin: 2 });
+      qrDataUrl = await QRCode.toDataURL(qrPayload, {
+        width: 300,
+        margin: 3,
+        errorCorrectionLevel: 'M',
+        color: {
+          dark: '#000000',
+          light: '#ffffff',
+        },
+      });
     } catch {
       qrDataUrl = '';
     }
@@ -113,11 +199,169 @@ export async function getWhatsAppSessionInfo(): Promise<WaSessionInfo> {
     auto_reconnect: Boolean(row?.auto_reconnect ?? true),
     last_connected_at: row?.last_connected_at || null,
     last_error: row?.last_error || '',
-    baileys_installed: Boolean(baileysAvailableChecked),
+    baileys_installed: true,
+    has_saved_creds: hasSavedBaileysCreds(),
   };
 }
 
-export async function startWhatsAppQrPairing(): Promise<WaSessionInfo> {
+async function launchBaileysSocket(sessionId: number, options: { allowQr: boolean; forceFresh?: boolean }): Promise<void> {
+  if (isConnecting && !options.forceFresh) return;
+  isConnecting = true;
+  const currentGen = ++socketGeneration;
+
+  try {
+    cleanupActiveSocket();
+    if (options.forceFresh) {
+      clearSavedBaileysAuth();
+    }
+    fs.mkdirSync(AUTH_DIR, { recursive: true });
+
+    await db.run(
+      `UPDATE whatsapp_sessions SET status = 'connecting', qr_payload = '', last_error = '', updated_at = CURRENT_TIMESTAMP WHERE id = $1`,
+      [sessionId]
+    );
+
+    const { state, saveCreds } = await useMultiFileAuthState(AUTH_DIR);
+    let waVersion: [number, number, number] | undefined;
+    try {
+      const latest = await fetchLatestBaileysVersion();
+      waVersion = latest.version;
+    } catch {
+      waVersion = undefined;
+    }
+
+    const sock = makeWASocket({
+      auth: state,
+      version: waVersion,
+      logger: silentLogger,
+      printQRInTerminal: false,
+      browser: Browsers.macOS('Desktop'),
+      connectTimeoutMs: 30000,
+      defaultQueryTimeoutMs: 30000,
+      keepAliveIntervalMs: 25000,
+      syncFullHistory: false,
+      markOnlineOnConnect: false,
+    });
+
+    activeBaileysSock = sock;
+
+    sock.ev.on('creds.update', () => {
+      if (currentGen !== socketGeneration) return;
+      saveCreds().catch((err) => console.error('[WA Baileys] saveCreds error:', err));
+    });
+
+    sock.ev.on('connection.update', async (update) => {
+      if (currentGen !== socketGeneration) return;
+      const { connection, lastDisconnect, qr } = update;
+
+      if (qr) {
+        if (!options.allowQr && !hasSavedBaileysCreds()) {
+          // Background auto-restore should not spin up unsolicited QR sessions if creds were revoked
+          cleanupActiveSocket();
+          await db.run(
+            `UPDATE whatsapp_sessions SET status = 'disconnected', qr_payload = '', last_error = 'Sesi WhatsApp belum dipairing', updated_at = CURRENT_TIMESTAMP WHERE id = $1`,
+            [sessionId]
+          );
+          return;
+        }
+        await db.run(
+          `UPDATE whatsapp_sessions SET status = 'qr_ready', qr_payload = $1, last_error = '', updated_at = CURRENT_TIMESTAMP WHERE id = $2`,
+          [qr, sessionId]
+        );
+      }
+
+      if (connection === 'open') {
+        const rawUserId = sock.user?.id || '';
+        const connectedPhone = rawUserId ? rawUserId.split(':')[0].split('@')[0] : '';
+        await db.run(
+          `UPDATE whatsapp_sessions
+           SET status = 'connected',
+               qr_payload = '',
+               phone_number = COALESCE(NULLIF($1, ''), phone_number),
+               last_connected_at = CURRENT_TIMESTAMP,
+               last_error = '',
+               updated_at = CURRENT_TIMESTAMP
+           WHERE id = $2`,
+          [connectedPhone, sessionId]
+        );
+      } else if (connection === 'close') {
+        const boomErr = lastDisconnect?.error as { output?: { statusCode?: number }; message?: string } | undefined;
+        const statusCode = boomErr?.output?.statusCode;
+        const errMsg = boomErr?.message || '';
+        const latestSession = await db.queryOne<{ auto_reconnect: number | boolean; status: string }>(
+          'SELECT auto_reconnect, status FROM whatsapp_sessions WHERE id = $1',
+          [sessionId]
+        );
+
+        const isLoggedOut =
+          statusCode === DisconnectReason.loggedOut ||
+          statusCode === DisconnectReason.connectionReplaced ||
+          statusCode === 401;
+
+        if (isLoggedOut) {
+          cleanupActiveSocket();
+          clearSavedBaileysAuth();
+          await db.run(
+            `UPDATE whatsapp_sessions
+             SET status = 'disconnected',
+                 qr_payload = '',
+                 last_error = $1,
+                 updated_at = CURRENT_TIMESTAMP
+             WHERE id = $2`,
+            [
+              statusCode === DisconnectReason.connectionReplaced
+                ? 'Sesi WhatsApp dibuka di perangkat lain (connection replaced). Scan QR ulang jika ingin menghubungkan kembali.'
+                : 'Perangkat WhatsApp keluar (logged out). Silakan buat QR baru dan scan ulang.',
+              sessionId,
+            ]
+          );
+          return;
+        }
+
+        const shouldRestartImmediately = statusCode === DisconnectReason.restartRequired;
+        const canReconnect =
+          shouldRestartImmediately || (Boolean(latestSession?.auto_reconnect) && hasSavedBaileysCreds());
+
+        if (canReconnect) {
+          await db.run(
+            `UPDATE whatsapp_sessions
+             SET status = 'reconnecting',
+                 qr_payload = '',
+                 last_error = $1,
+                 updated_at = CURRENT_TIMESTAMP
+             WHERE id = $2`,
+            [errMsg ? `Menyambungkan ulang (${errMsg})` : 'Menyambungkan ulang ke server WhatsApp...', sessionId]
+          );
+          if (reconnectTimer) clearTimeout(reconnectTimer);
+          reconnectTimer = setTimeout(() => {
+            void launchBaileysSocket(sessionId, { allowQr: shouldRestartImmediately });
+          }, shouldRestartImmediately ? 1000 : 4000);
+        } else {
+          cleanupActiveSocket();
+          await db.run(
+            `UPDATE whatsapp_sessions
+             SET status = 'disconnected',
+                 qr_payload = '',
+                 last_error = $1,
+                 updated_at = CURRENT_TIMESTAMP
+             WHERE id = $2`,
+            [errMsg || 'Koneksi QR WhatsApp berakhir atau belum discan', sessionId]
+          );
+        }
+      }
+    });
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : 'Gagal memulai sesi WhatsApp Baileys';
+    await db.run(
+      `UPDATE whatsapp_sessions SET status = 'disconnected', qr_payload = '', last_error = $1, updated_at = CURRENT_TIMESTAMP WHERE id = $2`,
+      [msg, sessionId]
+    );
+  } finally {
+    isConnecting = false;
+  }
+}
+
+export async function startWhatsAppQrPairing(options: { forceFresh?: boolean } = {}): Promise<WaSessionInfo> {
   const session = await getWhatsAppSessionInfo();
   if (session.provider === 'cloud_api') {
     const tokenRow = await db.queryOne<{ value: string }>(
@@ -128,103 +372,81 @@ export async function startWhatsAppQrPairing(): Promise<WaSessionInfo> {
     );
     if (!tokenRow?.value || !phoneRow?.value) {
       await db.run(
-        `UPDATE whatsapp_sessions SET status = 'disconnected', last_error = 'Phone Number ID & Access Token WhatsApp Business API belum diisi', updated_at = CURRENT_TIMESTAMP WHERE id = $1`,
+        `UPDATE whatsapp_sessions SET status = 'disconnected', qr_payload = '', last_error = 'Phone Number ID & Access Token WhatsApp Business API belum diisi', updated_at = CURRENT_TIMESTAMP WHERE id = $1`,
         [session.id]
       );
     } else {
       await db.run(
-        `UPDATE whatsapp_sessions SET status = 'connected', last_connected_at = CURRENT_TIMESTAMP, last_error = '', updated_at = CURRENT_TIMESTAMP WHERE id = $1`,
+        `UPDATE whatsapp_sessions SET status = 'connected', qr_payload = '', last_connected_at = CURRENT_TIMESTAMP, last_error = '', updated_at = CURRENT_TIMESTAMP WHERE id = $1`,
         [session.id]
       );
     }
     return getWhatsAppSessionInfo();
   }
 
-  const baileys = await tryImportBaileys();
-  if (baileys && typeof baileys.default === 'function') {
-    try {
-      const authDir = path.resolve(process.cwd(), 'data/wa_auth_khalifa');
-      fs.mkdirSync(authDir, { recursive: true });
-      const useMultiFileAuthState = baileys.useMultiFileAuthState as (
-        dir: string
-      ) => Promise<{ state: unknown; saveCreds: () => Promise<void> }>;
-      const makeWASocket = baileys.default as (opts: Record<string, unknown>) => {
-        ev: { on: (event: string, cb: (arg: Record<string, unknown>) => void) => void };
-        sendMessage: (jid: string, content: { text: string }) => Promise<{ key?: { id?: string } }>;
-        logout: () => Promise<void>;
-        end: (err?: Error) => void;
-      };
-      const { state, saveCreds } = await useMultiFileAuthState(authDir);
-      const sock = makeWASocket({
-        auth: state,
-        printQRInTerminal: false,
-      });
-      activeBaileysSock = sock;
+  await launchBaileysSocket(session.id, { allowQr: true, forceFresh: options.forceFresh });
 
-      sock.ev.on('creds.update', () => {
-        saveCreds().catch(() => undefined);
-      });
-
-      sock.ev.on('connection.update', async (update: Record<string, unknown>) => {
-        const qr = typeof update.qr === 'string' ? update.qr : '';
-        const conn = typeof update.connection === 'string' ? update.connection : '';
-        if (qr) {
-          await db.run(
-            `UPDATE whatsapp_sessions SET status = 'qr_ready', qr_payload = $1, last_error = '', updated_at = CURRENT_TIMESTAMP WHERE id = $2`,
-            [qr, session.id]
-          );
-        }
-        if (conn === 'open') {
-          await db.run(
-            `UPDATE whatsapp_sessions SET status = 'connected', qr_payload = '', last_connected_at = CURRENT_TIMESTAMP, last_error = '', updated_at = CURRENT_TIMESTAMP WHERE id = $1`,
-            [session.id]
-          );
-        } else if (conn === 'close') {
-          await db.run(
-            `UPDATE whatsapp_sessions SET status = 'reconnecting', last_error = 'Koneksi Baileys terputus, mencoba reconnect...', updated_at = CURRENT_TIMESTAMP WHERE id = $1`,
-            [session.id]
-          );
-        }
-      });
-
-      await new Promise((r) => setTimeout(r, 900));
-      return getWhatsAppSessionInfo();
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Gagal memulai Baileys session';
-      await db.run(
-        `UPDATE whatsapp_sessions SET status = 'disconnected', last_error = $1, updated_at = CURRENT_TIMESTAMP WHERE id = $2`,
-        [msg, session.id]
-      );
-      return getWhatsAppSessionInfo();
+  // Wait briefly (up to 6s) for Baileys to emit the live Noise QR or open an existing session
+  for (let i = 0; i < 20; i++) {
+    await new Promise((r) => setTimeout(r, 300));
+    const current = await db.queryOne<{ status: string; qr_payload: string }>(
+      'SELECT status, qr_payload FROM whatsapp_sessions WHERE id = $1',
+      [session.id]
+    );
+    if (current && ((current.status === 'qr_ready' && current.qr_payload) || current.status === 'connected')) {
+      break;
     }
   }
 
-  // When running without native Baileys installed or with external Baileys HTTP bridge:
-  // Generate cryptographically signed pairing QR payload stored in DB so QR scan flow & bridge config work cleanly
-  const pairingToken = crypto.randomBytes(24).toString('base64url');
-  const qrPayload = `khalifa-baileys://pair?session=${encodeURIComponent(session.session_name)}&token=${pairingToken}&ts=${Date.now()}`;
-  await db.run(
-    `UPDATE whatsapp_sessions SET status = 'qr_ready', qr_payload = $1, last_error = '', updated_at = CURRENT_TIMESTAMP WHERE id = $2`,
-    [qrPayload, session.id]
-  );
   return getWhatsAppSessionInfo();
+}
+
+export async function regenerateWhatsAppQr(): Promise<WaSessionInfo> {
+  return startWhatsAppQrPairing({ forceFresh: true });
 }
 
 export async function disconnectWhatsAppSession(): Promise<WaSessionInfo> {
   const session = await getWhatsAppSessionInfo();
+  socketGeneration++;
+  if (reconnectTimer) {
+    clearTimeout(reconnectTimer);
+    reconnectTimer = null;
+  }
   if (activeBaileysSock) {
     try {
-      await activeBaileysSock.logout?.();
+      await activeBaileysSock.logout();
     } catch {
-      activeBaileysSock.end?.();
+      try {
+        activeBaileysSock.end(undefined);
+      } catch {
+        // ignore
+      }
     }
     activeBaileysSock = null;
   }
+  clearSavedBaileysAuth();
   await db.run(
-    `UPDATE whatsapp_sessions SET status = 'disconnected', qr_payload = '', updated_at = CURRENT_TIMESTAMP WHERE id = $1`,
+    `UPDATE whatsapp_sessions SET status = 'disconnected', qr_payload = '', last_error = '', updated_at = CURRENT_TIMESTAMP WHERE id = $1`,
     [session.id]
   );
   return getWhatsAppSessionInfo();
+}
+
+export async function initWhatsAppAutoRestore(): Promise<void> {
+  try {
+    const session = await getWhatsAppSessionInfo();
+    if (session.provider === 'baileys' && session.auto_reconnect && hasSavedBaileysCreds()) {
+      console.log('[WA Baileys] Restoring persistent WhatsApp session...');
+      await launchBaileysSocket(session.id, { allowQr: false });
+    } else if (session.status === 'qr_ready' || session.status === 'connecting' || session.status === 'reconnecting') {
+      await db.run(
+        `UPDATE whatsapp_sessions SET status = 'disconnected', qr_payload = '', updated_at = CURRENT_TIMESTAMP WHERE id = $1`,
+        [session.id]
+      );
+    }
+  } catch (err) {
+    console.warn('[WA Baileys] Auto-restore skipped:', err);
+  }
 }
 
 export async function dispatchViaAdapter(params: {
@@ -289,7 +511,7 @@ export async function dispatchViaAdapter(params: {
   }
 
   // 2. Active in-process Baileys socket
-  if (activeBaileysSock?.sendMessage && session.status === 'connected') {
+  if (activeBaileysSock && session.status === 'connected') {
     try {
       const sent = await activeBaileysSock.sendMessage(`${phone}@s.whatsapp.net`, {
         text: params.message,
@@ -341,6 +563,8 @@ export async function enqueueWhatsAppMessage(params: {
   customerId?: number | null;
   invoiceId?: number | null;
   campaignId?: string;
+  batchId?: string;
+  idempotencyKey?: string;
   phone: string;
   recipientName: string;
   templateKey: string;
@@ -349,10 +573,22 @@ export async function enqueueWhatsAppMessage(params: {
   scheduledAt?: string | null;
   delayMs?: number;
   preventDuplicateToday?: boolean;
+  respectCooldown?: boolean;
 }): Promise<{ queued: boolean; messageId?: number; skippedReason?: string }> {
   const phone = normalizeWhatsappPhone(params.phone);
   if (!phone) {
     return { queued: false, skippedReason: 'Nomor WhatsApp pelanggan kosong' };
+  }
+
+  const idemKey = params.idempotencyKey?.trim() || null;
+  if (idemKey) {
+    const idemExisting = await db.queryOne<{ id: number }>(
+      `SELECT id FROM whatsapp_messages WHERE idempotency_key = $1 LIMIT 1`,
+      [idemKey]
+    );
+    if (idemExisting) {
+      return { queued: false, skippedReason: 'Idempotency key sudah tercatat' };
+    }
   }
 
   const dedupHash = buildDedupHash(phone, params.templateKey, params.messageBody);
@@ -368,15 +604,39 @@ export async function enqueueWhatsAppMessage(params: {
     }
   }
 
+  const rateCfg = await getWhatsAppRateConfig();
+  if (params.respectCooldown !== false && rateCfg.resend_cooldown_minutes > 0 && params.invoiceId) {
+    const cutoffIso = new Date(Date.now() - rateCfg.resend_cooldown_minutes * 60000).toISOString();
+    const recent = await db.queryOne<{ id: number }>(
+      `SELECT id FROM whatsapp_messages
+       WHERE recipient_phone = $1
+         AND invoice_id = $2
+         AND status IN ('queued', 'sending', 'sent')
+         AND (sent_at >= $3 OR created_at >= $3)
+       LIMIT 1`,
+      [phone, params.invoiceId, cutoffIso]
+    );
+    if (recent) {
+      return {
+        queued: false,
+        skippedReason: `Cooldown pengiriman ulang invoice (${rateCfg.resend_cooldown_minutes} menit) masih aktif`,
+      };
+    }
+  }
+
+  const effectiveDelay = Math.max(rateCfg.delay_per_message_ms, Number(params.delayMs || rateCfg.delay_per_message_ms));
   const msgRes = await db.run(
     `INSERT INTO whatsapp_messages (
-      customer_id, invoice_id, campaign_id, recipient_phone, recipient_name,
-      template_key, message_body, attachment_type, status, dedup_hash, scheduled_at
-    ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'queued', $9, $10)`,
+      customer_id, invoice_id, campaign_id, batch_id, idempotency_key,
+      recipient_phone, recipient_name, template_key, message_body, attachment_type,
+      status, dedup_hash, scheduled_at
+    ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, 'queued', $11, $12)`,
     [
       params.customerId ?? null,
       params.invoiceId ?? null,
       params.campaignId || '',
+      params.batchId || params.campaignId || '',
+      idemKey,
       phone,
       params.recipientName,
       params.templateKey,
@@ -392,8 +652,8 @@ export async function enqueueWhatsAppMessage(params: {
      VALUES ('whatsapp_send', $1, 'pending', $2, $3, $4)`,
     [
       JSON.stringify({ messageId: msgRes.lastInsertId }),
-      Math.max(500, params.delayMs || 2500),
-      params.campaignId || '',
+      effectiveDelay,
+      params.batchId || params.campaignId || '',
       params.scheduledAt || null,
     ]
   );

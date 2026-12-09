@@ -195,20 +195,121 @@ router.get('/billing/routers/:id/sessions', requirePermission('devices:read'), a
 router.post('/billing/routers/:id/sync-pppoe', requirePermission('customers:write'), async (req: AuthenticatedRequest, res) => {
   try {
     const id = Number(req.params.id);
-    const defaultPackageId = req.body?.defaultPackageId ? Number(req.body.defaultPackageId) : null;
-    const result = await syncPppoeUsersFromRouter(id, defaultPackageId);
+    const result = await syncPppoeUsersFromRouter(id, req.auth?.username || 'admin');
     await writeAuditLog(
       req,
       'SYNC_MIKROTIK_PPPOE',
       'router',
       id,
-      `Sinkronisasi ${result.synced} PPPoE (${result.created} pelanggan baru, ${result.updatedOnline} online)`
+      `Sinkronisasi teknis ${result.synced} PPPoE (${result.matchedCount} terhubung, ${result.unmatchedCount} belum terkait, ${result.updatedOnline} online)`
     );
     res.json(result);
   } catch (err) {
     const msg = err instanceof Error ? err.message : 'Gagal sinkronisasi PPPoE dari MikroTik';
     res.status(502).json({ error: msg });
   }
+});
+
+router.get('/billing/routers/:id/pppoe-sync-state', requirePermission('customers:read'), async (req, res) => {
+  const routerId = Number(req.params.id);
+  const runs = await db.query(
+    `SELECT * FROM mikrotik_sync_runs WHERE router_id = $1 ORDER BY id DESC LIMIT 15`,
+    [routerId]
+  );
+  const items = await db.query(
+    `SELECT m.*, c.full_name as customer_name, c.customer_code
+     FROM mikrotik_pppoe_sync_items m
+     LEFT JOIN customers c ON c.id = m.matched_customer_id AND c.is_deleted = 0
+     WHERE m.router_id = $1
+     ORDER BY CASE WHEN m.matched_customer_id IS NULL THEN 0 ELSE 1 END, m.pppoe_username ASC`,
+    [routerId]
+  );
+  res.json({ runs, items });
+});
+
+router.post('/billing/routers/pppoe-sync-items/:itemId/link', requirePermission('customers:write'), async (req: AuthenticatedRequest, res) => {
+  const itemId = Number(req.params.itemId);
+  const customerId = req.body?.customerId ? Number(req.body.customerId) : null;
+
+  const item = await db.queryOne<{
+    id: number;
+    router_id: number;
+    pppoe_username: string;
+    secret_id: string;
+    connection_status: string;
+    ip_address: string;
+    mac_address: string;
+  }>('SELECT * FROM mikrotik_pppoe_sync_items WHERE id = $1', [itemId]);
+
+  if (!item) {
+    res.status(404).json({ error: 'Data PPPoE sinkronisasi tidak ditemukan' });
+    return;
+  }
+
+  if (customerId === null) {
+    await db.run(
+      `UPDATE mikrotik_pppoe_sync_items SET matched_customer_id = NULL, updated_at = CURRENT_TIMESTAMP WHERE id = $1`,
+      [itemId]
+    );
+    await writeAuditLog(req, 'UNLINK_PPPOE_SYNC', 'mikrotik_pppoe', item.pppoe_username, `Melepas kaitan PPPoE ${item.pppoe_username}`);
+    res.json({ ok: true });
+    return;
+  }
+
+  const cust = await db.queryOne<{ id: number; full_name: string }>(
+    'SELECT id, full_name FROM customers WHERE id = $1 AND is_deleted = 0',
+    [customerId]
+  );
+  if (!cust) {
+    res.status(404).json({ error: 'Pelanggan tidak ditemukan' });
+    return;
+  }
+
+  await db.transaction(async () => {
+    const svc = await db.queryOne<{ id: number }>(
+      'SELECT id FROM customer_services WHERE customer_id = $1 AND is_active = 1 LIMIT 1',
+      [customerId]
+    );
+    if (svc) {
+      await db.run(
+        `UPDATE customer_services
+         SET router_id = $1,
+             pppoe_username = $2,
+             ip_address = COALESCE(NULLIF($3, ''), ip_address),
+             mac_address = COALESCE(NULLIF($4, ''), mac_address),
+             updated_at = CURRENT_TIMESTAMP
+         WHERE id = $5`,
+        [item.router_id, item.pppoe_username, item.ip_address, item.mac_address, svc.id]
+      );
+    } else {
+      await db.run(
+        `INSERT INTO customer_services (customer_id, router_id, service_type, pppoe_username, ip_address, mac_address, is_active)
+         VALUES ($1, $2, 'pppoe', $3, $4, $5, 1)`,
+        [customerId, item.router_id, item.pppoe_username, item.ip_address, item.mac_address]
+      );
+    }
+    await db.run(
+      `UPDATE customers
+       SET connection_status = $1,
+           mikrotik_id = COALESCE(NULLIF($2, ''), mikrotik_id),
+           updated_at = CURRENT_TIMESTAMP
+       WHERE id = $3`,
+      [item.connection_status === 'online' ? 'online' : 'offline', item.secret_id, customerId]
+    );
+    await db.run(
+      `UPDATE mikrotik_pppoe_sync_items SET matched_customer_id = $1, updated_at = CURRENT_TIMESTAMP WHERE id = $2`,
+      [customerId, itemId]
+    );
+  });
+
+  await writeAuditLog(
+    req,
+    'LINK_PPPOE_CUSTOMER',
+    'customer',
+    customerId,
+    `Mengaitkan PPPoE '${item.pppoe_username}' ke pelanggan ${cust.full_name}`
+  );
+  res.json({ ok: true });
 });
 
 // --- ISOLIR & UNISOLIR ---

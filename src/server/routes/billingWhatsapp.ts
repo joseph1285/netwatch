@@ -5,7 +5,9 @@ import { requireAuth, requirePermission, writeAuditLog, type AuthenticatedReques
 import {
   disconnectWhatsAppSession,
   enqueueWhatsAppMessage,
+  getWhatsAppRateConfig,
   getWhatsAppSessionInfo,
+  regenerateWhatsAppQr,
   renderWaTemplate,
   startWhatsAppQrPairing,
 } from '../billing/whatsappGateway.ts';
@@ -72,19 +74,34 @@ router.put('/billing/whatsapp/session', requirePermission('settings:manage'), as
 });
 
 router.post('/billing/whatsapp/qr', requirePermission('settings:manage'), async (req: AuthenticatedRequest, res) => {
-  const session = await startWhatsAppQrPairing();
+  const session = await startWhatsAppQrPairing({ forceFresh: false });
   await writeAuditLog(req, 'START_WA_PAIRING', 'whatsapp', session.id, 'Memulai pairing QR WhatsApp');
   res.json(session);
 });
 
+router.post('/billing/whatsapp/qr/regenerate', requirePermission('settings:manage'), async (req: AuthenticatedRequest, res) => {
+  const session = await regenerateWhatsAppQr();
+  await writeAuditLog(req, 'REGENERATE_WA_QR', 'whatsapp', session.id, 'Membuat ulang QR pairing WhatsApp baru');
+  res.json(session);
+});
+
 router.post('/billing/whatsapp/confirm-paired', requirePermission('settings:manage'), async (req: AuthenticatedRequest, res) => {
+  const bridgeRow = await db.queryOne<{ value: string }>(
+    "SELECT value FROM system_settings WHERE key = 'wa_baileys_bridge_url'"
+  );
+  if (!bridgeRow?.value?.trim()) {
+    res.status(400).json({
+      error: 'Konfirmasi manual hanya berlaku untuk external HTTP Bridge. Untuk Baileys bawaan, silakan scan QR langsung dari aplikasi WhatsApp.',
+    });
+    return;
+  }
   const session = await getWhatsAppSessionInfo();
   const phone = String(req.body?.phone_number || session.phone_number || '').trim();
   await db.run(
     `UPDATE whatsapp_sessions SET status = 'connected', phone_number = $1, qr_payload = '', last_connected_at = CURRENT_TIMESTAMP, last_error = '', updated_at = CURRENT_TIMESTAMP WHERE id = $2`,
     [phone, session.id]
   );
-  await writeAuditLog(req, 'CONFIRM_WA_CONNECTED', 'whatsapp', session.id, `Sesi WhatsApp terhubung (${phone})`);
+  await writeAuditLog(req, 'CONFIRM_WA_CONNECTED', 'whatsapp', session.id, `Sesi WhatsApp bridge terhubung (${phone})`);
   res.json(await getWhatsAppSessionInfo());
 });
 
@@ -92,6 +109,75 @@ router.post('/billing/whatsapp/disconnect', requirePermission('settings:manage')
   const session = await disconnectWhatsAppSession();
   await writeAuditLog(req, 'DISCONNECT_WA', 'whatsapp', session.id, 'Memutus sesi WhatsApp');
   res.json(session);
+});
+
+// --- RATE LIMITING CONFIG ---
+router.get('/billing/whatsapp/rate-config', requirePermission('whatsapp:send'), async (_req, res) => {
+  res.json(await getWhatsAppRateConfig());
+});
+
+router.put('/billing/whatsapp/rate-config', requirePermission('settings:manage'), async (req: AuthenticatedRequest, res) => {
+  const b = req.body || {};
+  const current = await getWhatsAppRateConfig();
+  const maxPerBatch = Math.min(200, Math.max(1, Number(b.max_per_batch ?? current.max_per_batch)));
+  const delayPerMsg = Math.min(60000, Math.max(500, Number(b.delay_per_message_ms ?? current.delay_per_message_ms)));
+  const delayPerBatch = Math.min(300000, Math.max(1000, Number(b.delay_per_batch_ms ?? current.delay_per_batch_ms)));
+  const maxPerMin = Math.min(60, Math.max(1, Number(b.max_per_minute ?? current.max_per_minute)));
+  const maxPerHour = Math.min(2000, Math.max(1, Number(b.max_per_hour ?? current.max_per_hour)));
+  const dailyCap = Math.min(20000, Math.max(1, Number(b.daily_cap ?? current.daily_cap)));
+  const maxRetries = Math.min(10, Math.max(0, Number(b.max_retries ?? current.max_retries)));
+  const retryDelaySec = Math.min(3600, Math.max(5, Number(b.retry_delay_sec ?? current.retry_delay_sec)));
+  const startHour = /^\d{2}:\d{2}$/.test(String(b.send_start_hour || '')) ? String(b.send_start_hour) : current.send_start_hour;
+  const endHour = /^\d{2}:\d{2}$/.test(String(b.send_end_hour || '')) ? String(b.send_end_hour) : current.send_end_hour;
+  const resendCooldown = Math.min(1440, Math.max(0, Number(b.resend_cooldown_minutes ?? current.resend_cooldown_minutes)));
+  const paused = b.queue_paused !== undefined ? (b.queue_paused ? 1 : 0) : (current.queue_paused ? 1 : 0);
+
+  await db.run(
+    `UPDATE whatsapp_rate_config SET
+       max_per_batch = $1,
+       delay_per_message_ms = $2,
+       delay_per_batch_ms = $3,
+       max_per_minute = $4,
+       max_per_hour = $5,
+       daily_cap = $6,
+       max_retries = $7,
+       retry_delay_sec = $8,
+       send_start_hour = $9,
+       send_end_hour = $10,
+       resend_cooldown_minutes = $11,
+       queue_paused = $12,
+       updated_at = CURRENT_TIMESTAMP
+     WHERE id = 1`,
+    [
+      maxPerBatch,
+      delayPerMsg,
+      delayPerBatch,
+      maxPerMin,
+      maxPerHour,
+      dailyCap,
+      maxRetries,
+      retryDelaySec,
+      startHour,
+      endHour,
+      resendCooldown,
+      paused,
+    ]
+  );
+
+  await writeAuditLog(req, 'UPDATE_WA_RATE_CONFIG', 'whatsapp_rate_config', 1, `Update rate limiting WhatsApp (${maxPerMin}/mnt, ${dailyCap}/hari)`);
+  res.json(await getWhatsAppRateConfig());
+});
+
+router.post('/billing/whatsapp/queue/pause', requirePermission('whatsapp:send'), async (req: AuthenticatedRequest, res) => {
+  await db.run('UPDATE whatsapp_rate_config SET queue_paused = 1, updated_at = CURRENT_TIMESTAMP WHERE id = 1');
+  await writeAuditLog(req, 'PAUSE_WA_QUEUE', 'whatsapp', 'queue', 'Menjeda antrean pengiriman WhatsApp');
+  res.json({ paused: true });
+});
+
+router.post('/billing/whatsapp/queue/resume', requirePermission('whatsapp:send'), async (req: AuthenticatedRequest, res) => {
+  await db.run('UPDATE whatsapp_rate_config SET queue_paused = 0, updated_at = CURRENT_TIMESTAMP WHERE id = 1');
+  await writeAuditLog(req, 'RESUME_WA_QUEUE', 'whatsapp', 'queue', 'Melanjutkan antrean pengiriman WhatsApp');
+  res.json({ paused: false });
 });
 
 // --- TEMPLATES ---
@@ -141,6 +227,19 @@ router.get('/billing/whatsapp/messages', requirePermission('whatsapp:send'), asy
        SUM(CASE WHEN status = 'cancelled' THEN 1 ELSE 0 END) as cancelled
      FROM whatsapp_messages`
   );
+
+  const now = new Date();
+  const todayStartIso = new Date(now.getFullYear(), now.getMonth(), now.getDate()).toISOString();
+  const oneHourAgoIso = new Date(Date.now() - 3600000).toISOString();
+  const usageRow = await db.queryOne<{ sent_today: number; sent_hour: number }>(
+    `SELECT
+       SUM(CASE WHEN sent_at >= $1 THEN 1 ELSE 0 END) as sent_today,
+       SUM(CASE WHEN sent_at >= $2 THEN 1 ELSE 0 END) as sent_hour
+     FROM whatsapp_messages WHERE status = 'sent' AND sent_at IS NOT NULL`,
+    [todayStartIso, oneHourAgoIso]
+  );
+  const rateConfig = await getWhatsAppRateConfig();
+
   res.json({
     items: rows,
     stats: {
@@ -148,6 +247,11 @@ router.get('/billing/whatsapp/messages', requirePermission('whatsapp:send'), asy
       sent: Number(stats?.sent || 0),
       failed: Number(stats?.failed || 0),
       cancelled: Number(stats?.cancelled || 0),
+    },
+    rateConfig,
+    usage: {
+      sentToday: Number(usageRow?.sent_today || 0),
+      sentLastHour: Number(usageRow?.sent_hour || 0),
     },
   });
 });
@@ -288,14 +392,20 @@ router.post('/billing/whatsapp/send-bulk', requirePermission('whatsapp:send'), a
     return;
   }
 
+  const rateCfg = await getWhatsAppRateConfig();
   const campaignId = `WA-${Date.now()}`;
-  const delayMs = Math.min(15000, Math.max(500, Number(b.delaySec || 3) * 1000));
+  const delayMs = b.delaySec
+    ? Math.min(30000, Math.max(rateCfg.delay_per_message_ms, Number(b.delaySec) * 1000))
+    : rateCfg.delay_per_message_ms;
   const scheduledAt = b.scheduledAt ? String(b.scheduledAt) : null;
 
   let queuedCount = 0;
   let skippedDuplicate = 0;
 
-  for (const t of targets) {
+  for (let idx = 0; idx < targets.length; idx++) {
+    const t = targets[idx];
+    const batchNum = Math.floor(idx / rateCfg.max_per_batch) + 1;
+    const batchId = `${campaignId}-B${batchNum}`;
     const body = renderWaTemplate(templateContent, {
       nama_pelanggan: t.full_name,
       periode: t.latest_period ? formatPeriodeLabel(t.latest_period) : formatPeriodeLabel(new Date().toISOString().slice(0, 7)),
@@ -312,6 +422,7 @@ router.post('/billing/whatsapp/send-bulk', requirePermission('whatsapp:send'), a
       customerId: t.id,
       invoiceId: t.latest_invoice_id,
       campaignId,
+      batchId,
       phone: t.whatsapp_number,
       recipientName: t.full_name,
       templateKey,
@@ -319,12 +430,13 @@ router.post('/billing/whatsapp/send-bulk', requirePermission('whatsapp:send'), a
       scheduledAt,
       delayMs,
       preventDuplicateToday: Boolean(b.preventDuplicate !== false),
+      respectCooldown: Boolean(b.respectCooldown !== false),
     });
     if (enq.queued) queuedCount++;
     else skippedDuplicate++;
   }
 
-  await writeAuditLog(req, 'SEND_WA_BULK', 'whatsapp', campaignId, `Antrekan ${queuedCount} pesan WA massal (${skippedDuplicate} duplikat dilewati)`);
+  await writeAuditLog(req, 'SEND_WA_BULK', 'whatsapp', campaignId, `Antrekan ${queuedCount} pesan WA massal (${skippedDuplicate} duplikat/cooldown dilewati)`);
   res.json({ campaignId, queuedCount, skippedDuplicate, totalMatched: targets.length });
 });
 
@@ -344,6 +456,7 @@ router.post('/billing/whatsapp/send-single', requirePermission('whatsapp:send'),
     templateKey: String(b.templateKey || 'manual'),
     messageBody: message,
     preventDuplicateToday: false,
+    respectCooldown: false,
   });
   await writeAuditLog(req, 'SEND_WA_SINGLE', 'whatsapp', enq.messageId || 0, `Kirim WA ke ${phone}`);
   res.json(enq);
@@ -353,7 +466,7 @@ router.post('/billing/whatsapp/queue/stop', requirePermission('whatsapp:send'), 
   const stoppedQueue = await db.run(
     `UPDATE notification_queue SET status = 'stopped', updated_at = CURRENT_TIMESTAMP WHERE status = 'pending'`
   );
-  await db.run(`UPDATE whatsapp_messages SET status = 'cancelled' WHERE status = 'queued'`);
+  await db.run(`UPDATE whatsapp_messages SET status = 'cancelled', cancelled_at = CURRENT_TIMESTAMP WHERE status = 'queued'`);
   await writeAuditLog(req, 'STOP_WA_QUEUE', 'whatsapp', 'queue', `Menghentikan ${stoppedQueue.changes} antrean WA`);
   res.json({ stopped: stoppedQueue.changes });
 });
@@ -365,7 +478,7 @@ router.post('/billing/whatsapp/messages/:id/retry', requirePermission('whatsapp:
     res.status(404).json({ error: 'Pesan tidak ditemukan' });
     return;
   }
-  await db.run(`UPDATE whatsapp_messages SET status = 'queued', error_message = '' WHERE id = $1`, [id]);
+  await db.run(`UPDATE whatsapp_messages SET status = 'queued', error_message = '', next_retry_at = NULL WHERE id = $1`, [id]);
   await db.run(
     `INSERT INTO notification_queue (job_type, payload_json, status, delay_ms)
      VALUES ('whatsapp_send', $1, 'pending', 1500)`,

@@ -34,6 +34,9 @@ import {
   UserCog,
   Building2,
   ArrowUpCircle,
+  MapPin,
+  Wifi,
+  ExternalLink,
 } from 'lucide-react';
 import { useAppStore, type NavSection } from './store/authStore';
 import { apiFetch } from './lib/api';
@@ -54,6 +57,10 @@ import { InvoicesView } from './components/billing/InvoicesView';
 import { PaymentsFinanceView } from './components/billing/PaymentsFinanceView';
 import { WhatsappBulkView } from './components/billing/WhatsappBulkView';
 import { BillingSettingsSuiteView } from './components/billing/BillingSettingsSuiteView';
+import { FiberInfraView } from './components/billing/FiberInfraView';
+import { FiberMapView } from './components/billing/FiberMapView';
+import { GenieAcsView } from './components/billing/GenieAcsView';
+import { CustomerPortalView } from './components/portal/CustomerPortalView';
 import { useBranding } from './lib/useBranding';
 
 const queryClient = new QueryClient({
@@ -101,6 +108,9 @@ const KHALIFA_BILLING_MENUS: BillingMenuItem[] = [
       { id: 'billing-customers', label: 'Daftar Pelanggan', icon: Users },
       { id: 'billing-customer-add', label: 'Tambah Pelanggan', icon: UserPlus },
       { id: 'billing-packages', label: 'Manajemen Paket', icon: Package },
+      { id: 'billing-fiber-odc', label: 'ODC & ODP Fiber', icon: Network },
+      { id: 'billing-fiber-map', label: 'Peta Jaringan Satelit', icon: MapPin },
+      { id: 'billing-genieacs', label: 'GenieACS / ONT', icon: Wifi },
     ],
   },
   {
@@ -174,6 +184,9 @@ const NAV_BREADCRUMBS: Record<NavSection, { group: string; label: string }> = {
   'billing-customers': { group: 'Pelanggan & Paket', label: 'Daftar Pelanggan' },
   'billing-customer-add': { group: 'Pelanggan & Paket', label: 'Tambah Pelanggan' },
   'billing-packages': { group: 'Pelanggan & Paket', label: 'Manajemen Paket' },
+  'billing-fiber-odc': { group: 'Pelanggan & Paket', label: 'ODC & ODP Fiber' },
+  'billing-fiber-map': { group: 'Pelanggan & Paket', label: 'Peta Jaringan Satelit' },
+  'billing-genieacs': { group: 'Pelanggan & Paket', label: 'GenieACS / ONT' },
   'billing-invoices': { group: 'Khalifa Billing', label: 'Invoice' },
   'billing-payments': { group: 'Pembayaran & Keuangan', label: 'Pembayaran' },
   'billing-finance': { group: 'Pembayaran & Keuangan', label: 'Keuangan & Laporan' },
@@ -488,7 +501,23 @@ function NetWatchWorkspace() {
 
         {renderSidebarNav(sidebarCollapsed)}
 
-        <div className="p-3.5 border-t border-[#172542] space-y-1.5 text-xs">
+        <div className="p-3.5 border-t border-[#172542] space-y-2 text-xs">
+          <a
+            href="/portal"
+            target="_blank"
+            rel="noreferrer"
+            title="Buka Portal Pelanggan (/portal)"
+            className={`flex items-center ${sidebarCollapsed ? 'justify-center' : 'justify-between'} px-2 py-1.5 rounded-md bg-[#142343] hover:bg-[#1B2F59] text-sky-300 transition-colors`}
+          >
+            {sidebarCollapsed ? (
+              <ExternalLink className="h-3.5 w-3.5 shrink-0" />
+            ) : (
+              <>
+                <span className="truncate font-medium">Portal Pelanggan</span>
+                <ExternalLink className="h-3.5 w-3.5 shrink-0" />
+              </>
+            )}
+          </a>
           <div
             className={`flex items-center ${sidebarCollapsed ? 'justify-center' : 'gap-2'}`}
             title={wsConnected ? 'WebSocket Real-time Aktif' : 'Menghubungkan ulang WebSocket...'}
@@ -614,6 +643,9 @@ function NetWatchWorkspace() {
           {activeNav === 'billing-customers' && <CustomersPackagesView mode="customers" />}
           {activeNav === 'billing-customer-add' && <CustomersPackagesView mode="add-customer" />}
           {activeNav === 'billing-packages' && <CustomersPackagesView mode="packages" />}
+          {activeNav === 'billing-fiber-odc' && <FiberInfraView />}
+          {activeNav === 'billing-fiber-map' && <FiberMapView />}
+          {activeNav === 'billing-genieacs' && <GenieAcsView />}
           {activeNav === 'billing-invoices' && <InvoicesView />}
           {activeNav === 'billing-payments' && <PaymentsFinanceView mode="payments" />}
           {activeNav === 'billing-finance' && <PaymentsFinanceView mode="finance" />}
@@ -658,6 +690,14 @@ function NetWatchWorkspace() {
 }
 
 export default function App() {
+  const isPortalPath =
+    typeof window !== 'undefined' &&
+    (window.location.pathname === '/portal' || window.location.pathname.startsWith('/portal/'));
+
+  if (isPortalPath) {
+    return <CustomerPortalView />;
+  }
+
   return (
     <QueryClientProvider client={queryClient}>
       <NetWatchWorkspace />

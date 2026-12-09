@@ -199,6 +199,11 @@ class NetWatchDatabase {
         const billingSql = fs.readFileSync(billingMigrationPath, 'utf8');
         await this.pgPool.query(billingSql);
       }
+      const enhMigrationPath = path.resolve(process.cwd(), 'db/migrations/003_isp_enhancements.sql');
+      if (fs.existsSync(enhMigrationPath)) {
+        const enhSql = fs.readFileSync(enhMigrationPath, 'utf8');
+        await this.pgPool.query(enhSql);
+      }
     } else if (this.sqliteDb) {
       this.sqliteDb.exec(`
         CREATE TABLE IF NOT EXISTS users (

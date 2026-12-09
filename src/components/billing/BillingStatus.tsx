@@ -65,6 +65,12 @@ export function BillingStatusBadge({ status }: { status: string }) {
     cancelled: { dot: 'bg-slate-400', text: 'text-slate-500 dark:text-slate-400', label: 'Dibatalkan' },
     refunded: { dot: 'bg-purple-500', text: 'text-purple-600 dark:text-purple-400', label: 'Refund' },
     inactive: { dot: 'bg-slate-400', text: 'text-slate-500 dark:text-slate-400', label: 'Nonaktif' },
+    archived: { dot: 'bg-slate-400', text: 'text-slate-500 dark:text-slate-400', label: 'Diarsipkan' },
+    paused: { dot: 'bg-amber-500', text: 'text-amber-600 dark:text-amber-400', label: 'Dijeda' },
+    matched: { dot: 'bg-emerald-500', text: 'text-emerald-600 dark:text-emerald-400', label: 'Cocok' },
+    unmatched: { dot: 'bg-amber-500', text: 'text-amber-600 dark:text-amber-400', label: 'Belum Terkait' },
+    maintenance: { dot: 'bg-amber-500', text: 'text-amber-600 dark:text-amber-400', label: 'Maintenance' },
+    full: { dot: 'bg-red-500', text: 'text-red-600 dark:text-red-400', label: 'Penuh' },
     suspended: { dot: 'bg-amber-500', text: 'text-amber-600 dark:text-amber-400', label: 'Ditangguhkan' },
     unknown: { dot: 'bg-slate-400', text: 'text-slate-500 dark:text-slate-400', label: 'Belum Dicek' },
   };

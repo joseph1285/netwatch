@@ -83,6 +83,7 @@ export function decryptSecret(payload: string): string {
 }
 
 export interface SessionPayload {
+  tokenType?: 'admin';
   userId: number;
   username: string;
   roles: string[];
@@ -90,9 +91,18 @@ export interface SessionPayload {
   exp: number;
 }
 
-export function signSessionToken(payload: Omit<SessionPayload, 'exp'>, ttlSeconds = 86400): string {
+export interface CustomerPortalPayload {
+  tokenType: 'customer_portal';
+  customerId: number;
+  customerCode: string;
+  phoneNormalized: string;
+  exp: number;
+}
+
+export function signSessionToken(payload: Omit<SessionPayload, 'exp' | 'tokenType'>, ttlSeconds = 86400): string {
   const fullPayload: SessionPayload = {
     ...payload,
+    tokenType: 'admin',
     exp: Math.floor(Date.now() / 1000) + ttlSeconds,
   };
   const encoded = Buffer.from(JSON.stringify(fullPayload), 'utf8').toString('base64url');
@@ -115,8 +125,52 @@ export function verifySessionToken(token: string): SessionPayload | null {
   const b = Buffer.from(expectedSig);
   if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return null;
   try {
-    const parsed = JSON.parse(Buffer.from(encoded, 'base64url').toString('utf8')) as SessionPayload;
+    const parsed = JSON.parse(Buffer.from(encoded, 'base64url').toString('utf8')) as Omit<
+      SessionPayload,
+      'tokenType'
+    > & {
+      tokenType?: string;
+    };
+    if (parsed.tokenType && parsed.tokenType !== 'admin') return null;
     if (!parsed.exp || parsed.exp < Math.floor(Date.now() / 1000)) return null;
+    return { ...parsed, tokenType: 'admin' };
+  } catch {
+    return null;
+  }
+}
+
+export function signCustomerPortalToken(
+  payload: Omit<CustomerPortalPayload, 'exp' | 'tokenType'>,
+  ttlSeconds = 86400
+): string {
+  const fullPayload: CustomerPortalPayload = {
+    ...payload,
+    tokenType: 'customer_portal',
+    exp: Math.floor(Date.now() / 1000) + ttlSeconds,
+  };
+  const encoded = Buffer.from(JSON.stringify(fullPayload), 'utf8').toString('base64url');
+  const sig = crypto
+    .createHmac('sha256', getSessionSecret())
+    .update(encoded)
+    .digest('base64url');
+  return `${encoded}.${sig}`;
+}
+
+export function verifyCustomerPortalToken(token: string): CustomerPortalPayload | null {
+  if (!token || !token.includes('.')) return null;
+  const [encoded, sig] = token.split('.');
+  if (!encoded || !sig) return null;
+  const expectedSig = crypto
+    .createHmac('sha256', getSessionSecret())
+    .update(encoded)
+    .digest('base64url');
+  const a = Buffer.from(sig);
+  const b = Buffer.from(expectedSig);
+  if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return null;
+  try {
+    const parsed = JSON.parse(Buffer.from(encoded, 'base64url').toString('utf8')) as CustomerPortalPayload;
+    if (parsed.tokenType !== 'customer_portal') return null;
+    if (!parsed.customerId || !parsed.exp || parsed.exp < Math.floor(Date.now() / 1000)) return null;
     return parsed;
   } catch {
     return null;

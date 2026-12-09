@@ -1,9 +1,25 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Eye, RefreshCw, Send, Square } from 'lucide-react';
+import { Eye, Pause, Play, RefreshCw, Save, Send, SlidersHorizontal, Square } from 'lucide-react';
 import { apiFetch } from '../../lib/api';
 import { Button, Input, Panel, Select } from '../ui';
 import { BillingStatusBadge } from './BillingStatus';
+
+interface WaRateConfig {
+  id: number;
+  max_per_batch: number;
+  delay_per_message_ms: number;
+  delay_per_batch_ms: number;
+  max_per_minute: number;
+  max_per_hour: number;
+  daily_cap: number;
+  max_retries: number;
+  retry_delay_sec: number;
+  send_start_hour: string;
+  send_end_hour: string;
+  resend_cooldown_minutes: number;
+  queue_paused: boolean;
+}
 
 interface WaTemplate {
   id: number;
@@ -38,6 +54,9 @@ export function WhatsappBulkView() {
   const [preventDuplicate, setPreventDuplicate] = useState(true);
   const [notice, setNotice] = useState('');
 
+  const [ratePanelOpen, setRatePanelOpen] = useState(false);
+  const [rateForm, setRateForm] = useState<WaRateConfig | null>(null);
+
   const { data: templates = [] } = useQuery({
     queryKey: ['billing-wa-templates'],
     queryFn: () => apiFetch<WaTemplate[]>('/api/billing/whatsapp/templates'),
@@ -59,9 +78,17 @@ export function WhatsappBulkView() {
       apiFetch<{
         items: WaMessageRow[];
         stats: { queued: number; sent: number; failed: number; cancelled: number };
+        rateConfig?: WaRateConfig;
+        usage?: { sentToday: number; sentLastHour: number };
       }>('/api/billing/whatsapp/messages'),
     refetchInterval: 4000,
   });
+
+  useEffect(() => {
+    if (msgData?.rateConfig && !rateForm) {
+      setRateForm(msgData.rateConfig);
+    }
+  }, [msgData?.rateConfig, rateForm]);
 
   const previewMutation = useMutation({
     mutationFn: () =>
@@ -115,6 +142,28 @@ export function WhatsappBulkView() {
     },
   });
 
+  const togglePauseMutation = useMutation({
+    mutationFn: (pause: boolean) =>
+      apiFetch<{ paused: boolean }>(`/api/billing/whatsapp/queue/${pause ? 'pause' : 'resume'}`, { method: 'POST' }),
+    onSuccess: (res) => {
+      setNotice(res.paused ? 'Antrean pengiriman WhatsApp dijeda.' : 'Antrean pengiriman WhatsApp dilanjutkan.');
+      void queryClient.invalidateQueries({ queryKey: ['billing-wa-messages'] });
+    },
+  });
+
+  const saveRateConfigMutation = useMutation({
+    mutationFn: (payload: WaRateConfig) =>
+      apiFetch<WaRateConfig>('/api/billing/whatsapp/rate-config', {
+        method: 'PUT',
+        body: JSON.stringify(payload),
+      }),
+    onSuccess: (updated) => {
+      setRateForm(updated);
+      setNotice('Pengaturan Rate Limiting & jam operasional WhatsApp berhasil disimpan.');
+      void queryClient.invalidateQueries({ queryKey: ['billing-wa-messages'] });
+    },
+  });
+
   const retryMsgMutation = useMutation({
     mutationFn: (id: number) => apiFetch(`/api/billing/whatsapp/messages/${id}/retry`, { method: 'POST' }),
     onSuccess: () => {
@@ -124,6 +173,9 @@ export function WhatsappBulkView() {
 
   const activeTemplate = templates.find((t) => t.template_key === templateKey);
   const stats = msgData?.stats ?? { queued: 0, sent: 0, failed: 0, cancelled: 0 };
+  const rateCfg = msgData?.rateConfig;
+  const usage = msgData?.usage ?? { sentToday: 0, sentLastHour: 0 };
+  const isPaused = Boolean(rateCfg?.queue_paused);
 
   return (
     <div className="space-y-6">
@@ -131,11 +183,28 @@ export function WhatsappBulkView() {
         <div>
           <h1 className="text-xl font-bold">Kirim WA Tagihan &amp; Broadcast Massal</h1>
           <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-            Menggunakan antrean background worker berjeda agar pengiriman massal stabil dan bebas duplikasi.
+            Menggunakan antrean background worker dengan rate limiter, batching, cooldown anti-spam, dan retry otomatis.
           </p>
         </div>
 
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <Button
+            variant="secondary"
+            size="sm"
+            onClick={() => setRatePanelOpen((prev) => !prev)}
+          >
+            <SlidersHorizontal className="h-3.5 w-3.5" />
+            Rate Limit &amp; Jam Kirim
+          </Button>
+          <Button
+            variant="secondary"
+            size="sm"
+            disabled={togglePauseMutation.isPending}
+            onClick={() => togglePauseMutation.mutate(!isPaused)}
+          >
+            {isPaused ? <Play className="h-3.5 w-3.5 text-emerald-500" /> : <Pause className="h-3.5 w-3.5 text-amber-500" />}
+            {isPaused ? 'Lanjutkan Antrean' : 'Jeda Antrean'}
+          </Button>
           <Button
             variant="danger"
             size="sm"
@@ -152,6 +221,17 @@ export function WhatsappBulkView() {
         </div>
       </div>
 
+      {isPaused && (
+        <div className="rounded-lg border border-amber-300 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/30 px-4 py-2.5 text-xs flex items-center justify-between">
+          <span>
+            Antrean broadcast WhatsApp sedang <strong>DIJEDA</strong> (OTP Portal &amp; kirim manual tetap berjalan saat dilanjutkan).
+          </span>
+          <Button size="sm" onClick={() => togglePauseMutation.mutate(false)}>
+            <Play className="h-3.5 w-3.5" /> Lanjutkan Sekarang
+          </Button>
+        </div>
+      )}
+
       {notice && (
         <div className="rounded-lg border border-sky-200 dark:border-sky-800 bg-sky-50 dark:bg-sky-950/30 px-4 py-2.5 text-xs flex justify-between">
           <span>{notice}</span>
@@ -159,8 +239,8 @@ export function WhatsappBulkView() {
         </div>
       )}
 
-      {/* Queue Stats */}
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+      {/* Queue Stats + Rate Usage */}
+      <div className="grid grid-cols-2 lg:grid-cols-6 gap-4">
         <Panel className="p-4">
           <div className="text-xs text-slate-500">Dalam Antrean</div>
           <div className="mt-1 text-2xl font-bold font-mono tabular-nums text-amber-600 dark:text-amber-400">{stats.queued}</div>
@@ -177,7 +257,139 @@ export function WhatsappBulkView() {
           <div className="text-xs text-slate-500">Dihentikan</div>
           <div className="mt-1 text-2xl font-bold font-mono tabular-nums text-slate-500">{stats.cancelled}</div>
         </Panel>
+        <Panel className="p-4">
+          <div className="text-xs text-slate-500">Kuota 1 Jam</div>
+          <div className="mt-1 text-xl font-bold font-mono tabular-nums text-sky-600 dark:text-sky-400">
+            {usage.sentLastHour} / {rateCfg?.max_per_hour ?? 120}
+          </div>
+          <div className="text-[11px] text-slate-400 font-mono">Max {rateCfg?.max_per_minute ?? 8}/menit</div>
+        </Panel>
+        <Panel className="p-4">
+          <div className="text-xs text-slate-500">Kuota Harian</div>
+          <div className="mt-1 text-xl font-bold font-mono tabular-nums text-sky-600 dark:text-sky-400">
+            {usage.sentToday} / {rateCfg?.daily_cap ?? 800}
+          </div>
+          <div className="text-[11px] text-slate-400 font-mono">
+            Jam kirim: {rateCfg?.send_start_hour ?? '07:00'}–{rateCfg?.send_end_hour ?? '21:00'}
+          </div>
+        </Panel>
       </div>
+
+      {ratePanelOpen && rateForm && (
+        <Panel className="p-5 space-y-4">
+          <div className="flex items-center justify-between">
+            <div>
+              <h3 className="text-sm font-semibold">Konfigurasi Rate Limiting &amp; Proteksi Anti-Blokir WhatsApp</h3>
+              <p className="text-xs text-slate-500 mt-0.5">
+                Mengatur batas pesan per menit/jam/hari, ukuran batch, jeda antar pesan, retry otomatis, dan jam operasional.
+              </p>
+            </div>
+            <button onClick={() => setRatePanelOpen(false)} className="text-xs text-slate-500 underline cursor-pointer">
+              Tutup
+            </button>
+          </div>
+          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3 text-xs">
+            <div>
+              <label className="block mb-1 font-medium">Maks / Batch</label>
+              <Input
+                type="number"
+                value={rateForm.max_per_batch}
+                onChange={(e) => setRateForm({ ...rateForm, max_per_batch: Number(e.target.value) })}
+              />
+            </div>
+            <div>
+              <label className="block mb-1 font-medium">Jeda Pesan (ms)</label>
+              <Input
+                type="number"
+                value={rateForm.delay_per_message_ms}
+                onChange={(e) => setRateForm({ ...rateForm, delay_per_message_ms: Number(e.target.value) })}
+              />
+            </div>
+            <div>
+              <label className="block mb-1 font-medium">Jeda Batch (ms)</label>
+              <Input
+                type="number"
+                value={rateForm.delay_per_batch_ms}
+                onChange={(e) => setRateForm({ ...rateForm, delay_per_batch_ms: Number(e.target.value) })}
+              />
+            </div>
+            <div>
+              <label className="block mb-1 font-medium">Maks / Menit</label>
+              <Input
+                type="number"
+                value={rateForm.max_per_minute}
+                onChange={(e) => setRateForm({ ...rateForm, max_per_minute: Number(e.target.value) })}
+              />
+            </div>
+            <div>
+              <label className="block mb-1 font-medium">Maks / Jam</label>
+              <Input
+                type="number"
+                value={rateForm.max_per_hour}
+                onChange={(e) => setRateForm({ ...rateForm, max_per_hour: Number(e.target.value) })}
+              />
+            </div>
+            <div>
+              <label className="block mb-1 font-medium">Batas Harian</label>
+              <Input
+                type="number"
+                value={rateForm.daily_cap}
+                onChange={(e) => setRateForm({ ...rateForm, daily_cap: Number(e.target.value) })}
+              />
+            </div>
+            <div>
+              <label className="block mb-1 font-medium">Maks Retry Gagal</label>
+              <Input
+                type="number"
+                value={rateForm.max_retries}
+                onChange={(e) => setRateForm({ ...rateForm, max_retries: Number(e.target.value) })}
+              />
+            </div>
+            <div>
+              <label className="block mb-1 font-medium">Jeda Retry (Detik)</label>
+              <Input
+                type="number"
+                value={rateForm.retry_delay_sec}
+                onChange={(e) => setRateForm({ ...rateForm, retry_delay_sec: Number(e.target.value) })}
+              />
+            </div>
+            <div>
+              <label className="block mb-1 font-medium">Jam Mulai Kirim</label>
+              <Input
+                type="time"
+                value={rateForm.send_start_hour}
+                onChange={(e) => setRateForm({ ...rateForm, send_start_hour: e.target.value })}
+              />
+            </div>
+            <div>
+              <label className="block mb-1 font-medium">Jam Selesai Kirim</label>
+              <Input
+                type="time"
+                value={rateForm.send_end_hour}
+                onChange={(e) => setRateForm({ ...rateForm, send_end_hour: e.target.value })}
+              />
+            </div>
+            <div>
+              <label className="block mb-1 font-medium">Cooldown Resend (Mnt)</label>
+              <Input
+                type="number"
+                value={rateForm.resend_cooldown_minutes}
+                onChange={(e) => setRateForm({ ...rateForm, resend_cooldown_minutes: Number(e.target.value) })}
+              />
+            </div>
+          </div>
+          <div className="flex justify-end">
+            <Button
+              size="sm"
+              disabled={saveRateConfigMutation.isPending}
+              onClick={() => saveRateConfigMutation.mutate(rateForm)}
+            >
+              <Save className="h-3.5 w-3.5" />
+              {saveRateConfigMutation.isPending ? 'Menyimpan...' : 'Simpan Pengaturan Rate Limit'}
+            </Button>
+          </div>
+        </Panel>
+      )}
 
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
         {/* Form Filter & Dispatch */}

@@ -64,10 +64,14 @@ if [ -n "$ARCHIVE_PATH" ]; then
   echo "    File aplikasi berhasil diperbarui dari arsip (data & .env dipertahankan)."
 else
   echo "==> [2/5] Menarik pembaruan terbaru dari Git (origin/${BRANCH})..."
+  REPO_URL="${REPO_URL:-https://github.com/joseph1285/netwatch.git}"
   if [ ! -d "$APP_DIR/.git" ]; then
     echo "ERROR: Direktori '$APP_DIR' bukan Git repository dan tidak ada file arsip yang diberikan."
     echo "       Gunakan: bash scripts/update.sh /path/to/release.tar.gz"
     exit 1
+  fi
+  if ! git remote get-url origin >/dev/null 2>&1; then
+    git remote add origin "$REPO_URL"
   fi
   git fetch origin "$BRANCH" --prune
   git pull --ff-only origin "$BRANCH"

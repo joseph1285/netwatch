@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { CheckCircle2, Download, Plus, Printer, RotateCcw, Search, XCircle } from 'lucide-react';
+import { ArchiveRestore, CheckCircle2, Download, Edit3, Landmark, Plus, Printer, RotateCcw, Search, Star, Trash2, XCircle } from 'lucide-react';
 import { apiFetch } from '../../lib/api';
 import {
   exportRowsToCsv,
@@ -18,10 +18,18 @@ import { BillingStatusBadge } from './BillingStatus';
 interface CashAccount {
   id: number;
   name: string;
+  bank_name?: string;
   account_type: string;
   account_number: string;
   holder_name: string;
   balance: number;
+  is_active?: number | boolean;
+  is_default?: number | boolean;
+  is_archived?: number | boolean;
+  payment_count?: number;
+  expense_count?: number;
+  verified_income?: number;
+  total_expense?: number;
 }
 
 interface PaymentRow {
@@ -93,10 +101,32 @@ export function PaymentsFinanceView({ mode }: { mode: 'payments' | 'finance' }) 
     expenseDate: new Date().toISOString().slice(0, 10),
   });
 
-  const { data: cashAccounts = [] } = useQuery({
-    queryKey: ['billing-cash-accounts'],
-    queryFn: () => apiFetch<CashAccount[]>('/api/billing/cash-accounts'),
+  // Bank / Cash Account Management & Report Filtering
+  const [showArchivedAccounts, setShowArchivedAccounts] = useState(false);
+  const [filterCashAccountId, setFilterCashAccountId] = useState('');
+  const [accountModalOpen, setAccountModalOpen] = useState(false);
+  const [accountForm, setAccountForm] = useState({
+    id: 0,
+    name: '',
+    bank_name: '',
+    account_type: 'bank' as 'cash' | 'bank' | 'qris' | 'va',
+    account_number: '',
+    holder_name: '',
+    balance: 0,
+    is_active: true,
+    is_default: false,
   });
+
+  const { data: cashAccounts = [] } = useQuery({
+    queryKey: ['billing-cash-accounts', mode === 'finance' && showArchivedAccounts],
+    queryFn: () =>
+      apiFetch<CashAccount[]>(
+        `/api/billing/cash-accounts${mode === 'finance' && showArchivedAccounts ? '?includeArchived=1' : ''}`
+      ),
+  });
+  const activeCashAccounts = cashAccounts.filter(
+    (ca) => !ca.is_archived && ca.is_active !== 0 && ca.is_active !== false
+  );
 
   const { data: companySettings } = useQuery({
     queryKey: ['billing-branding'],
@@ -143,10 +173,22 @@ export function PaymentsFinanceView({ mode }: { mode: 'payments' | 'finance' }) 
   );
 
   const { data: reportsData, isLoading: loadingReports } = useQuery({
-    queryKey: ['billing-reports', startDate, endDate],
+    queryKey: ['billing-reports', startDate, endDate, filterCashAccountId],
     queryFn: () =>
       apiFetch<{
         profitAndLoss: { totalIncome: number; totalExpenses: number; netProfit: number };
+        accountSummary?: Array<{
+          id: number;
+          name: string;
+          bank_name: string;
+          account_type: string;
+          account_number: string;
+          balance: number;
+          is_active: number;
+          is_archived: number;
+          period_income: number;
+          period_expense: number;
+        }>;
         dailyRevenue: Array<{ date: string; total: number; count: number }>;
         monthlyRevenue: Array<{ period: string; total: number; count: number }>;
         annualRevenue: Array<{ year: string; total: number; count: number }>;
@@ -202,7 +244,11 @@ export function PaymentsFinanceView({ mode }: { mode: 'payments' | 'finance' }) 
           package_name: string;
           pppoe_username: string;
         }>;
-      }>(`/api/billing/reports?startDate=${startDate}&endDate=${endDate}`),
+      }>(
+        `/api/billing/reports?startDate=${startDate}&endDate=${endDate}${
+          filterCashAccountId ? `&cashAccountId=${filterCashAccountId}` : ''
+        }`
+      ),
     enabled: mode === 'finance',
   });
 
@@ -286,8 +332,58 @@ export function PaymentsFinanceView({ mode }: { mode: 'payments' | 'finance' }) 
     onSuccess: () => {
       setExpModalOpen(false);
       setExpForm({ ...expForm, description: '', amount: '' });
+      setNotice('Kas keluar berhasil dicatat.');
       void queryClient.invalidateQueries({ queryKey: ['billing-reports'] });
       void queryClient.invalidateQueries({ queryKey: ['billing-cash-accounts'] });
+    },
+  });
+
+  const saveAccountMutation = useMutation({
+    mutationFn: () =>
+      accountForm.id
+        ? apiFetch(`/api/billing/cash-accounts/${accountForm.id}`, {
+            method: 'PUT',
+            body: JSON.stringify(accountForm),
+          })
+        : apiFetch('/api/billing/cash-accounts', {
+            method: 'POST',
+            body: JSON.stringify(accountForm),
+          }),
+    onSuccess: () => {
+      setAccountModalOpen(false);
+      setNotice('Rekening / akun kas berhasil disimpan.');
+      void queryClient.invalidateQueries({ queryKey: ['billing-cash-accounts'] });
+      void queryClient.invalidateQueries({ queryKey: ['billing-reports'] });
+    },
+    onError: (err) => setNotice(err instanceof Error ? err.message : 'Gagal menyimpan rekening'),
+  });
+
+  const setDefaultAccountMutation = useMutation({
+    mutationFn: (id: number) => apiFetch(`/api/billing/cash-accounts/${id}/default`, { method: 'POST' }),
+    onSuccess: () => {
+      setNotice('Rekening default berhasil diperbarui.');
+      void queryClient.invalidateQueries({ queryKey: ['billing-cash-accounts'] });
+    },
+  });
+
+  const deleteOrArchiveAccountMutation = useMutation({
+    mutationFn: (id: number) =>
+      apiFetch<{ ok: boolean; archived: boolean; message: string }>(`/api/billing/cash-accounts/${id}`, {
+        method: 'DELETE',
+      }),
+    onSuccess: (res) => {
+      setNotice(res.message);
+      void queryClient.invalidateQueries({ queryKey: ['billing-cash-accounts'] });
+      void queryClient.invalidateQueries({ queryKey: ['billing-reports'] });
+    },
+  });
+
+  const restoreAccountMutation = useMutation({
+    mutationFn: (id: number) => apiFetch(`/api/billing/cash-accounts/${id}/restore`, { method: 'POST' }),
+    onSuccess: () => {
+      setNotice('Rekening berhasil dipulihkan dan diaktifkan kembali.');
+      void queryClient.invalidateQueries({ queryKey: ['billing-cash-accounts'] });
+      void queryClient.invalidateQueries({ queryKey: ['billing-reports'] });
     },
   });
 
@@ -471,7 +567,14 @@ export function PaymentsFinanceView({ mode }: { mode: 'payments' | 'finance' }) 
             </p>
           </div>
           {canWritePayments && (
-            <Button size="sm" onClick={() => setPayModalOpen(true)}>
+            <Button
+              size="sm"
+              onClick={() => {
+                const defaultAcc = activeCashAccounts.find((a) => a.is_default) || activeCashAccounts[0];
+                if (defaultAcc) setCashAccountId(String(defaultAcc.id));
+                setPayModalOpen(true);
+              }}
+            >
               <Plus className="h-3.5 w-3.5" />
               Catat Pembayaran Baru
             </Button>
@@ -690,10 +793,12 @@ export function PaymentsFinanceView({ mode }: { mode: 'payments' | 'finance' }) 
                   </Select>
                 </div>
                 <div>
-                  <label className="block mb-1 font-medium">Masuk ke Akun Kas</label>
+                  <label className="block mb-1 font-medium">Masuk ke Akun Kas (Aktif)</label>
                   <Select value={cashAccountId} onChange={(e) => setCashAccountId(e.target.value)}>
-                    {cashAccounts.map((ca) => (
-                      <option key={ca.id} value={ca.id}>{ca.name}</option>
+                    {activeCashAccounts.map((ca) => (
+                      <option key={ca.id} value={ca.id}>
+                        {ca.name} {ca.account_number ? `(${ca.account_number})` : ''}
+                      </option>
                     ))}
                   </Select>
                 </div>
@@ -779,26 +884,174 @@ export function PaymentsFinanceView({ mode }: { mode: 'payments' | 'finance' }) 
           <Input type="date" value={startDate} onChange={(e) => setStartDate(e.target.value)} className="w-36 py-1.5 text-xs" />
           <span className="text-xs text-slate-500">s/d</span>
           <Input type="date" value={endDate} onChange={(e) => setEndDate(e.target.value)} className="w-36 py-1.5 text-xs" />
+          <Select
+            value={filterCashAccountId}
+            onChange={(e) => setFilterCashAccountId(e.target.value)}
+            className="w-44 py-1.5 text-xs"
+          >
+            <option value="">Semua Rekening / Kas</option>
+            {cashAccounts.map((ca) => (
+              <option key={ca.id} value={ca.id}>{ca.name}</option>
+            ))}
+          </Select>
           {canWritePayments && (
-            <Button size="sm" onClick={() => setExpModalOpen(true)}>
-              <Plus className="h-3.5 w-3.5" />
-              Catat Kas Keluar
-            </Button>
+            <>
+              <Button
+                variant="secondary"
+                size="sm"
+                onClick={() => {
+                  setAccountForm({
+                    id: 0,
+                    name: '',
+                    bank_name: '',
+                    account_type: 'bank',
+                    account_number: '',
+                    holder_name: '',
+                    balance: 0,
+                    is_active: true,
+                    is_default: false,
+                  });
+                  setAccountModalOpen(true);
+                }}
+              >
+                <Landmark className="h-3.5 w-3.5" />
+                Tambah Rekening
+              </Button>
+              <Button
+                size="sm"
+                onClick={() => {
+                  const defaultAcc = activeCashAccounts.find((a) => a.is_default) || activeCashAccounts[0];
+                  if (defaultAcc) setExpForm((prev) => ({ ...prev, cashAccountId: String(defaultAcc.id) }));
+                  setExpModalOpen(true);
+                }}
+              >
+                <Plus className="h-3.5 w-3.5" />
+                Catat Kas Keluar
+              </Button>
+            </>
           )}
         </div>
       </div>
 
-      {/* Saldo Akun Kas */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-        {cashAccounts.map((ca) => (
-          <Panel key={ca.id} className="p-4">
-            <div className="text-xs text-slate-500 uppercase font-mono">{ca.account_type} · {ca.account_number}</div>
-            <div className="font-semibold text-sm mt-1 truncate">{ca.name}</div>
-            <div className="text-xl font-bold font-mono tabular-nums text-emerald-600 dark:text-emerald-400 mt-2">
-              {formatRupiah(ca.balance)}
-            </div>
-          </Panel>
-        ))}
+      {notice && (
+        <div className="rounded-lg border border-sky-200 dark:border-sky-800 bg-sky-50 dark:bg-sky-950/30 px-4 py-2.5 text-xs flex justify-between">
+          <span>{notice}</span>
+          <button onClick={() => setNotice('')} className="underline cursor-pointer">Tutup</button>
+        </div>
+      )}
+
+      {/* Header Kelola Rekening & Saldo Akun Kas */}
+      <div className="space-y-3">
+        <div className="flex items-center justify-between">
+          <h2 className="text-sm font-semibold">Rekening Bank, QRIS &amp; Akun Kas</h2>
+          <label className="inline-flex items-center gap-2 text-xs text-slate-500 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={showArchivedAccounts}
+              onChange={(e) => setShowArchivedAccounts(e.target.checked)}
+            />
+            <span>Tampilkan Rekening Arsip</span>
+          </label>
+        </div>
+
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+          {cashAccounts.map((ca) => {
+            const isArchived = Boolean(ca.is_archived);
+            const isInactive = ca.is_active === 0 || ca.is_active === false;
+            const totalHistory = (ca.payment_count || 0) + (ca.expense_count || 0);
+            return (
+              <Panel key={ca.id} className={`p-4 flex flex-col justify-between space-y-3 ${isArchived || isInactive ? 'opacity-70' : ''}`}>
+                <div>
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="text-[11px] text-slate-500 uppercase font-mono truncate">
+                      {ca.bank_name || ca.account_type} · {ca.account_number || '-'}
+                    </div>
+                    {ca.is_default ? (
+                      <span className="text-[11px] font-semibold text-amber-600 dark:text-amber-400">Default</span>
+                    ) : isArchived ? (
+                      <span className="text-[11px] font-semibold text-slate-500">Arsip</span>
+                    ) : isInactive ? (
+                      <span className="text-[11px] font-semibold text-rose-500">Nonaktif</span>
+                    ) : null}
+                  </div>
+                  <div className="font-semibold text-sm mt-1 truncate">{ca.name}</div>
+                  {ca.holder_name && (
+                    <div className="text-[11px] text-slate-500 truncate">a.n. {ca.holder_name}</div>
+                  )}
+                  <div className="text-xl font-bold font-mono tabular-nums text-emerald-600 dark:text-emerald-400 mt-2">
+                    {formatRupiah(ca.balance)}
+                  </div>
+                  <div className="text-[11px] text-slate-400 font-mono mt-0.5">
+                    {ca.payment_count || 0} masuk · {ca.expense_count || 0} keluar
+                  </div>
+                </div>
+
+                {canWritePayments && (
+                  <div className="flex flex-wrap items-center gap-1 pt-2 border-t border-slate-100 dark:border-slate-800">
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      title="Edit Rekening"
+                      onClick={() => {
+                        setAccountForm({
+                          id: ca.id,
+                          name: ca.name,
+                          bank_name: ca.bank_name || '',
+                          account_type: (['cash', 'bank', 'qris', 'va'].includes(ca.account_type) ? ca.account_type : 'bank') as 'cash' | 'bank' | 'qris' | 'va',
+                          account_number: ca.account_number || '',
+                          holder_name: ca.holder_name || '',
+                          balance: ca.balance || 0,
+                          is_active: ca.is_active !== 0 && ca.is_active !== false,
+                          is_default: Boolean(ca.is_default),
+                        });
+                        setAccountModalOpen(true);
+                      }}
+                    >
+                      <Edit3 className="h-3.5 w-3.5" />
+                    </Button>
+                    {!ca.is_default && !isArchived && (
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        title="Jadikan Rekening Default"
+                        onClick={() => setDefaultAccountMutation.mutate(ca.id)}
+                      >
+                        <Star className="h-3.5 w-3.5 text-amber-500" />
+                      </Button>
+                    )}
+                    {isArchived ? (
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        title="Pulihkan Rekening"
+                        onClick={() => restoreAccountMutation.mutate(ca.id)}
+                      >
+                        <ArchiveRestore className="h-3.5 w-3.5 text-emerald-500" />
+                      </Button>
+                    ) : (
+                      <Button
+                        variant="ghost"
+                        size="sm"
+                        title={totalHistory > 0 ? 'Arsipkan Rekening' : 'Hapus Permanen'}
+                        onClick={() => {
+                          const msg =
+                            totalHistory > 0
+                              ? `Rekening "${ca.name}" memiliki ${totalHistory} transaksi sehingga akan diarsipkan (soft-archive) agar histori keuangan tetap aman. Lanjutkan?`
+                              : `Hapus permanen rekening "${ca.name}"?`;
+                          if (window.confirm(msg)) {
+                            deleteOrArchiveAccountMutation.mutate(ca.id);
+                          }
+                        }}
+                      >
+                        <Trash2 className="h-3.5 w-3.5 text-rose-500" />
+                      </Button>
+                    )}
+                  </div>
+                )}
+              </Panel>
+            );
+          })}
+        </div>
       </div>
 
       {/* Laba Rugi Ringkas */}
@@ -911,7 +1164,152 @@ export function PaymentsFinanceView({ mode }: { mode: 'payments' | 'finance' }) 
             </table>
           )}
         </div>
+        {activeReport === 'pnl' && reportsData?.accountSummary && reportsData.accountSummary.length > 0 && (
+          <div className="border-t border-slate-200 dark:border-slate-800 pt-4 space-y-2">
+            <div className="text-xs font-semibold text-slate-600 dark:text-slate-300">
+              Ringkasan Arus Kas Per Rekening Periode Ini
+            </div>
+            <div className="overflow-x-auto">
+              <table className="w-full text-xs">
+                <thead>
+                  <tr className="border-b border-slate-200 dark:border-slate-800 text-slate-500">
+                    <th className="py-2 px-3 text-left">Rekening / Kas</th>
+                    <th className="py-2 px-3 text-left">Nomor</th>
+                    <th className="py-2 px-3 text-right">Kas Masuk</th>
+                    <th className="py-2 px-3 text-right">Kas Keluar</th>
+                    <th className="py-2 px-3 text-right">Saldo Saat Ini</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100 dark:divide-slate-800/70">
+                  {reportsData.accountSummary.map((acc) => (
+                    <tr key={acc.id}>
+                      <td className="py-2 px-3 font-medium">
+                        {acc.name} {acc.is_archived ? '(Arsip)' : !acc.is_active ? '(Nonaktif)' : ''}
+                      </td>
+                      <td className="py-2 px-3 font-mono text-slate-500">{acc.account_number || '-'}</td>
+                      <td className="py-2 px-3 text-right font-mono tabular-nums text-emerald-600 dark:text-emerald-400">
+                        {formatRupiah(acc.period_income)}
+                      </td>
+                      <td className="py-2 px-3 text-right font-mono tabular-nums text-rose-600 dark:text-rose-400">
+                        {formatRupiah(acc.period_expense)}
+                      </td>
+                      <td className="py-2 px-3 text-right font-mono tabular-nums font-semibold">
+                        {formatRupiah(acc.balance)}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        )}
       </Panel>
+
+      {accountModalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4">
+          <Panel className="w-full max-w-md p-6 space-y-4">
+            <div className="flex items-center justify-between">
+              <h3 className="text-base font-bold">
+                {accountForm.id ? 'Edit Rekening / Akun Kas' : 'Tambah Rekening / Akun Kas'}
+              </h3>
+              <button onClick={() => setAccountModalOpen(false)} className="text-xs text-slate-500 cursor-pointer">
+                Tutup
+              </button>
+            </div>
+            <div className="space-y-3 text-xs">
+              <div>
+                <label className="block mb-1 font-medium">Nama Akun / Rekening *</label>
+                <Input
+                  value={accountForm.name}
+                  onChange={(e) => setAccountForm({ ...accountForm, name: e.target.value })}
+                  placeholder="Contoh: Bank BCA Khalifa"
+                />
+              </div>
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block mb-1 font-medium">Tipe Akun</label>
+                  <Select
+                    value={accountForm.account_type}
+                    onChange={(e) =>
+                      setAccountForm({
+                        ...accountForm,
+                        account_type: e.target.value as 'cash' | 'bank' | 'qris' | 'va',
+                      })
+                    }
+                  >
+                    <option value="bank">Transfer Bank</option>
+                    <option value="cash">Kas Tunai</option>
+                    <option value="qris">QRIS</option>
+                    <option value="va">Virtual Account</option>
+                  </Select>
+                </div>
+                <div>
+                  <label className="block mb-1 font-medium">Nama Bank / Penyedia</label>
+                  <Input
+                    value={accountForm.bank_name}
+                    onChange={(e) => setAccountForm({ ...accountForm, bank_name: e.target.value })}
+                    placeholder="BCA / BRI / Mandiri / Kas"
+                  />
+                </div>
+              </div>
+              <div>
+                <label className="block mb-1 font-medium">Nomor Rekening</label>
+                <Input
+                  value={accountForm.account_number}
+                  onChange={(e) => setAccountForm({ ...accountForm, account_number: e.target.value })}
+                  placeholder="1234567890"
+                />
+              </div>
+              <div>
+                <label className="block mb-1 font-medium">Nama Pemilik Rekening (a.n.)</label>
+                <Input
+                  value={accountForm.holder_name}
+                  onChange={(e) => setAccountForm({ ...accountForm, holder_name: e.target.value })}
+                  placeholder="PT Khalifa Network Indonesia"
+                />
+              </div>
+              {!accountForm.id && (
+                <div>
+                  <label className="block mb-1 font-medium">Saldo Awal (IDR)</label>
+                  <Input
+                    type="number"
+                    value={accountForm.balance}
+                    onChange={(e) => setAccountForm({ ...accountForm, balance: Number(e.target.value) })}
+                  />
+                </div>
+              )}
+              <div className="flex flex-wrap gap-4 pt-1">
+                <label className="inline-flex items-center gap-2 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={accountForm.is_active}
+                    onChange={(e) => setAccountForm({ ...accountForm, is_active: e.target.checked })}
+                  />
+                  <span>Rekening Aktif</span>
+                </label>
+                <label className="inline-flex items-center gap-2 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={accountForm.is_default}
+                    onChange={(e) => setAccountForm({ ...accountForm, is_default: e.target.checked })}
+                  />
+                  <span>Jadikan Rekening Default</span>
+                </label>
+              </div>
+            </div>
+            <div className="flex justify-end gap-2 pt-2">
+              <Button variant="secondary" size="sm" onClick={() => setAccountModalOpen(false)}>Batal</Button>
+              <Button
+                size="sm"
+                disabled={!accountForm.name.trim() || saveAccountMutation.isPending}
+                onClick={() => saveAccountMutation.mutate()}
+              >
+                {saveAccountMutation.isPending ? 'Menyimpan...' : 'Simpan Rekening'}
+              </Button>
+            </div>
+          </Panel>
+        </div>
+      )}
 
       {expModalOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4">
@@ -922,13 +1320,15 @@ export function PaymentsFinanceView({ mode }: { mode: 'payments' | 'finance' }) 
             </div>
             <div className="space-y-3 text-xs">
               <div>
-                <label className="block mb-1 font-medium">Sumber Akun Kas</label>
+                <label className="block mb-1 font-medium">Sumber Akun Kas (Aktif)</label>
                 <Select
                   value={expForm.cashAccountId}
                   onChange={(e) => setExpForm({ ...expForm, cashAccountId: e.target.value })}
                 >
-                  {cashAccounts.map((ca) => (
-                    <option key={ca.id} value={ca.id}>{ca.name}</option>
+                  {activeCashAccounts.map((ca) => (
+                    <option key={ca.id} value={ca.id}>
+                      {ca.name} {ca.account_number ? `(${ca.account_number})` : ''}
+                    </option>
                   ))}
                 </Select>
               </div>

@@ -2,11 +2,13 @@ import React, { useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import * as XLSX from 'xlsx';
 import {
+  ArchiveRestore,
   ArrowLeft,
   Download,
   Edit3,
   Eye,
   EyeOff,
+  KeyRound,
   Lock,
   Plus,
   Search,
@@ -16,7 +18,7 @@ import {
   Wifi,
 } from 'lucide-react';
 import { apiFetch } from '../../lib/api';
-import { exportRowsToCsv, exportRowsToExcel, formatPeriodeIndo, formatRupiah, formatTanggalIndo } from '../../lib/billingFormat';
+import { exportRowsToCsv, formatPeriodeIndo, formatRupiah, formatTanggalIndo } from '../../lib/billingFormat';
 import { useAppStore } from '../../store/authStore';
 import { Button, EmptyState, Input, Panel, Select } from '../ui';
 import { BillingStatusBadge } from './BillingStatus';
@@ -38,7 +40,9 @@ interface PackageItem {
   radius_group: string;
   description: string;
   is_active: number | boolean;
+  is_archived?: number | boolean;
   subscriber_count?: number;
+  invoice_count?: number;
 }
 
 interface CustomerRow {
@@ -49,6 +53,12 @@ interface CustomerRow {
   area: string;
   whatsapp_number: string;
   coordinates: string;
+  latitude?: number | null;
+  longitude?: number | null;
+  odp_id?: number | null;
+  ont_port?: string;
+  odp_code?: string | null;
+  odp_name?: string | null;
   technician_notes: string;
   installation_date: string;
   due_day: number;
@@ -79,6 +89,16 @@ interface RouterRow {
   host: string;
 }
 
+interface OdpOption {
+  id: number;
+  code: string;
+  name: string;
+  area: string;
+  port_capacity: number;
+  used_ports: number;
+  available_ports: number;
+}
+
 export function CustomersPackagesView({
   mode,
 }: {
@@ -103,13 +123,26 @@ export function CustomersPackagesView({
     user?.roles.includes('super_admin') || user?.permissions.includes('packages:write');
 
   // --- Shared Queries ---
+  const [showArchivedPkgs, setShowArchivedPkgs] = useState(false);
+  const [pkgNotice, setPkgNotice] = useState('');
+
   const { data: packages = [] } = useQuery({
     queryKey: ['billing-packages'],
     queryFn: () => apiFetch<PackageItem[]>('/api/billing/packages'),
   });
+  const { data: packagesAll = [] } = useQuery({
+    queryKey: ['billing-packages-view', showArchivedPkgs],
+    queryFn: () =>
+      apiFetch<PackageItem[]>(`/api/billing/packages${showArchivedPkgs ? '?includeArchived=1' : ''}`),
+    enabled: mode === 'packages',
+  });
   const { data: routers = [] } = useQuery({
     queryKey: ['billing-routers'],
     queryFn: () => apiFetch<RouterRow[]>('/api/billing/routers'),
+  });
+  const { data: odpList = [] } = useQuery({
+    queryKey: ['billing-fiber-odps-options'],
+    queryFn: () => apiFetch<OdpOption[]>('/api/billing/fiber/odps'),
   });
 
   // --- PACKAGES VIEW ---
@@ -145,7 +178,30 @@ export function CustomersPackagesView({
           }),
     onSuccess: () => {
       setPkgModalOpen(false);
+      setPkgNotice('Data paket internet berhasil disimpan.');
       void queryClient.invalidateQueries({ queryKey: ['billing-packages'] });
+      void queryClient.invalidateQueries({ queryKey: ['billing-packages-view'] });
+    },
+  });
+
+  const deleteOrArchivePkgMutation = useMutation({
+    mutationFn: (id: number) =>
+      apiFetch<{ ok: boolean; mode: 'archived' | 'deleted'; message: string }>(`/api/billing/packages/${id}`, {
+        method: 'DELETE',
+      }),
+    onSuccess: (res) => {
+      setPkgNotice(res.message);
+      void queryClient.invalidateQueries({ queryKey: ['billing-packages'] });
+      void queryClient.invalidateQueries({ queryKey: ['billing-packages-view'] });
+    },
+  });
+
+  const restorePkgMutation = useMutation({
+    mutationFn: (id: number) => apiFetch(`/api/billing/packages/${id}/restore`, { method: 'POST' }),
+    onSuccess: () => {
+      setPkgNotice('Paket internet berhasil diaktifkan kembali dari arsip.');
+      void queryClient.invalidateQueries({ queryKey: ['billing-packages'] });
+      void queryClient.invalidateQueries({ queryKey: ['billing-packages-view'] });
     },
   });
 
@@ -192,6 +248,10 @@ export function CustomersPackagesView({
     area: 'Umum',
     whatsapp_number: '',
     coordinates: '',
+    latitude: '',
+    longitude: '',
+    odp_id: '',
+    ont_port: '',
     technician_notes: '',
     installation_date: new Date().toISOString().slice(0, 10),
     due_day: 10,
@@ -220,6 +280,9 @@ export function CustomersPackagesView({
         ...custForm,
         package_id: custForm.package_id ? Number(custForm.package_id) : null,
         router_id: custForm.router_id ? Number(custForm.router_id) : null,
+        odp_id: custForm.odp_id ? Number(custForm.odp_id) : null,
+        latitude: custForm.latitude === '' ? null : Number(custForm.latitude),
+        longitude: custForm.longitude === '' ? null : Number(custForm.longitude),
         price_override: custForm.price_override === '' ? null : Number(custForm.price_override),
       };
       return custForm.id
@@ -270,6 +333,23 @@ export function CustomersPackagesView({
 
   // --- CUSTOMER DETAIL ---
   const [revealedPassword, setRevealedPassword] = useState<string | null>(null);
+  const [portalPinInput, setPortalPinInput] = useState('');
+  const [detailNotice, setDetailNotice] = useState('');
+
+  const setPortalPinMutation = useMutation({
+    mutationFn: ({ id, pin }: { id: number; pin: string }) =>
+      apiFetch(`/api/billing/customers/${id}/portal-pin`, {
+        method: 'POST',
+        body: JSON.stringify({ pin }),
+      }),
+    onSuccess: () => {
+      setPortalPinInput('');
+      setDetailNotice('PIN Portal Pelanggan (/portal) berhasil diatur.');
+    },
+    onError: (err) => {
+      setDetailNotice(err instanceof Error ? err.message : 'Gagal mengatur PIN Portal');
+    },
+  });
   const { data: detailData, isLoading: loadingDetail } = useQuery({
     queryKey: ['billing-customer-detail', selectedCustomerId],
     queryFn: () =>
@@ -339,29 +419,54 @@ export function CustomersPackagesView({
     setRevealedPassword(res.password || '(kosong)');
   };
 
-  const handleExportCustomers = async (format: 'xlsx' | 'csv') => {
-    const rows = await apiFetch<Record<string, unknown>[]>('/api/billing/customers/export');
-    const formatted = rows.map((r) => ({
-      'ID Pelanggan': r.customer_code,
-      'Nama Lengkap': r.full_name,
-      Wilayah: r.area,
-      WhatsApp: r.whatsapp_number,
-      Alamat: r.address,
-      Paket: r.package_name,
-      Harga: r.package_price,
-      'Username PPPoE': r.pppoe_username,
-      'IP Address': r.ip_address,
-      'MAC Address': r.mac_address,
-      'Tgl Pasang': r.installation_date,
-      'Tgl Jatuh Tempo': r.due_day,
-      Status: r.status,
-      Pembayaran: r.payment_status,
-    }));
-    if (format === 'xlsx') {
-      exportRowsToExcel('pelanggan-khalifa-network.xlsx', 'Pelanggan', formatted);
-    } else {
+  const handleExportCustomers = async (format: 'xlsx-all' | 'xlsx-filtered' | 'csv') => {
+    if (format === 'csv') {
+      const rows = await apiFetch<Record<string, unknown>[]>('/api/billing/customers/export');
+      const formatted = rows.map((r) => ({
+        'ID Pelanggan': r.customer_code,
+        'Nama Lengkap': r.full_name,
+        Wilayah: r.area,
+        WhatsApp: r.whatsapp_number,
+        Alamat: r.address,
+        Paket: r.package_name,
+        Harga: r.package_price,
+        'Username PPPoE': r.pppoe_username,
+        'IP Address': r.ip_address,
+        'MAC Address': r.mac_address,
+        'Tgl Pasang': r.installation_date,
+        'Tgl Jatuh Tempo': r.due_day,
+        Status: r.status,
+        Pembayaran: r.payment_status,
+      }));
       exportRowsToCsv('pelanggan-khalifa-network.csv', formatted);
+      return;
     }
+
+    const qs = new URLSearchParams({
+      scope: format === 'xlsx-filtered' ? 'filtered' : 'all',
+    });
+    if (format === 'xlsx-filtered') {
+      if (search) qs.set('search', search);
+      if (filterArea && filterArea !== 'all') qs.set('area', filterArea);
+      if (filterPkg) qs.set('packageId', filterPkg);
+      if (filterPayment && filterPayment !== 'all') qs.set('paymentStatus', filterPayment);
+      if (filterConn && filterConn !== 'all') qs.set('connectionStatus', filterConn);
+    }
+
+    const token = useAppStore.getState().token;
+    const resp = await fetch(`/api/billing/customers/export-xlsx?${qs.toString()}`, {
+      headers: token ? { Authorization: `Bearer ${token}` } : {},
+    });
+    if (!resp.ok) {
+      throw new Error('Gagal mengunduh file Excel (.xlsx)');
+    }
+    const blob = await resp.blob();
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `daftar-pelanggan-${new Date().toISOString().slice(0, 10)}.xlsx`;
+    a.click();
+    URL.revokeObjectURL(url);
   };
 
   const handleImportFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -386,115 +491,167 @@ export function CustomersPackagesView({
 
   // --- RENDER: MANAJEMEN PAKET ---
   if (mode === 'packages') {
+    const displayedPackages = packagesAll.length > 0 || showArchivedPkgs ? packagesAll : packages;
     return (
       <div className="space-y-6">
         <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
           <div>
             <h1 className="text-xl font-bold">Manajemen Paket Internet</h1>
             <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
-              Terintegrasi dengan profil PPPoE MikroTik RouterOS &amp; FreeRADIUS Group. Perubahan paket menjaga histori invoice lama.
+              Terintegrasi dengan profil PPPoE MikroTik RouterOS &amp; FreeRADIUS Group. Paket terpakai diarsipkan agar invoice lama tetap utuh.
             </p>
           </div>
-          {canWritePackages && (
-            <Button
-              size="sm"
-              onClick={() => {
-                setPkgForm({
-                  id: 0,
-                  name: '',
-                  code: `KHL-${Date.now().toString().slice(-4)}`,
-                  price: 165000,
-                  download_mbps: 10,
-                  upload_mbps: 10,
-                  validity_days: 30,
-                  billing_cycle: 'monthly',
-                  installation_fee: 150000,
-                  extra_fee: 0,
-                  mikrotik_profile: '10Mbps',
-                  mikrotik_isolir_profile: 'ISOLIR',
-                  radius_group: '10Mbps',
-                  description: '',
-                  is_active: true,
-                });
-                setPkgModalOpen(true);
-              }}
-            >
-              <Plus className="h-4 w-4" />
-              Tambah Paket
-            </Button>
-          )}
+          <div className="flex flex-wrap items-center gap-3">
+            <label className="inline-flex items-center gap-2 text-xs text-slate-600 dark:text-slate-300 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={showArchivedPkgs}
+                onChange={(e) => setShowArchivedPkgs(e.target.checked)}
+              />
+              <span>Tampilkan Arsip</span>
+            </label>
+            {canWritePackages && (
+              <Button
+                size="sm"
+                onClick={() => {
+                  setPkgForm({
+                    id: 0,
+                    name: '',
+                    code: `KHL-${Date.now().toString().slice(-4)}`,
+                    price: 165000,
+                    download_mbps: 10,
+                    upload_mbps: 10,
+                    validity_days: 30,
+                    billing_cycle: 'monthly',
+                    installation_fee: 150000,
+                    extra_fee: 0,
+                    mikrotik_profile: '10Mbps',
+                    mikrotik_isolir_profile: 'ISOLIR',
+                    radius_group: '10Mbps',
+                    description: '',
+                    is_active: true,
+                  });
+                  setPkgModalOpen(true);
+                }}
+              >
+                <Plus className="h-4 w-4" />
+                Tambah Paket
+              </Button>
+            )}
+          </div>
         </div>
 
-        <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
-          {packages.map((p) => (
-            <Panel key={p.id} className="p-5 flex flex-col justify-between space-y-4">
-              <div className="space-y-2">
-                <div className="flex items-start justify-between gap-2">
-                  <div>
-                    <div className="text-base font-bold">{p.name}</div>
-                    <div className="text-xs text-slate-500 font-mono">{p.code} · {p.subscriber_count || 0} pelanggan</div>
-                  </div>
-                  <BillingStatusBadge status={p.is_active ? 'active' : 'inactive'} />
-                </div>
-                <div className="text-2xl font-bold font-mono tabular-nums text-sky-600 dark:text-sky-400">
-                  {formatRupiah(p.price)}
-                  <span className="text-xs font-normal text-slate-500"> / {p.validity_days} hari</span>
-                </div>
-                <p className="text-xs text-slate-600 dark:text-slate-300">{p.description || '-'}</p>
-                <div className="pt-2 border-t border-slate-100 dark:border-slate-800 grid grid-cols-2 gap-2 text-xs">
-                  <div>
-                    <span className="text-slate-500">Kecepatan:</span>{' '}
-                    <span className="font-mono font-medium">{p.download_mbps}/{p.upload_mbps} Mbps</span>
-                  </div>
-                  <div>
-                    <span className="text-slate-500">Profil MikroTik:</span>{' '}
-                    <span className="font-mono font-medium">{p.mikrotik_profile}</span>
-                  </div>
-                  <div>
-                    <span className="text-slate-500">Biaya Pasang:</span>{' '}
-                    <span className="font-mono">{formatRupiah(p.installation_fee)}</span>
-                  </div>
-                  <div>
-                    <span className="text-slate-500">RADIUS Group:</span>{' '}
-                    <span className="font-mono">{p.radius_group || '-'}</span>
-                  </div>
-                </div>
-              </div>
+        {pkgNotice && (
+          <div className="rounded-lg border border-sky-200 dark:border-sky-800 bg-sky-50 dark:bg-sky-950/30 px-4 py-2.5 text-xs flex justify-between">
+            <span>{pkgNotice}</span>
+            <button onClick={() => setPkgNotice('')} className="underline cursor-pointer">Tutup</button>
+          </div>
+        )}
 
-              {canWritePackages && (
-                <div className="flex items-center gap-2 pt-2 border-t border-slate-100 dark:border-slate-800">
-                  <Button
-                    variant="secondary"
-                    size="sm"
-                    className="flex-1"
-                    onClick={() => {
-                      setPkgForm({
-                        id: p.id,
-                        name: p.name,
-                        code: p.code,
-                        price: p.price,
-                        download_mbps: p.download_mbps,
-                        upload_mbps: p.upload_mbps,
-                        validity_days: p.validity_days,
-                        billing_cycle: p.billing_cycle,
-                        installation_fee: p.installation_fee,
-                        extra_fee: p.extra_fee,
-                        mikrotik_profile: p.mikrotik_profile,
-                        mikrotik_isolir_profile: p.mikrotik_isolir_profile,
-                        radius_group: p.radius_group,
-                        description: p.description,
-                        is_active: Boolean(p.is_active),
-                      });
-                      setPkgModalOpen(true);
-                    }}
-                  >
-                    <Edit3 className="h-3.5 w-3.5" />
-                    Edit Paket
-                  </Button>
+        <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
+          {displayedPackages.map((p) => {
+            const isArchived = Boolean(p.is_archived);
+            return (
+              <Panel key={p.id} className={`p-5 flex flex-col justify-between space-y-4 ${isArchived ? 'opacity-70' : ''}`}>
+                <div className="space-y-2">
+                  <div className="flex items-start justify-between gap-2">
+                    <div>
+                      <div className="text-base font-bold">{p.name}</div>
+                      <div className="text-xs text-slate-500 font-mono">
+                        {p.code} · {p.subscriber_count || 0} pelanggan · {p.invoice_count || 0} invoice
+                      </div>
+                    </div>
+                    <BillingStatusBadge status={isArchived ? 'archived' : p.is_active ? 'active' : 'inactive'} />
+                  </div>
+                  <div className="text-2xl font-bold font-mono tabular-nums text-sky-600 dark:text-sky-400">
+                    {formatRupiah(p.price)}
+                    <span className="text-xs font-normal text-slate-500"> / {p.validity_days} hari</span>
+                  </div>
+                  <p className="text-xs text-slate-600 dark:text-slate-300">{p.description || '-'}</p>
+                  <div className="pt-2 border-t border-slate-100 dark:border-slate-800 grid grid-cols-2 gap-2 text-xs">
+                    <div>
+                      <span className="text-slate-500">Kecepatan:</span>{' '}
+                      <span className="font-mono font-medium">{p.download_mbps}/{p.upload_mbps} Mbps</span>
+                    </div>
+                    <div>
+                      <span className="text-slate-500">Profil MikroTik:</span>{' '}
+                      <span className="font-mono font-medium">{p.mikrotik_profile}</span>
+                    </div>
+                    <div>
+                      <span className="text-slate-500">Biaya Pasang:</span>{' '}
+                      <span className="font-mono">{formatRupiah(p.installation_fee)}</span>
+                    </div>
+                    <div>
+                      <span className="text-slate-500">RADIUS Group:</span>{' '}
+                      <span className="font-mono">{p.radius_group || '-'}</span>
+                    </div>
+                  </div>
                 </div>
-              )}
-            </Panel>
-          ))}
+
+                {canWritePackages && (
+                  <div className="flex items-center gap-2 pt-2 border-t border-slate-100 dark:border-slate-800">
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      className="flex-1"
+                      onClick={() => {
+                        setPkgForm({
+                          id: p.id,
+                          name: p.name,
+                          code: p.code,
+                          price: p.price,
+                          download_mbps: p.download_mbps,
+                          upload_mbps: p.upload_mbps,
+                          validity_days: p.validity_days,
+                          billing_cycle: p.billing_cycle,
+                          installation_fee: p.installation_fee,
+                          extra_fee: p.extra_fee,
+                          mikrotik_profile: p.mikrotik_profile,
+                          mikrotik_isolir_profile: p.mikrotik_isolir_profile,
+                          radius_group: p.radius_group,
+                          description: p.description,
+                          is_active: Boolean(p.is_active),
+                        });
+                        setPkgModalOpen(true);
+                      }}
+                    >
+                      <Edit3 className="h-3.5 w-3.5" />
+                      Edit Paket
+                    </Button>
+                    {isArchived ? (
+                      <Button
+                        variant="secondary"
+                        size="sm"
+                        onClick={() => restorePkgMutation.mutate(p.id)}
+                        disabled={restorePkgMutation.isPending}
+                      >
+                        <ArchiveRestore className="h-3.5 w-3.5" />
+                        Pulihkan
+                      </Button>
+                    ) : (
+                      <Button
+                        variant="danger"
+                        size="sm"
+                        onClick={() => {
+                          const hasLinks = (p.subscriber_count || 0) > 0 || (p.invoice_count || 0) > 0;
+                          const msg = hasLinks
+                            ? `Paket "${p.name}" terhubung ke data pelanggan/invoice sehingga akan diarsipkan (soft-archive) agar histori tetap aman. Lanjutkan?`
+                            : `Hapus permanen paket "${p.name}"?`;
+                          if (window.confirm(msg)) {
+                            deleteOrArchivePkgMutation.mutate(p.id);
+                          }
+                        }}
+                        disabled={deleteOrArchivePkgMutation.isPending}
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                        {(p.subscriber_count || 0) > 0 || (p.invoice_count || 0) > 0 ? 'Arsipkan' : 'Hapus'}
+                      </Button>
+                    )}
+                  </div>
+                )}
+              </Panel>
+            );
+          })}
         </div>
 
         {pkgModalOpen && (
@@ -678,11 +835,33 @@ export function CustomersPackagesView({
               />
             </div>
             <div>
-              <label className="block mb-1 font-medium">Wilayah / Area / ODP</label>
+              <label className="block mb-1 font-medium">Wilayah / Area</label>
               <Input
                 value={custForm.area}
                 onChange={(e) => setCustForm({ ...custForm, area: e.target.value })}
-                placeholder="Contoh: Kecamatan Barat / ODP-01"
+                placeholder="Contoh: Kecamatan Barat / Sukabumi"
+              />
+            </div>
+            <div>
+              <label className="block mb-1 font-medium">ODP Fiber Terhubung</label>
+              <Select
+                value={custForm.odp_id}
+                onChange={(e) => setCustForm({ ...custForm, odp_id: e.target.value })}
+              >
+                <option value="">-- Belum Ditautkan ke ODP --</option>
+                {odpList.map((o) => (
+                  <option key={o.id} value={o.id}>
+                    {o.code} — {o.name} (Sisa {o.available_ports}/{o.port_capacity} port)
+                  </option>
+                ))}
+              </Select>
+            </div>
+            <div>
+              <label className="block mb-1 font-medium">Port ODP / ONT</label>
+              <Input
+                value={custForm.ont_port}
+                onChange={(e) => setCustForm({ ...custForm, ont_port: e.target.value })}
+                placeholder="Contoh: Port 3 / Splitter 1:8"
               />
             </div>
             <div className="md:col-span-2">
@@ -694,11 +873,27 @@ export function CustomersPackagesView({
               />
             </div>
             <div>
-              <label className="block mb-1 font-medium">Koordinat Lokasi (Lat, Lng)</label>
+              <label className="block mb-1 font-medium">Latitude (Titik Peta Satelit)</label>
+              <Input
+                value={custForm.latitude}
+                onChange={(e) => setCustForm({ ...custForm, latitude: e.target.value })}
+                placeholder="-6.348054"
+              />
+            </div>
+            <div>
+              <label className="block mb-1 font-medium">Longitude (Titik Peta Satelit)</label>
+              <Input
+                value={custForm.longitude}
+                onChange={(e) => setCustForm({ ...custForm, longitude: e.target.value })}
+                placeholder="106.275961"
+              />
+            </div>
+            <div>
+              <label className="block mb-1 font-medium">Koordinat (Opsional Lat, Lng)</label>
               <Input
                 value={custForm.coordinates}
                 onChange={(e) => setCustForm({ ...custForm, coordinates: e.target.value })}
-                placeholder="-6.200000, 106.816666"
+                placeholder="-6.348054, 106.275961"
               />
             </div>
             <div>
@@ -954,6 +1149,10 @@ export function CustomersPackagesView({
                       area: cust.area,
                       whatsapp_number: cust.whatsapp_number,
                       coordinates: cust.coordinates,
+                      latitude: cust.latitude !== null && cust.latitude !== undefined ? String(cust.latitude) : '',
+                      longitude: cust.longitude !== null && cust.longitude !== undefined ? String(cust.longitude) : '',
+                      odp_id: cust.odp_id ? String(cust.odp_id) : '',
+                      ont_port: cust.ont_port || '',
                       technician_notes: cust.technician_notes,
                       installation_date: cust.installation_date,
                       due_day: cust.due_day,
@@ -984,6 +1183,13 @@ export function CustomersPackagesView({
           )}
         </div>
 
+        {detailNotice && (
+          <div className="rounded-lg border border-sky-200 dark:border-sky-800 bg-sky-50 dark:bg-sky-950/30 px-4 py-2 text-xs flex justify-between">
+            <span>{detailNotice}</span>
+            <button onClick={() => setDetailNotice('')} className="underline cursor-pointer">Tutup</button>
+          </div>
+        )}
+
         {loadingDetail || !cust ? (
           <Panel className="p-8 text-center text-sm text-slate-500">Memuat detail pelanggan...</Panel>
         ) : (
@@ -996,7 +1202,8 @@ export function CustomersPackagesView({
                 <div><span className="text-slate-500">Status Koneksi:</span> <BillingStatusBadge status={cust.connection_status} /></div>
                 <div><span className="text-slate-500">WhatsApp:</span> <span className="font-mono">{cust.whatsapp_number || '-'}</span></div>
                 <div><span className="text-slate-500">Alamat:</span> {cust.address || '-'}</div>
-                <div><span className="text-slate-500">Koordinat:</span> <span className="font-mono">{cust.coordinates || '-'}</span></div>
+                <div><span className="text-slate-500">ODP / Port:</span> <span className="font-mono">{cust.odp_code ? `${cust.odp_code} (${cust.ont_port || '-'})` : '-'}</span></div>
+                <div><span className="text-slate-500">Koordinat:</span> <span className="font-mono">{cust.latitude && cust.longitude ? `${cust.latitude}, ${cust.longitude}` : cust.coordinates || '-'}</span></div>
                 <div><span className="text-slate-500">Catatan Teknisi:</span> {cust.technician_notes || '-'}</div>
               </Panel>
 
@@ -1024,11 +1231,36 @@ export function CustomersPackagesView({
               </Panel>
 
               <Panel className="p-4 space-y-2 text-xs">
-                <h3 className="text-sm font-semibold mb-2">Kepatuhan Billing</h3>
+                <h3 className="text-sm font-semibold mb-2">Kepatuhan Billing &amp; Portal</h3>
                 <div><span className="text-slate-500">Jatuh Tempo Bulanan:</span> Tanggal {cust.due_day}</div>
                 <div><span className="text-slate-500">Diskon Khusus:</span> <span className="font-mono">{formatRupiah(cust.custom_discount)}</span></div>
                 <div><span className="text-slate-500">Pengecualian Isolir:</span> {cust.isolir_exempt ? 'Ya (Dikecualikan)' : 'Tidak'}</div>
                 <div><span className="text-slate-500">Pelanggan Gratis:</span> {cust.is_free_customer ? 'Ya' : 'Tidak'}</div>
+                {canWriteCustomers && (
+                  <div className="pt-2 mt-2 border-t border-slate-100 dark:border-slate-800 space-y-1.5">
+                    <label className="block font-medium text-slate-600 dark:text-slate-300">
+                      Atur PIN Portal Pelanggan (<span className="font-mono">/portal</span>)
+                    </label>
+                    <div className="flex gap-2">
+                      <Input
+                        type="password"
+                        value={portalPinInput}
+                        onChange={(e) => setPortalPinInput(e.target.value)}
+                        placeholder="Minimal 4 karakter"
+                        className="flex-1"
+                      />
+                      <Button
+                        size="sm"
+                        variant="secondary"
+                        disabled={portalPinInput.trim().length < 4 || setPortalPinMutation.isPending}
+                        onClick={() => setPortalPinMutation.mutate({ id: cust.id, pin: portalPinInput.trim() })}
+                      >
+                        <KeyRound className="h-3.5 w-3.5" />
+                        Simpan PIN
+                      </Button>
+                    </div>
+                  </div>
+                )}
               </Panel>
             </div>
 
@@ -1159,9 +1391,13 @@ export function CustomersPackagesView({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          <Button variant="secondary" size="sm" onClick={() => void handleExportCustomers('xlsx')}>
+          <Button variant="secondary" size="sm" onClick={() => void handleExportCustomers('xlsx-all')}>
             <Download className="h-3.5 w-3.5" />
-            Export Excel
+            Export Excel (Semua)
+          </Button>
+          <Button variant="secondary" size="sm" onClick={() => void handleExportCustomers('xlsx-filtered')}>
+            <Download className="h-3.5 w-3.5" />
+            Export Excel (Filter)
           </Button>
           <Button variant="secondary" size="sm" onClick={() => void handleExportCustomers('csv')}>
             <Download className="h-3.5 w-3.5" />

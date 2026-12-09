@@ -22,7 +22,11 @@ import billingMikrotikRoutes from './src/server/routes/billingMikrotik.ts';
 import billingWhatsappRoutes from './src/server/routes/billingWhatsapp.ts';
 import billingAdminRoutes from './src/server/routes/billingAdmin.ts';
 import systemUpdateRoutes from './src/server/routes/systemUpdate.ts';
+import fiberRoutes, { fiberTileProxyRouter } from './src/server/routes/fiber.ts';
+import genieacsRoutes from './src/server/routes/genieacs.ts';
+import portalRoutes from './src/server/routes/portal.ts';
 import { startBillingWorkers } from './src/server/billing/billingEngine.ts';
+import { initWhatsAppAutoRestore } from './src/server/billing/whatsappGateway.ts';
 
 async function bootstrap(): Promise<void> {
   await db.initSchemaAndSeeds();
@@ -92,6 +96,8 @@ async function bootstrap(): Promise<void> {
   };
 
   app.use('/api/auth', wrapRouterAsync(authRoutes));
+  app.use('/api', wrapRouterAsync(portalRoutes));
+  app.use('/api', wrapRouterAsync(fiberTileProxyRouter));
   app.use('/api', wrapRouterAsync(devicesRoutes));
   app.use('/api', wrapRouterAsync(monitoringRoutes));
   app.use('/api', wrapRouterAsync(topologyRoutes));
@@ -106,6 +112,8 @@ async function bootstrap(): Promise<void> {
   app.use('/api', wrapRouterAsync(billingWhatsappRoutes));
   app.use('/api', wrapRouterAsync(billingAdminRoutes));
   app.use('/api', wrapRouterAsync(systemUpdateRoutes));
+  app.use('/api', wrapRouterAsync(fiberRoutes));
+  app.use('/api', wrapRouterAsync(genieacsRoutes));
 
   // Ensure unmatched /api/* and async route errors always return JSON instead of HTML
   app.use('/api', (_req, res) => {
@@ -124,12 +132,68 @@ async function bootstrap(): Promise<void> {
     }
   });
 
+  const isCloudPreview = Boolean(process.env.APP_URL?.includes('.run.app'));
+
   if (process.env.NODE_ENV !== 'production') {
     const { createServer: createViteServer } = await import('vite');
+    const disableHmr = process.env.DISABLE_HMR === 'true' || isCloudPreview;
     const vite = await createViteServer({
-      server: { middlewareMode: true },
+      server: {
+        middlewareMode: true,
+        ws: disableHmr ? false : { server: httpServer },
+        hmr: disableHmr ? false : { server: httpServer },
+        watch: disableHmr ? null : {},
+      },
       appType: 'spa',
     });
+    if (disableHmr) {
+      app.get('/@vite/client', (_req, res) => {
+        res.type('application/javascript; charset=utf-8').send(`
+const sheetsMap = new Map();
+export function updateStyle(id, content) {
+  let style = sheetsMap.get(id);
+  if (!style) {
+    style = document.createElement('style');
+    style.setAttribute('type', 'text/css');
+    style.setAttribute('data-vite-dev-id', id);
+    style.textContent = content;
+    document.head.appendChild(style);
+    sheetsMap.set(id, style);
+  } else if (style.textContent !== content) {
+    style.textContent = content;
+  }
+}
+export function removeStyle(id) {
+  const style = sheetsMap.get(id);
+  if (style && style.parentNode) {
+    style.parentNode.removeChild(style);
+    sheetsMap.delete(id);
+  }
+}
+export function createHotContext() {
+  return {
+    data: {},
+    accept() {},
+    acceptExports() {},
+    dispose() {},
+    prune() {},
+    decline() {},
+    invalidate() {},
+    on() {},
+    off() {},
+    send() {},
+  };
+}
+export function injectQuery(url, queryToInject) {
+  if (url[0] !== '.' && url[0] !== '/') return url;
+  const pathname = url.replace(/[?#].*$/, '');
+  const { search, hash } = new URL(url, 'http://vite.dev');
+  return pathname + '?' + queryToInject + (search ? '&' + search.slice(1) : '') + (hash || '');
+}
+export class ErrorOverlay extends HTMLElement {}
+`);
+      });
+    }
     app.use(vite.middlewares);
   } else {
     const distDir = path.resolve(process.cwd(), 'dist');
@@ -143,6 +207,7 @@ async function bootstrap(): Promise<void> {
   scheduler.attachSocket(io);
   scheduler.start();
   startBillingWorkers(io);
+  void initWhatsAppAutoRestore();
 
   const cliPortIdx = process.argv.indexOf('--port');
   const cliPort = cliPortIdx !== -1 ? Number(process.argv[cliPortIdx + 1]) : NaN;
@@ -161,7 +226,6 @@ async function bootstrap(): Promise<void> {
   });
 
   // Keep both 2999 and 3000 accessible in AI Studio cloud preview if launched with --port 3000
-  const isCloudPreview = Boolean(process.env.APP_URL?.includes('.run.app'));
   const companionPort = isCloudPreview && port === 3000 ? 2999 : isCloudPreview && port === 2999 ? 3000 : null;
   if (companionPort) {
     const companionServer = http.createServer(app);

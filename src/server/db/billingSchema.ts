@@ -354,15 +354,244 @@ export function initBillingSqliteTables(sqliteDb: DatabaseSync): void {
       created_by TEXT NOT NULL DEFAULT 'system',
       created_at TEXT NOT NULL DEFAULT (datetime('now'))
     );
+
+    CREATE TABLE IF NOT EXISTS fiber_odcs (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      code TEXT NOT NULL UNIQUE,
+      name TEXT NOT NULL,
+      address TEXT NOT NULL DEFAULT '',
+      area TEXT NOT NULL DEFAULT '',
+      latitude REAL,
+      longitude REAL,
+      splitter_capacity INTEGER NOT NULL DEFAULT 8,
+      description TEXT NOT NULL DEFAULT '',
+      status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'maintenance', 'inactive')),
+      photo_data_url TEXT NOT NULL DEFAULT '',
+      is_archived INTEGER NOT NULL DEFAULT 0,
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+
+    CREATE TABLE IF NOT EXISTS fiber_odps (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      odc_id INTEGER REFERENCES fiber_odcs(id) ON DELETE SET NULL,
+      code TEXT NOT NULL UNIQUE,
+      name TEXT NOT NULL,
+      address TEXT NOT NULL DEFAULT '',
+      area TEXT NOT NULL DEFAULT '',
+      latitude REAL,
+      longitude REAL,
+      port_capacity INTEGER NOT NULL DEFAULT 8,
+      description TEXT NOT NULL DEFAULT '',
+      status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'full', 'maintenance', 'inactive')),
+      photo_data_url TEXT NOT NULL DEFAULT '',
+      is_archived INTEGER NOT NULL DEFAULT 0,
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+
+    CREATE TABLE IF NOT EXISTS mikrotik_sync_runs (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      router_id INTEGER NOT NULL REFERENCES routers(id) ON DELETE CASCADE,
+      status TEXT NOT NULL DEFAULT 'success' CHECK (status IN ('success', 'partial', 'failed')),
+      total_secrets INTEGER NOT NULL DEFAULT 0,
+      matched_count INTEGER NOT NULL DEFAULT 0,
+      unmatched_count INTEGER NOT NULL DEFAULT 0,
+      online_count INTEGER NOT NULL DEFAULT 0,
+      error_message TEXT NOT NULL DEFAULT '',
+      synced_by TEXT NOT NULL DEFAULT 'system',
+      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+
+    CREATE TABLE IF NOT EXISTS mikrotik_pppoe_sync_items (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      router_id INTEGER NOT NULL REFERENCES routers(id) ON DELETE CASCADE,
+      sync_run_id INTEGER REFERENCES mikrotik_sync_runs(id) ON DELETE SET NULL,
+      pppoe_username TEXT NOT NULL,
+      secret_id TEXT NOT NULL DEFAULT '',
+      connection_status TEXT NOT NULL DEFAULT 'offline' CHECK (connection_status IN ('online', 'offline')),
+      ip_address TEXT NOT NULL DEFAULT '',
+      mac_address TEXT NOT NULL DEFAULT '',
+      uptime TEXT NOT NULL DEFAULT '',
+      service_profile TEXT NOT NULL DEFAULT '',
+      router_comment TEXT NOT NULL DEFAULT '',
+      disabled INTEGER NOT NULL DEFAULT 0,
+      matched_customer_id INTEGER REFERENCES customers(id) ON DELETE SET NULL,
+      last_seen_at TEXT,
+      updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+      UNIQUE(router_id, pppoe_username)
+    );
+
+    CREATE TABLE IF NOT EXISTS whatsapp_rate_config (
+      id INTEGER PRIMARY KEY DEFAULT 1,
+      max_per_batch INTEGER NOT NULL DEFAULT 20,
+      delay_per_message_ms INTEGER NOT NULL DEFAULT 3500,
+      delay_per_batch_ms INTEGER NOT NULL DEFAULT 15000,
+      max_per_minute INTEGER NOT NULL DEFAULT 15,
+      max_per_hour INTEGER NOT NULL DEFAULT 200,
+      daily_cap INTEGER NOT NULL DEFAULT 1000,
+      max_retries INTEGER NOT NULL DEFAULT 3,
+      retry_delay_sec INTEGER NOT NULL DEFAULT 60,
+      send_start_hour TEXT NOT NULL DEFAULT '07:00',
+      send_end_hour TEXT NOT NULL DEFAULT '21:00',
+      resend_cooldown_minutes INTEGER NOT NULL DEFAULT 30,
+      queue_paused INTEGER NOT NULL DEFAULT 0,
+      updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+
+    CREATE TABLE IF NOT EXISTS genieacs_config (
+      id INTEGER PRIMARY KEY DEFAULT 1,
+      enabled INTEGER NOT NULL DEFAULT 0,
+      acs_url TEXT NOT NULL DEFAULT '',
+      nbi_url TEXT NOT NULL DEFAULT '',
+      connection_request_url TEXT NOT NULL DEFAULT '',
+      username TEXT NOT NULL DEFAULT '',
+      encrypted_password TEXT NOT NULL DEFAULT '',
+      encrypted_api_token TEXT NOT NULL DEFAULT '',
+      connection_req_username TEXT NOT NULL DEFAULT '',
+      encrypted_connection_req_password TEXT NOT NULL DEFAULT '',
+      sync_interval_minutes INTEGER NOT NULL DEFAULT 30,
+      timeout_ms INTEGER NOT NULL DEFAULT 10000,
+      max_retries INTEGER NOT NULL DEFAULT 2,
+      param_ssid TEXT NOT NULL DEFAULT 'InternetGatewayDevice.LANDevice.1.WLANConfiguration.1.SSID',
+      param_wifi_password TEXT NOT NULL DEFAULT 'InternetGatewayDevice.LANDevice.1.WLANConfiguration.1.KeyPassphrase',
+      param_pppoe_username TEXT NOT NULL DEFAULT 'InternetGatewayDevice.WANDevice.1.WANConnectionDevice.1.WANPPPConnection.1.Username',
+      last_sync_at TEXT,
+      last_error TEXT NOT NULL DEFAULT '',
+      updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+
+    CREATE TABLE IF NOT EXISTS genieacs_devices (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      device_id TEXT NOT NULL UNIQUE,
+      customer_id INTEGER REFERENCES customers(id) ON DELETE SET NULL,
+      serial_number TEXT NOT NULL DEFAULT '',
+      oui TEXT NOT NULL DEFAULT '',
+      product_class TEXT NOT NULL DEFAULT '',
+      manufacturer TEXT NOT NULL DEFAULT '',
+      model_name TEXT NOT NULL DEFAULT '',
+      hardware_version TEXT NOT NULL DEFAULT '',
+      software_version TEXT NOT NULL DEFAULT '',
+      ip_address TEXT NOT NULL DEFAULT '',
+      mac_address TEXT NOT NULL DEFAULT '',
+      pppoe_username TEXT NOT NULL DEFAULT '',
+      wifi_ssid TEXT NOT NULL DEFAULT '',
+      rx_power TEXT NOT NULL DEFAULT '',
+      status TEXT NOT NULL DEFAULT 'unknown' CHECK (status IN ('online', 'offline', 'unknown')),
+      last_inform_at TEXT,
+      raw_summary_json TEXT NOT NULL DEFAULT '{}',
+      updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_genieacs_devices_cust ON genieacs_devices(customer_id);
+    CREATE INDEX IF NOT EXISTS idx_genieacs_devices_pppoe ON genieacs_devices(pppoe_username);
+
+    CREATE TABLE IF NOT EXISTS genieacs_wifi_logs (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      genieacs_device_id TEXT NOT NULL,
+      customer_id INTEGER REFERENCES customers(id) ON DELETE SET NULL,
+      new_ssid TEXT NOT NULL DEFAULT '',
+      status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('success', 'pending', 'failed')),
+      error_message TEXT NOT NULL DEFAULT '',
+      requested_by TEXT NOT NULL DEFAULT 'customer',
+      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+
+    CREATE TABLE IF NOT EXISTS genieacs_activity_logs (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      genieacs_device_id TEXT NOT NULL DEFAULT '',
+      customer_id INTEGER REFERENCES customers(id) ON DELETE SET NULL,
+      action_type TEXT NOT NULL,
+      summary TEXT NOT NULL DEFAULT '',
+      details_json TEXT NOT NULL DEFAULT '{}',
+      status TEXT NOT NULL DEFAULT 'success' CHECK (status IN ('success', 'pending', 'failed')),
+      http_status INTEGER,
+      error_message TEXT NOT NULL DEFAULT '',
+      actor_username TEXT NOT NULL DEFAULT 'system',
+      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_genieacs_activity_device ON genieacs_activity_logs(genieacs_device_id);
+
+    CREATE TABLE IF NOT EXISTS customer_portal_otps (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      customer_id INTEGER NOT NULL REFERENCES customers(id) ON DELETE CASCADE,
+      phone_normalized TEXT NOT NULL,
+      otp_hash TEXT NOT NULL,
+      expires_at TEXT NOT NULL,
+      attempts INTEGER NOT NULL DEFAULT 0,
+      max_attempts INTEGER NOT NULL DEFAULT 5,
+      used_at TEXT,
+      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
   `);
 
-  const cols = sqliteDb.prepare('PRAGMA table_info(billing_settings)').all() as Array<{ name: string }>;
-  if (!cols.some((c) => c.name === 'billing_title')) {
-    sqliteDb.exec("ALTER TABLE billing_settings ADD COLUMN billing_title TEXT NOT NULL DEFAULT 'Khalifa Billing';");
-  }
-  if (!cols.some((c) => c.name === 'footer_text')) {
-    sqliteDb.exec("ALTER TABLE billing_settings ADD COLUMN footer_text TEXT NOT NULL DEFAULT 'Khalifa Network · Sistem Billing & Monitoring Jaringan';");
-  }
+  const ensureCol = (table: string, col: string, def: string) => {
+    const tableCols = sqliteDb.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>;
+    if (!tableCols.some((c) => c.name === col)) {
+      sqliteDb.exec(`ALTER TABLE ${table} ADD COLUMN ${col} ${def};`);
+    }
+  };
+
+  ensureCol('billing_settings', 'billing_title', "TEXT NOT NULL DEFAULT 'Khalifa Billing'");
+  ensureCol('billing_settings', 'footer_text', "TEXT NOT NULL DEFAULT 'Khalifa Network · Sistem Billing & Monitoring Jaringan'");
+  ensureCol('packages', 'is_archived', 'INTEGER NOT NULL DEFAULT 0');
+  ensureCol('cash_accounts', 'bank_name', "TEXT NOT NULL DEFAULT ''");
+  ensureCol('cash_accounts', 'is_default', 'INTEGER NOT NULL DEFAULT 0');
+  ensureCol('cash_accounts', 'is_archived', 'INTEGER NOT NULL DEFAULT 0');
+  ensureCol('customers', 'odp_id', 'INTEGER REFERENCES fiber_odps(id) ON DELETE SET NULL');
+  ensureCol('customers', 'ont_port', "TEXT NOT NULL DEFAULT ''");
+  ensureCol('customers', 'ont_serial', "TEXT NOT NULL DEFAULT ''");
+  ensureCol('customers', 'latitude', 'REAL');
+  ensureCol('customers', 'longitude', 'REAL');
+  ensureCol('customers', 'portal_pin_hash', "TEXT NOT NULL DEFAULT ''");
+  ensureCol('customers', 'portal_failed_attempts', 'INTEGER NOT NULL DEFAULT 0');
+  ensureCol('customers', 'portal_locked_until', 'TEXT');
+  ensureCol('whatsapp_messages', 'batch_id', "TEXT NOT NULL DEFAULT ''");
+  ensureCol('whatsapp_messages', 'idempotency_key', 'TEXT');
+  ensureCol('whatsapp_messages', 'next_retry_at', 'TEXT');
+  ensureCol('whatsapp_messages', 'cancelled_at', 'TEXT');
+  sqliteDb.exec('CREATE INDEX IF NOT EXISTS idx_wa_messages_idempotency ON whatsapp_messages(idempotency_key);');
+
+  // GenieACS enhanced config, device telemetry, ODC/ODP mapping & activity history
+  ensureCol('genieacs_config', 'auth_method', "TEXT NOT NULL DEFAULT 'none'");
+  ensureCol('genieacs_config', 'auto_sync_enabled', 'INTEGER NOT NULL DEFAULT 0');
+  ensureCol('genieacs_config', 'sync_batch_limit', 'INTEGER NOT NULL DEFAULT 0');
+  ensureCol('genieacs_config', 'sync_schedule', "TEXT NOT NULL DEFAULT ''");
+  ensureCol('genieacs_config', 'last_test_at', 'TEXT');
+  ensureCol('genieacs_config', 'last_test_status', "TEXT NOT NULL DEFAULT 'untested'");
+  ensureCol('genieacs_config', 'last_test_http_status', 'INTEGER');
+  ensureCol('genieacs_config', 'last_test_message', "TEXT NOT NULL DEFAULT ''");
+  ensureCol('genieacs_config', 'last_sync_duration_ms', 'INTEGER NOT NULL DEFAULT 0');
+  ensureCol('genieacs_config', 'last_sync_updated_count', 'INTEGER NOT NULL DEFAULT 0');
+  ensureCol('genieacs_config', 'last_sync_new_count', 'INTEGER NOT NULL DEFAULT 0');
+  ensureCol('genieacs_config', 'last_sync_failed_count', 'INTEGER NOT NULL DEFAULT 0');
+  ensureCol('genieacs_config', 'last_sync_not_found_count', 'INTEGER NOT NULL DEFAULT 0');
+  ensureCol('genieacs_config', 'rx_warn_threshold_dbm', 'REAL NOT NULL DEFAULT -25.0');
+  ensureCol('genieacs_config', 'rx_critical_threshold_dbm', 'REAL NOT NULL DEFAULT -28.0');
+  ensureCol('genieacs_config', 'rx_stale_minutes', 'INTEGER NOT NULL DEFAULT 60');
+
+  ensureCol('genieacs_devices', 'firmware_version', "TEXT NOT NULL DEFAULT ''");
+  ensureCol('genieacs_devices', 'wan_status', "TEXT NOT NULL DEFAULT ''");
+  ensureCol('genieacs_devices', 'rx_power_dbm', 'REAL');
+  ensureCol('genieacs_devices', 'tx_power_dbm', 'REAL');
+  ensureCol('genieacs_devices', 'rx_power_updated_at', 'TEXT');
+  ensureCol('genieacs_devices', 'wifi_security_mode', "TEXT NOT NULL DEFAULT ''");
+  ensureCol('genieacs_devices', 'wifi_channel', "TEXT NOT NULL DEFAULT ''");
+  ensureCol('genieacs_devices', 'wifi_band', "TEXT NOT NULL DEFAULT ''");
+  ensureCol('genieacs_devices', 'wifi_enabled', 'INTEGER');
+  ensureCol('genieacs_devices', 'wifi_clients_count', 'INTEGER');
+  ensureCol('genieacs_devices', 'device_tag', "TEXT NOT NULL DEFAULT ''");
+  ensureCol('genieacs_devices', 'location_note', "TEXT NOT NULL DEFAULT ''");
+  ensureCol('genieacs_devices', 'odc_id', 'INTEGER REFERENCES fiber_odcs(id) ON DELETE SET NULL');
+  ensureCol('genieacs_devices', 'odp_id', 'INTEGER REFERENCES fiber_odps(id) ON DELETE SET NULL');
+  ensureCol('genieacs_devices', 'odp_port', "TEXT NOT NULL DEFAULT ''");
+  ensureCol('genieacs_devices', 'last_reboot_at', 'TEXT');
+  ensureCol('genieacs_devices', 'last_reboot_status', "TEXT NOT NULL DEFAULT ''");
+  ensureCol('genieacs_devices', 'has_issue', 'INTEGER NOT NULL DEFAULT 0');
+  ensureCol('genieacs_devices', 'issue_summary', "TEXT NOT NULL DEFAULT ''");
+  sqliteDb.exec('CREATE INDEX IF NOT EXISTS idx_genieacs_devices_serial ON genieacs_devices(serial_number);');
+  sqliteDb.exec('CREATE INDEX IF NOT EXISTS idx_genieacs_devices_odp ON genieacs_devices(odp_id);');
 }
 
 export async function seedBillingDefaults(db: DbAdapter): Promise<void> {
@@ -597,7 +826,7 @@ Terima kasih atas pengertian Anda.`,
     }
   }
 
-  // 6. Seed default RADIUS & Backup system settings keys if missing
+  // 6. Seed default RADIUS, Update Repo, Map, Portal & WhatsApp system settings keys if missing
   const sysExtra: Array<[string, string, string]> = [
     ['radius_enabled', '0', 'Aktifkan sinkronisasi eksternal FreeRADIUS'],
     ['radius_host', '127.0.0.1', 'Host server FreeRADIUS / SQL'],
@@ -607,11 +836,35 @@ Terima kasih atas pengertian Anda.`,
     ['wa_cloud_phone_id', '', 'WhatsApp Business Cloud API Phone Number ID'],
     ['wa_cloud_token_enc', '', 'Encrypted WhatsApp Business Cloud API Access Token'],
     ['wa_baileys_bridge_url', '', 'Opsional HTTP bridge eksternal Baileys'],
+    ['app_update_repo_url', process.env.APP_UPDATE_REPO_URL || 'https://github.com/joseph1285/netwatch.git', 'Git repository URL untuk update aplikasi'],
+    ['app_update_branch', process.env.APP_UPDATE_BRANCH || 'main', 'Git branch untuk update aplikasi'],
+    ['map_satellite_provider', process.env.MAP_SATELLITE_PROVIDER || 'esri', 'Provider tile satelit peta fiber (esri/mapbox/custom)'],
+    ['map_satellite_api_key_enc', '', 'Encrypted API Key provider peta satelit (Mapbox/Custom)'],
+    ['map_custom_tile_url', '', 'URL template tile satelit custom'],
+    ['customer_portal_auth_mode', process.env.CUSTOMER_PORTAL_AUTH_MODE || 'pin_or_otp', 'Mode login portal pelanggan (pin_or_otp/pin_only/otp_only)'],
   ];
   for (const [k, v, d] of sysExtra) {
     const exists = await db.queryOne('SELECT key FROM system_settings WHERE key = $1', [k]);
     if (!exists) {
       await db.run('INSERT INTO system_settings (key, value, description) VALUES ($1, $2, $3)', [k, v, d]);
     }
+  }
+
+  const waRate = await db.queryOne('SELECT id FROM whatsapp_rate_config WHERE id = 1');
+  if (!waRate) {
+    await db.run(
+      `INSERT INTO whatsapp_rate_config (id, max_per_batch, delay_per_message_ms, delay_per_batch_ms, max_per_minute, max_per_hour, daily_cap, max_retries, retry_delay_sec, send_start_hour, send_end_hour, resend_cooldown_minutes, queue_paused)
+       VALUES (1, 20, 3500, 15000, 15, 200, 1000, 3, 60, '07:00', '21:00', 30, 0)`,
+      []
+    );
+  }
+
+  const genieCfg = await db.queryOne('SELECT id FROM genieacs_config WHERE id = 1');
+  if (!genieCfg) {
+    await db.run(
+      `INSERT INTO genieacs_config (id, enabled, acs_url, nbi_url, sync_interval_minutes, timeout_ms, max_retries)
+       VALUES (1, 0, '', $1, 30, 10000, 2)`,
+      [process.env.GENIEACS_NBI_URL || '']
+    );
   }
 }

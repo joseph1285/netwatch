@@ -178,10 +178,12 @@ async function readGitInfo(): Promise<UpdateStatusInfo['git']> {
   }
 }
 
+const DEFAULT_REPO_URL = process.env.APP_UPDATE_REPO_URL || 'https://github.com/joseph1285/netwatch.git';
+
 export async function getUpdateStatus(): Promise<UpdateStatusInfo> {
   const pkg = readPackageMeta();
   const git = await readGitInfo();
-  const savedRepo = await getSetting('app_update_repo_url', '');
+  const savedRepo = await getSetting('app_update_repo_url', DEFAULT_REPO_URL);
   const savedBranch = await getSetting('app_update_branch', git?.branch || 'main');
   const lastAt = await getSetting('app_update_last_at', '');
   const lastStatus = await getSetting('app_update_last_status', '');
@@ -201,7 +203,7 @@ export async function getUpdateStatus(): Promise<UpdateStatusInfo> {
     updateInProgress,
     git,
     config: {
-      repoUrl: savedRepo || git?.remoteUrl || '',
+      repoUrl: savedRepo || git?.remoteUrl || DEFAULT_REPO_URL,
       branch: savedBranch || git?.branch || 'main',
     },
     lastUpdate: lastAt

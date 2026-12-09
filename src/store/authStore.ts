@@ -16,6 +16,9 @@ export type NavSection =
   | 'billing-customers'
   | 'billing-customer-add'
   | 'billing-packages'
+  | 'billing-fiber-odc'
+  | 'billing-fiber-map'
+  | 'billing-genieacs'
   | 'billing-invoices'
   | 'billing-payments'
   | 'billing-finance'
@@ -112,6 +115,7 @@ interface AppState {
   selectedDeviceId: number | null;
   selectedCustomerId: number | null;
   selectedInvoiceId: number | null;
+  mapFocusCustomerId: number | null;
   wsConnected: boolean;
   dashboardWidgets: DashboardWidgetVisibility;
   setAuth: (token: string, user: AuthUser) => void;
@@ -126,6 +130,8 @@ interface AppState {
   closeCustomerDetail: () => void;
   openInvoiceDetail: (id: number) => void;
   closeInvoiceDetail: () => void;
+  openCustomerOnMap: (customerId: number) => void;
+  clearMapFocus: () => void;
   setWsConnected: (connected: boolean) => void;
   toggleDashboardWidget: (key: DashboardWidgetKey) => void;
   setAllDashboardWidgets: (visible: boolean) => void;
@@ -143,6 +149,7 @@ export const useAppStore = create<AppState>((set) => ({
   selectedDeviceId: null,
   selectedCustomerId: null,
   selectedInvoiceId: null,
+  mapFocusCustomerId: null,
   wsConnected: false,
   dashboardWidgets: loadDashboardWidgets(),
   setAuth: (token, user) => set({ token, user }),
@@ -154,6 +161,7 @@ export const useAppStore = create<AppState>((set) => ({
       selectedDeviceId: null,
       selectedCustomerId: null,
       selectedInvoiceId: null,
+      mapFocusCustomerId: null,
     }),
   toggleTheme: () =>
     set((state) => {
@@ -171,6 +179,7 @@ export const useAppStore = create<AppState>((set) => ({
       selectedDeviceId: null,
       selectedCustomerId: null,
       selectedInvoiceId: null,
+      mapFocusCustomerId: null,
     }),
   openDeviceDetail: (selectedDeviceId) => set({ activeNav: 'devices', selectedDeviceId }),
   closeDeviceDetail: () => set({ selectedDeviceId: null }),
@@ -178,6 +187,15 @@ export const useAppStore = create<AppState>((set) => ({
   closeCustomerDetail: () => set({ selectedCustomerId: null }),
   openInvoiceDetail: (selectedInvoiceId) => set({ activeNav: 'billing-invoices', selectedInvoiceId }),
   closeInvoiceDetail: () => set({ selectedInvoiceId: null }),
+  openCustomerOnMap: (mapFocusCustomerId) =>
+    set({
+      activeNav: 'billing-fiber-map',
+      selectedDeviceId: null,
+      selectedCustomerId: null,
+      selectedInvoiceId: null,
+      mapFocusCustomerId,
+    }),
+  clearMapFocus: () => set({ mapFocusCustomerId: null }),
   setWsConnected: (wsConnected) => set({ wsConnected }),
   toggleDashboardWidget: (key) =>
     set((state) => {

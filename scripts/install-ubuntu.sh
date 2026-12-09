@@ -42,7 +42,17 @@ else
   echo "    File .env sudah ada, konfigurasi dipertahankan."
 fi
 
-mkdir -p "$APP_DIR/data/backups"
+REPO_URL="${REPO_URL:-https://github.com/joseph1285/netwatch.git}"
+if [ -d "$APP_DIR/.git" ]; then
+  if ! git remote get-url origin >/dev/null 2>&1; then
+    git remote add origin "$REPO_URL" || true
+  fi
+else
+  git init -b main >/dev/null 2>&1 || true
+  git remote add origin "$REPO_URL" >/dev/null 2>&1 || true
+fi
+
+mkdir -p "$APP_DIR/data/backups" "$APP_DIR/data/wa_auth_khalifa"
 
 # Izinkan ping ICMP tanpa root penuh bila perlu
 if command -v setcap >/dev/null 2>&1; then

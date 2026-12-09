@@ -209,11 +209,12 @@ export function BillingSettingsSuiteView({ section }: { section: SettingsSection
           auto_reconnect: boolean;
           last_error: string;
           baileys_installed: boolean;
+          has_saved_creds?: boolean;
         };
         config: { wa_cloud_phone_id: string; wa_baileys_bridge_url: string; has_cloud_token: boolean };
       }>('/api/billing/whatsapp/session'),
     enabled: section === 'whatsapp',
-    refetchInterval: section === 'whatsapp' ? 5000 : false,
+    refetchInterval: section === 'whatsapp' ? 3500 : false,
   });
 
   const { data: waTemplates = [] } = useQuery({
@@ -283,6 +284,56 @@ export function BillingSettingsSuiteView({ section }: { section: SettingsSection
   const [routerTestRes, setRouterTestRes] = useState<string>('');
   const [routerModalErr, setRouterModalErr] = useState<string>('');
   const [inspectRouterId, setInspectRouterId] = useState<number | null>(null);
+  const [syncRouterId, setSyncRouterId] = useState<number | null>(null);
+  const [pppoeLinkSelections, setPppoeLinkSelections] = useState<Record<number, string>>({});
+
+  useEffect(() => {
+    if (section === 'mikrotik' && routers.length > 0 && syncRouterId === null) {
+      setSyncRouterId(routers[0].id);
+    }
+  }, [section, routers, syncRouterId]);
+
+  const { data: pppoeSyncState, refetch: refetchSyncState } = useQuery({
+    queryKey: ['billing-router-pppoe-sync-state', syncRouterId],
+    queryFn: () =>
+      apiFetch<{
+        runs: Array<{
+          id: number;
+          status: string;
+          total_secrets: number;
+          matched_count: number;
+          unmatched_count: number;
+          online_count: number;
+          error_message: string;
+          synced_by: string;
+          created_at: string;
+        }>;
+        items: Array<{
+          id: number;
+          router_id: number;
+          pppoe_username: string;
+          connection_status: string;
+          ip_address: string;
+          mac_address: string;
+          uptime: string;
+          profile_name: string;
+          matched_customer_id: number | null;
+          customer_name: string | null;
+          customer_code: string | null;
+          last_seen_at: string;
+        }>;
+      }>(`/api/billing/routers/${syncRouterId}/pppoe-sync-state`),
+    enabled: section === 'mikrotik' && syncRouterId !== null,
+  });
+
+  const { data: customersForPppoeMap } = useQuery({
+    queryKey: ['billing-customers-pppoe-map'],
+    queryFn: () =>
+      apiFetch<{ items: Array<{ id: number; customer_code: string; full_name: string; pppoe_username: string }> }>(
+        '/api/billing/customers?limit=200'
+      ),
+    enabled: section === 'mikrotik',
+  });
 
   const { data: liveSessions, isFetching: loadingSessions, refetch: refetchSessions } = useQuery({
     queryKey: ['billing-router-sessions', inspectRouterId],
@@ -389,7 +440,7 @@ export function BillingSettingsSuiteView({ section }: { section: SettingsSection
     enabled: section === 'isolir',
   });
 
-  // --- RBAC ROLES ---
+  // --- RBAC ROLES & PORTAL AUTH MODE ---
   const { data: rbacData, refetch: refetchRbac } = useQuery({
     queryKey: ['billing-rbac'],
     queryFn: () =>
@@ -397,6 +448,12 @@ export function BillingSettingsSuiteView({ section }: { section: SettingsSection
         roles: Array<{ id: number; name: string; description: string; permissionIds: number[] }>;
         permissions: Array<{ id: number; code: string; description: string }>;
       }>('/api/billing/rbac/roles'),
+    enabled: section === 'system',
+  });
+
+  const { data: portalSettings, refetch: refetchPortalSettings } = useQuery({
+    queryKey: ['billing-portal-settings'],
+    queryFn: () => apiFetch<{ auth_mode: 'pin_or_otp' | 'pin_only' | 'otp_only' }>('/api/billing/portal-settings'),
     enabled: section === 'system',
   });
 
@@ -487,6 +544,7 @@ export function BillingSettingsSuiteView({ section }: { section: SettingsSection
           </p>
         </div>
         {notice && <div className="rounded border border-emerald-300 bg-emerald-50 dark:bg-emerald-950/30 px-4 py-2 text-xs">{notice}</div>}
+        {errorMsg && <div className="rounded border border-red-300 bg-red-50 dark:bg-red-950/30 px-4 py-2 text-xs">{errorMsg}</div>}
 
         <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
           <Panel className="p-5 space-y-4">
@@ -502,7 +560,7 @@ export function BillingSettingsSuiteView({ section }: { section: SettingsSection
                   value={waForm.provider}
                   onChange={(e) => setWaForm({ ...waForm, provider: e.target.value as 'baileys' | 'cloud_api' })}
                 >
-                  <option value="baileys">WhatsApp Web (Baileys Session / Bridge)</option>
+                  <option value="baileys">WhatsApp Web (Baileys Multi-Device Bawaan / Bridge)</option>
                   <option value="cloud_api">WhatsApp Business Cloud API (Meta)</option>
                 </Select>
               </div>
@@ -516,13 +574,17 @@ export function BillingSettingsSuiteView({ section }: { section: SettingsSection
               </div>
 
               {waForm.provider === 'baileys' ? (
-                <div>
+                <div className="space-y-1.5">
                   <label className="block mb-1 font-medium">Opsional URL Baileys HTTP Bridge</label>
                   <Input
                     value={waForm.wa_baileys_bridge_url}
                     onChange={(e) => setWaForm({ ...waForm, wa_baileys_bridge_url: e.target.value })}
-                    placeholder="http://127.0.0.1:4000/send (kosongkan jika Baileys terpasang langsung)"
+                    placeholder="Kosongkan untuk memakai Baileys bawaan aplikasi"
                   />
+                  <div className="text-[11px] text-slate-500">
+                    Baileys bawaan: {sess?.baileys_installed ? 'Siap (@whiskeysockets/baileys terpasang)' : 'Belum terpasang'} · Sesi tersimpan:{' '}
+                    {sess?.has_saved_creds ? 'Ya (otomatis pulih saat restart)' : 'Belum ada (perlu scan QR)'}
+                  </div>
                 </div>
               ) : (
                 <>
@@ -547,9 +609,14 @@ export function BillingSettingsSuiteView({ section }: { section: SettingsSection
               <Button
                 size="sm"
                 onClick={async () => {
-                  await apiFetch('/api/billing/whatsapp/session', { method: 'PUT', body: JSON.stringify(waForm) });
-                  setNotice('Konfigurasi WhatsApp disimpan.');
-                  void refetchWa();
+                  setErrorMsg('');
+                  try {
+                    await apiFetch('/api/billing/whatsapp/session', { method: 'PUT', body: JSON.stringify(waForm) });
+                    setNotice('Konfigurasi WhatsApp disimpan.');
+                    void refetchWa();
+                  } catch (err) {
+                    setErrorMsg(err instanceof Error ? err.message : 'Gagal menyimpan konfigurasi WA');
+                  }
                 }}
               >
                 <Save className="h-3.5 w-3.5" /> Simpan Konfigurasi
@@ -558,18 +625,41 @@ export function BillingSettingsSuiteView({ section }: { section: SettingsSection
                 variant="secondary"
                 size="sm"
                 onClick={async () => {
-                  await apiFetch('/api/billing/whatsapp/qr', { method: 'POST' });
-                  void refetchWa();
+                  setErrorMsg('');
+                  try {
+                    await apiFetch('/api/billing/whatsapp/qr', { method: 'POST' });
+                    setNotice('Memulai koneksi WhatsApp Baileys dan menunggu QR code...');
+                    void refetchWa();
+                  } catch (err) {
+                    setErrorMsg(err instanceof Error ? err.message : 'Gagal membuat QR login');
+                  }
                 }}
               >
                 <QrCode className="h-3.5 w-3.5" /> Tampilkan QR Login
               </Button>
-              {sess?.status === 'connected' && (
+              <Button
+                variant="secondary"
+                size="sm"
+                onClick={async () => {
+                  setErrorMsg('');
+                  try {
+                    await apiFetch('/api/billing/whatsapp/qr/regenerate', { method: 'POST' });
+                    setNotice('Sesi lama dibersihkan. Membuat QR Code WhatsApp baru...');
+                    void refetchWa();
+                  } catch (err) {
+                    setErrorMsg(err instanceof Error ? err.message : 'Gagal regenerasi QR');
+                  }
+                }}
+              >
+                <RefreshCw className="h-3.5 w-3.5" /> Buat QR Baru
+              </Button>
+              {(sess?.status === 'connected' || sess?.has_saved_creds) && (
                 <Button
                   variant="danger"
                   size="sm"
                   onClick={async () => {
                     await apiFetch('/api/billing/whatsapp/disconnect', { method: 'POST' });
+                    setNotice('Sesi WhatsApp diputus dan kredensial dibersihkan.');
                     void refetchWa();
                   }}
                 >
@@ -580,34 +670,45 @@ export function BillingSettingsSuiteView({ section }: { section: SettingsSection
           </Panel>
 
           <Panel className="p-5 flex flex-col items-center justify-center text-center space-y-4">
-            {sess?.qr_data_url ? (
-              <>
-                <div className="text-sm font-semibold">Scan QR Code WhatsApp</div>
-                <img src={sess.qr_data_url} alt="QR WhatsApp" className="w-56 h-56 rounded-lg border border-slate-200 p-2 bg-white" />
-                <div className="text-xs text-slate-500 max-w-sm">
-                  Buka WhatsApp di HP → Perangkat Tertaut → Tautkan Perangkat.{' '}
-                  {!sess.baileys_installed && 'Jika menggunakan external Baileys Bridge, konfirmasi setelah scan berhasil.'}
+            {sess?.status === 'connected' ? (
+              <div className="space-y-2 max-w-sm">
+                <CheckCircle2 className="h-10 w-10 text-emerald-500 mx-auto" />
+                <div className="text-sm font-semibold text-emerald-700 dark:text-emerald-300">
+                  WhatsApp Terhubung ({sess.phone_number || sess.display_name})
                 </div>
-                <Button
-                  size="sm"
-                  onClick={async () => {
-                    await apiFetch('/api/billing/whatsapp/confirm-paired', {
-                      method: 'POST',
-                      body: JSON.stringify({ phone_number: waForm.phone_number }),
-                    });
-                    setNotice('Status WhatsApp ditandai terhubung.');
-                    void refetchWa();
-                  }}
-                >
-                  <CheckCircle2 className="h-3.5 w-3.5" /> Tandai Sesi Terhubung
-                </Button>
+                <p className="text-xs text-slate-500">
+                  Sesi Multi-Device aktif dan tersimpan permanen. Pengiriman tagihan, kwitansi, dan OTP Portal Pelanggan siap digunakan.
+                </p>
+              </div>
+            ) : sess?.qr_data_url ? (
+              <>
+                <div className="text-sm font-semibold">Scan QR Code WhatsApp Multi-Device</div>
+                <img src={sess.qr_data_url} alt="QR WhatsApp" className="w-60 h-60 rounded-lg border border-slate-200 p-2 bg-white" />
+                <div className="text-xs text-slate-500 max-w-sm">
+                  Buka WhatsApp di HP → Perangkat Tertaut → Tautkan Perangkat. QR diperbarui otomatis tiap beberapa detik jika kedaluwarsa.
+                </div>
+                {Boolean(waForm.wa_baileys_bridge_url.trim()) && (
+                  <Button
+                    size="sm"
+                    onClick={async () => {
+                      await apiFetch('/api/billing/whatsapp/confirm-paired', {
+                        method: 'POST',
+                        body: JSON.stringify({ phone_number: waForm.phone_number }),
+                      });
+                      setNotice('Status WhatsApp HTTP Bridge ditandai terhubung.');
+                      void refetchWa();
+                    }}
+                  >
+                    <CheckCircle2 className="h-3.5 w-3.5" /> Tandai Sesi Bridge Terhubung
+                  </Button>
+                )}
               </>
             ) : (
               <div className="space-y-2 max-w-sm">
                 <QrCode className="h-10 w-10 text-slate-400 mx-auto" />
                 <div className="text-sm font-semibold">Status: {sess?.status?.toUpperCase() || 'DISCONNECTED'}</div>
                 <p className="text-xs text-slate-500">
-                  Klik &ldquo;Tampilkan QR Login&rdquo; untuk memulai sesi Baileys baru atau aktifkan WhatsApp Business Cloud API.
+                  Klik &ldquo;Tampilkan QR Login&rdquo; atau &ldquo;Buat QR Baru&rdquo; untuk menghasilkan QR Baileys Multi-Device asli.
                 </p>
                 {sess?.last_error && <p className="text-xs text-red-500">{sess.last_error}</p>}
               </div>
@@ -734,19 +835,28 @@ export function BillingSettingsSuiteView({ section }: { section: SettingsSection
                   onClick={async () => {
                     setErrorMsg('');
                     setNotice('');
+                    setSyncRouterId(r.id);
                     try {
-                      const res = await apiFetch<{ synced: number; created: number; updatedOnline: number }>(
-                        `/api/billing/routers/${r.id}/sync-pppoe`,
-                        { method: 'POST', body: JSON.stringify({}) }
+                      const res = await apiFetch<{
+                        synced: number;
+                        matchedCount: number;
+                        unmatchedCount: number;
+                        updatedOnline: number;
+                      }>(`/api/billing/routers/${r.id}/sync-pppoe`, { method: 'POST', body: JSON.stringify({}) });
+                      setNotice(
+                        `Sinkronisasi teknis ${r.name}: ${res.synced ?? 0} secret (${res.matchedCount ?? 0} terhubung pelanggan, ${res.unmatchedCount ?? 0} belum terhubung, ${res.updatedOnline ?? 0} online). Data nama/alamat/paket pelanggan tetap aman.`
                       );
-                      setNotice(`Sinkronisasi ${r.name}: ${res.synced ?? 0} secret (${res.created ?? 0} pelanggan baru, ${res.updatedOnline ?? 0} online).`);
                       void queryClient.invalidateQueries({ queryKey: ['billing-customers'] });
+                      void refetchSyncState();
                     } catch (err) {
                       setErrorMsg(err instanceof Error ? err.message : 'Gagal sinkronisasi PPPoE');
                     }
                   }}
                 >
                   <RefreshCw className="h-3.5 w-3.5" /> Sinkronisasi PPPoE
+                </Button>
+                <Button size="sm" variant="secondary" onClick={() => setSyncRouterId(r.id)}>
+                  Pemetaan PPPoE
                 </Button>
                 <Button
                   size="sm"
@@ -779,6 +889,121 @@ export function BillingSettingsSuiteView({ section }: { section: SettingsSection
             </Panel>
           ))}
         </div>
+
+        {/* Non-Destructive PPPoE Sync Staging & Manual Linking */}
+        {syncRouterId !== null && (
+          <Panel className="p-5 space-y-4">
+            <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+              <div>
+                <h3 className="text-sm font-semibold">
+                  Pemetaan PPPoE &amp; Riwayat Sinkronisasi ({routers.find((x) => x.id === syncRouterId)?.name || `Router #${syncRouterId}`})
+                </h3>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Sinkronisasi tidak pernah membuat/menimpa data administrasi pelanggan. Kaitkan username PPPoE yang belum terhubung ke pelanggan terdaftar di bawah ini.
+                </p>
+              </div>
+              <Button size="sm" variant="secondary" onClick={() => void refetchSyncState()}>
+                <RefreshCw className="h-3.5 w-3.5" /> Muat Ulang
+              </Button>
+            </div>
+
+            {pppoeSyncState?.runs && pppoeSyncState.runs.length > 0 && (
+              <div className="rounded-md border border-slate-200 dark:border-slate-800 p-3 text-xs space-y-1.5 bg-slate-50/70 dark:bg-[#0B111E]">
+                <div className="font-semibold">
+                  Sinkronisasi Terakhir: {new Date(pppoeSyncState.runs[0].created_at).toLocaleString('id-ID')} ({pppoeSyncState.runs[0].status.toUpperCase()})
+                </div>
+                <div className="font-mono text-[11px] text-slate-600 dark:text-slate-300">
+                  Total Secret: {pppoeSyncState.runs[0].total_secrets} · Cocok Pelanggan: {pppoeSyncState.runs[0].matched_count} · Belum Terhubung: {pppoeSyncState.runs[0].unmatched_count} · Online: {pppoeSyncState.runs[0].online_count}
+                </div>
+                {pppoeSyncState.runs[0].error_message && (
+                  <div className="text-rose-500">{pppoeSyncState.runs[0].error_message}</div>
+                )}
+              </div>
+            )}
+
+            <div className="overflow-x-auto border border-slate-200 dark:border-slate-800 rounded">
+              <table className="w-full text-xs">
+                <thead className="bg-slate-50 dark:bg-slate-900 text-slate-500">
+                  <tr>
+                    <th className="p-2.5 text-left">Username PPPoE</th>
+                    <th className="p-2.5 text-left">Koneksi / IP / MAC</th>
+                    <th className="p-2.5 text-left">Profil &amp; Uptime</th>
+                    <th className="p-2.5 text-left">Pelanggan Terkait</th>
+                    <th className="p-2.5 text-right">Kaitkan Manual</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
+                  {(pppoeSyncState?.items || []).map((item) => (
+                    <tr key={item.id}>
+                      <td className="p-2.5 font-mono font-semibold">{item.pppoe_username}</td>
+                      <td className="p-2.5">
+                        <BillingStatusBadge status={item.connection_status} />
+                        <div className="font-mono text-[11px] text-slate-500 mt-0.5">
+                          {item.ip_address || '-'} · {item.mac_address || '-'}
+                        </div>
+                      </td>
+                      <td className="p-2.5 font-mono text-[11px]">
+                        <div>{item.profile_name || '-'}</div>
+                        <div className="text-slate-500">{item.uptime || '-'}</div>
+                      </td>
+                      <td className="p-2.5">
+                        {item.matched_customer_id ? (
+                          <div>
+                            <div className="font-medium text-emerald-700 dark:text-emerald-300">{item.customer_name}</div>
+                            <div className="font-mono text-[11px] text-slate-500">{item.customer_code}</div>
+                          </div>
+                        ) : (
+                          <span className="text-amber-600 dark:text-amber-400 font-medium">Belum terhubung</span>
+                        )}
+                      </td>
+                      <td className="p-2.5 text-right">
+                        <div className="inline-flex items-center gap-1.5">
+                          <Select
+                            value={pppoeLinkSelections[item.id] ?? (item.matched_customer_id ? String(item.matched_customer_id) : '')}
+                            onChange={(e) =>
+                              setPppoeLinkSelections((prev) => ({ ...prev, [item.id]: e.target.value }))
+                            }
+                            className="w-48 text-xs py-1"
+                          >
+                            <option value="">-- Pilih Pelanggan --</option>
+                            {(customersForPppoeMap?.items || []).map((c) => (
+                              <option key={c.id} value={c.id}>
+                                {c.full_name} ({c.customer_code})
+                              </option>
+                            ))}
+                          </Select>
+                          <Button
+                            size="sm"
+                            variant="secondary"
+                            onClick={async () => {
+                              const picked = pppoeLinkSelections[item.id] ?? (item.matched_customer_id ? String(item.matched_customer_id) : '');
+                              await apiFetch(`/api/billing/routers/pppoe-sync-items/${item.id}/link`, {
+                                method: 'POST',
+                                body: JSON.stringify({ customerId: picked ? Number(picked) : null }),
+                              });
+                              setNotice(`Pemetaan PPPoE ${item.pppoe_username} diperbarui.`);
+                              void refetchSyncState();
+                              void queryClient.invalidateQueries({ queryKey: ['billing-customers'] });
+                            }}
+                          >
+                            Simpan
+                          </Button>
+                        </div>
+                      </td>
+                    </tr>
+                  ))}
+                  {(pppoeSyncState?.items || []).length === 0 && (
+                    <tr>
+                      <td colSpan={5} className="p-6 text-center text-slate-500">
+                        Belum ada data sinkronisasi PPPoE untuk router ini. Klik &ldquo;Sinkronisasi PPPoE&rdquo; terlebih dahulu.
+                      </td>
+                    </tr>
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </Panel>
+        )}
 
         {inspectRouterId !== null && (
           <Panel className="p-5 space-y-4">
@@ -1235,6 +1460,38 @@ export function BillingSettingsSuiteView({ section }: { section: SettingsSection
             <Button size="sm" onClick={() => saveBillSettingsMutation.mutate(billForm)}>
               <Save className="h-3.5 w-3.5" /> Simpan Profil Perusahaan
             </Button>
+          </Panel>
+        )}
+
+        {portalSettings && (
+          <Panel className="p-5 space-y-3">
+            <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+              <div>
+                <h3 className="text-sm font-semibold">Mode Autentikasi Portal Pelanggan (/portal)</h3>
+                <p className="text-xs text-slate-500 mt-0.5">
+                  Tentukan metode login pelanggan pada halaman mandiri <span className="font-mono">/portal</span> (PIN, OTP WhatsApp, atau keduanya).
+                </p>
+              </div>
+              <div className="flex items-center gap-2">
+                <Select
+                  value={portalSettings.auth_mode}
+                  onChange={async (e) => {
+                    const nextMode = e.target.value;
+                    await apiFetch('/api/billing/portal-settings', {
+                      method: 'PUT',
+                      body: JSON.stringify({ auth_mode: nextMode }),
+                    });
+                    setNotice(`Mode login Portal Pelanggan diubah ke: ${nextMode}`);
+                    void refetchPortalSettings();
+                  }}
+                  className="w-56 text-xs"
+                >
+                  <option value="pin_or_otp">PIN atau OTP WhatsApp (Fleksibel)</option>
+                  <option value="pin_only">Hanya PIN</option>
+                  <option value="otp_only">Hanya OTP WhatsApp</option>
+                </Select>
+              </div>
+            </div>
           </Panel>
         )}
 
