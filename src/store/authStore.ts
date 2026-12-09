@@ -77,6 +77,19 @@ export const DEFAULT_DASHBOARD_WIDGETS: DashboardWidgetVisibility = {
 };
 
 const DASHBOARD_WIDGETS_STORAGE_KEY = 'netwatch_dashboard_widgets';
+const THEME_STORAGE_KEY = 'netwatch_theme_mode';
+
+function loadInitialTheme(): 'light' | 'dark' {
+  if (typeof window === 'undefined') return 'light';
+  try {
+    const saved = window.localStorage.getItem(THEME_STORAGE_KEY);
+    const mode = saved === 'dark' ? 'dark' : 'light';
+    document.documentElement.classList.toggle('dark', mode === 'dark');
+    return mode;
+  } catch {
+    return 'light';
+  }
+}
 
 function loadDashboardWidgets(): DashboardWidgetVisibility {
   if (typeof window === 'undefined') return { ...DEFAULT_DASHBOARD_WIDGETS };
@@ -142,7 +155,7 @@ export const useAppStore = create<AppState>((set) => ({
   // Session token kept strictly in JS memory (never localStorage/sessionStorage)
   token: null,
   user: null,
-  theme: 'dark',
+  theme: loadInitialTheme(),
   timeRange: '1h',
   activeNav: 'dashboard',
   sidebarCollapsed: false,
@@ -168,6 +181,13 @@ export const useAppStore = create<AppState>((set) => ({
       const next = state.theme === 'dark' ? 'light' : 'dark';
       if (typeof document !== 'undefined') {
         document.documentElement.classList.toggle('dark', next === 'dark');
+      }
+      if (typeof window !== 'undefined') {
+        try {
+          window.localStorage.setItem(THEME_STORAGE_KEY, next);
+        } catch {
+          // ignore
+        }
       }
       return { theme: next };
     }),

@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import * as XLSX from 'xlsx';
 import {
@@ -11,16 +11,31 @@ import {
   KeyRound,
   Lock,
   Plus,
-  Search,
+  ShieldAlert,
   Trash2,
   Unlock,
   Upload,
+  UserCheck,
+  Users,
   Wifi,
+  Package,
 } from 'lucide-react';
 import { apiFetch } from '../../lib/api';
 import { exportRowsToCsv, formatPeriodeIndo, formatRupiah, formatTanggalIndo } from '../../lib/billingFormat';
 import { useAppStore } from '../../store/authStore';
-import { Button, EmptyState, Input, Panel, Select } from '../ui';
+import {
+  Button,
+  ConfirmDialog,
+  EmptyState,
+  Input,
+  Modal,
+  Pagination,
+  Panel,
+  SearchField,
+  Select,
+  StatCard,
+  useToast,
+} from '../ui';
 import { BillingStatusBadge } from './BillingStatus';
 import { useBranding } from '../../lib/useBranding';
 
@@ -105,6 +120,7 @@ export function CustomersPackagesView({
   mode: 'customers' | 'add-customer' | 'packages';
 }) {
   const queryClient = useQueryClient();
+  const { toast } = useToast();
   const user = useAppStore((s) => s.user);
   const selectedCustomerId = useAppStore((s) => s.selectedCustomerId);
   const openCustomerDetail = useAppStore((s) => s.openCustomerDetail);
@@ -124,16 +140,21 @@ export function CustomersPackagesView({
 
   // --- Shared Queries ---
   const [showArchivedPkgs, setShowArchivedPkgs] = useState(false);
-  const [pkgNotice, setPkgNotice] = useState('');
+  const [pkgSearch, setPkgSearch] = useState('');
+  const [pkgStatusFilter, setPkgStatusFilter] = useState<'all' | 'active' | 'inactive' | 'archived'>('all');
+  const [confirmPkgDelete, setConfirmPkgDelete] = useState<PackageItem | null>(null);
+  const [confirmCustDelete, setConfirmCustDelete] = useState<CustomerRow | null>(null);
 
   const { data: packages = [] } = useQuery({
     queryKey: ['billing-packages'],
     queryFn: () => apiFetch<PackageItem[]>('/api/billing/packages'),
   });
   const { data: packagesAll = [] } = useQuery({
-    queryKey: ['billing-packages-view', showArchivedPkgs],
+    queryKey: ['billing-packages-view', showArchivedPkgs || pkgStatusFilter === 'archived'],
     queryFn: () =>
-      apiFetch<PackageItem[]>(`/api/billing/packages${showArchivedPkgs ? '?includeArchived=1' : ''}`),
+      apiFetch<PackageItem[]>(
+        `/api/billing/packages${showArchivedPkgs || pkgStatusFilter === 'archived' ? '?includeArchived=1' : ''}`
+      ),
     enabled: mode === 'packages',
   });
   const { data: routers = [] } = useQuery({
@@ -143,6 +164,15 @@ export function CustomersPackagesView({
   const { data: odpList = [] } = useQuery({
     queryKey: ['billing-fiber-odps-options'],
     queryFn: () => apiFetch<OdpOption[]>('/api/billing/fiber/odps'),
+  });
+
+  const { data: custSummary } = useQuery({
+    queryKey: ['billing-dashboard-cust-kpi'],
+    queryFn: () =>
+      apiFetch<{
+        customers: { total: number; active: number; unpaid: number; isolated: number; offline: number };
+      }>(`/api/billing/dashboard?period=${encodeURIComponent(new Date().toISOString().slice(0, 7))}`),
+    enabled: mode === 'customers' && selectedCustomerId === null,
   });
 
   // --- PACKAGES VIEW ---
@@ -178,7 +208,7 @@ export function CustomersPackagesView({
           }),
     onSuccess: () => {
       setPkgModalOpen(false);
-      setPkgNotice('Data paket internet berhasil disimpan.');
+      toast({ title: 'Data paket internet berhasil disimpan', variant: 'success' });
       void queryClient.invalidateQueries({ queryKey: ['billing-packages'] });
       void queryClient.invalidateQueries({ queryKey: ['billing-packages-view'] });
     },
@@ -190,7 +220,8 @@ export function CustomersPackagesView({
         method: 'DELETE',
       }),
     onSuccess: (res) => {
-      setPkgNotice(res.message);
+      setConfirmPkgDelete(null);
+      toast({ title: res.message || 'Paket diperbarui', variant: 'info' });
       void queryClient.invalidateQueries({ queryKey: ['billing-packages'] });
       void queryClient.invalidateQueries({ queryKey: ['billing-packages-view'] });
     },
@@ -199,7 +230,7 @@ export function CustomersPackagesView({
   const restorePkgMutation = useMutation({
     mutationFn: (id: number) => apiFetch(`/api/billing/packages/${id}/restore`, { method: 'POST' }),
     onSuccess: () => {
-      setPkgNotice('Paket internet berhasil diaktifkan kembali dari arsip.');
+      toast({ title: 'Paket internet diaktifkan kembali dari arsip', variant: 'success' });
       void queryClient.invalidateQueries({ queryKey: ['billing-packages'] });
       void queryClient.invalidateQueries({ queryKey: ['billing-packages-view'] });
     },
@@ -299,8 +330,10 @@ export function CustomersPackagesView({
       setFormError('');
       setEditingCustomerId(null);
       setCustForm(emptyCustomerForm);
+      toast({ title: 'Data pelanggan berhasil disimpan', variant: 'success' });
       void queryClient.invalidateQueries({ queryKey: ['billing-customers'] });
       void queryClient.invalidateQueries({ queryKey: ['billing-dashboard'] });
+      void queryClient.invalidateQueries({ queryKey: ['billing-dashboard-cust-kpi'] });
       if (mode === 'add-customer') {
         setActiveNav('billing-customers');
       }
@@ -313,8 +346,11 @@ export function CustomersPackagesView({
   const deleteCustomerMutation = useMutation({
     mutationFn: (id: number) => apiFetch(`/api/billing/customers/${id}`, { method: 'DELETE' }),
     onSuccess: () => {
+      setConfirmCustDelete(null);
+      toast({ title: 'Pelanggan berhasil dihapus', variant: 'success' });
       void queryClient.invalidateQueries({ queryKey: ['billing-customers'] });
       void queryClient.invalidateQueries({ queryKey: ['billing-dashboard'] });
+      void queryClient.invalidateQueries({ queryKey: ['billing-dashboard-cust-kpi'] });
     },
   });
 
@@ -324,17 +360,21 @@ export function CustomersPackagesView({
         method: 'POST',
         body: JSON.stringify({ reason: action === 'isolate' ? 'Isolir manual dari daftar pelanggan' : 'Buka isolir manual' }),
       }),
-    onSuccess: () => {
+    onSuccess: (_res, vars) => {
+      toast({
+        title: vars.action === 'isolate' ? 'Pelanggan diisolir' : 'Isolir pelanggan dibuka',
+        variant: vars.action === 'isolate' ? 'warning' : 'success',
+      });
       void queryClient.invalidateQueries({ queryKey: ['billing-customers'] });
       void queryClient.invalidateQueries({ queryKey: ['billing-customer-detail'] });
       void queryClient.invalidateQueries({ queryKey: ['billing-dashboard'] });
+      void queryClient.invalidateQueries({ queryKey: ['billing-dashboard-cust-kpi'] });
     },
   });
 
   // --- CUSTOMER DETAIL ---
   const [revealedPassword, setRevealedPassword] = useState<string | null>(null);
   const [portalPinInput, setPortalPinInput] = useState('');
-  const [detailNotice, setDetailNotice] = useState('');
 
   const setPortalPinMutation = useMutation({
     mutationFn: ({ id, pin }: { id: number; pin: string }) =>
@@ -344,12 +384,17 @@ export function CustomersPackagesView({
       }),
     onSuccess: () => {
       setPortalPinInput('');
-      setDetailNotice('PIN Portal Pelanggan (/portal) berhasil diatur.');
+      toast({ title: 'PIN Portal Pelanggan (/portal) berhasil diatur', variant: 'success' });
     },
     onError: (err) => {
-      setDetailNotice(err instanceof Error ? err.message : 'Gagal mengatur PIN Portal');
+      toast({
+        title: 'Gagal mengatur PIN Portal',
+        description: err instanceof Error ? err.message : undefined,
+        variant: 'error',
+      });
     },
   });
+
   const { data: detailData, isLoading: loadingDetail } = useQuery({
     queryKey: ['billing-customer-detail', selectedCustomerId],
     queryFn: () =>
@@ -439,6 +484,7 @@ export function CustomersPackagesView({
         Pembayaran: r.payment_status,
       }));
       exportRowsToCsv('pelanggan-khalifa-network.csv', formatted);
+      toast({ title: 'CSV pelanggan diunduh', variant: 'success' });
       return;
     }
 
@@ -467,6 +513,7 @@ export function CustomersPackagesView({
     a.download = `daftar-pelanggan-${new Date().toISOString().slice(0, 10)}.xlsx`;
     a.click();
     URL.revokeObjectURL(url);
+    toast({ title: 'File Excel (.xlsx) diunduh', variant: 'success' });
   };
 
   const handleImportFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -483,28 +530,46 @@ export function CustomersPackagesView({
         body: JSON.stringify({ rows: rawRows }),
       });
       setImportMessage(`Berhasil mengimport ${res.imported} pelanggan (${res.skipped} dilewati).`);
+      toast({ title: `${res.imported} pelanggan berhasil diimport`, variant: 'success' });
       void queryClient.invalidateQueries({ queryKey: ['billing-customers'] });
+      void queryClient.invalidateQueries({ queryKey: ['billing-dashboard-cust-kpi'] });
     } catch (err) {
       setImportMessage(err instanceof Error ? err.message : 'Gagal membaca file Excel/CSV');
     }
   };
 
+  const displayedPackages = useMemo(() => {
+    const source = packagesAll.length > 0 || showArchivedPkgs || pkgStatusFilter === 'archived' ? packagesAll : packages;
+    const q = pkgSearch.trim().toLowerCase();
+    return source.filter((p) => {
+      const isArchived = Boolean(p.is_archived);
+      if (pkgStatusFilter === 'active' && (isArchived || !p.is_active)) return false;
+      if (pkgStatusFilter === 'inactive' && (isArchived || Boolean(p.is_active))) return false;
+      if (pkgStatusFilter === 'archived' && !isArchived) return false;
+      if (!q) return true;
+      return `${p.name} ${p.code} ${p.mikrotik_profile} ${p.description}`.toLowerCase().includes(q);
+    });
+  }, [packages, packagesAll, showArchivedPkgs, pkgSearch, pkgStatusFilter]);
+
   // --- RENDER: MANAJEMEN PAKET ---
   if (mode === 'packages') {
-    const displayedPackages = packagesAll.length > 0 || showArchivedPkgs ? packagesAll : packages;
+    const allPkgsCount = packages.length;
+    const totalSubs = packages.reduce((acc, p) => acc + Number(p.subscriber_count || 0), 0);
+
     return (
       <div className="space-y-6">
         <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
           <div>
-            <h1 className="text-xl font-bold">Manajemen Paket Internet</h1>
-            <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+            <h1 className="text-xl font-bold text-[#241B32] dark:text-slate-100">Manajemen Paket Internet</h1>
+            <p className="text-xs text-[#766B83] dark:text-slate-400 mt-0.5">
               Terintegrasi dengan profil PPPoE MikroTik RouterOS &amp; FreeRADIUS Group. Paket terpakai diarsipkan agar invoice lama tetap utuh.
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-3">
-            <label className="inline-flex items-center gap-2 text-xs text-slate-600 dark:text-slate-300 cursor-pointer">
+            <label className="inline-flex items-center gap-2 text-xs text-[#766B83] dark:text-slate-300 cursor-pointer">
               <input
                 type="checkbox"
+                className="accent-[#9333EA]"
                 checked={showArchivedPkgs}
                 onChange={(e) => setShowArchivedPkgs(e.target.checked)}
               />
@@ -541,12 +606,52 @@ export function CustomersPackagesView({
           </div>
         </div>
 
-        {pkgNotice && (
-          <div className="rounded-lg border border-sky-200 dark:border-sky-800 bg-sky-50 dark:bg-sky-950/30 px-4 py-2.5 text-xs flex justify-between">
-            <span>{pkgNotice}</span>
-            <button onClick={() => setPkgNotice('')} className="underline cursor-pointer">Tutup</button>
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+          <StatCard
+            label="Paket Aktif"
+            value={allPkgsCount}
+            hint="Paket layanan tersedia"
+            icon={<Package className="h-4 w-4" />}
+            accent="purple"
+          />
+          <StatCard
+            label="Total Pelanggan Paket"
+            value={totalSubs}
+            hint="Akumulasi pengguna paket"
+            icon={<Users className="h-4 w-4" />}
+            accent="pink"
+          />
+          <StatCard
+            label="Hasil Filter"
+            value={displayedPackages.length}
+            hint="Paket ditampilkan"
+            icon={<Wifi className="h-4 w-4" />}
+            accent="info"
+          />
+        </div>
+
+        <Panel className="p-4">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+            <SearchField
+              value={pkgSearch}
+              onChange={setPkgSearch}
+              placeholder="Cari nama paket, kode, atau profil MikroTik..."
+            />
+            <Select
+              value={pkgStatusFilter}
+              onChange={(e) => {
+                const v = e.target.value as typeof pkgStatusFilter;
+                setPkgStatusFilter(v);
+                if (v === 'archived') setShowArchivedPkgs(true);
+              }}
+            >
+              <option value="all">Semua Status Paket</option>
+              <option value="active">Aktif</option>
+              <option value="inactive">Nonaktif</option>
+              <option value="archived">Arsip</option>
+            </Select>
           </div>
-        )}
+        </Panel>
 
         <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
           {displayedPackages.map((p) => {
@@ -556,40 +661,40 @@ export function CustomersPackagesView({
                 <div className="space-y-2">
                   <div className="flex items-start justify-between gap-2">
                     <div>
-                      <div className="text-base font-bold">{p.name}</div>
-                      <div className="text-xs text-slate-500 font-mono">
+                      <div className="text-base font-bold text-[#241B32] dark:text-slate-100">{p.name}</div>
+                      <div className="text-xs text-[#766B83] dark:text-slate-400 font-mono">
                         {p.code} · {p.subscriber_count || 0} pelanggan · {p.invoice_count || 0} invoice
                       </div>
                     </div>
                     <BillingStatusBadge status={isArchived ? 'archived' : p.is_active ? 'active' : 'inactive'} />
                   </div>
-                  <div className="text-2xl font-bold font-mono tabular-nums text-sky-600 dark:text-sky-400">
+                  <div className="text-2xl font-bold font-mono tabular-nums text-[#9333EA] dark:text-[#C084FC]">
                     {formatRupiah(p.price)}
-                    <span className="text-xs font-normal text-slate-500"> / {p.validity_days} hari</span>
+                    <span className="text-xs font-normal text-[#766B83] dark:text-slate-400"> / {p.validity_days} hari</span>
                   </div>
-                  <p className="text-xs text-slate-600 dark:text-slate-300">{p.description || '-'}</p>
-                  <div className="pt-2 border-t border-slate-100 dark:border-slate-800 grid grid-cols-2 gap-2 text-xs">
+                  <p className="text-xs text-[#766B83] dark:text-slate-300">{p.description || '-'}</p>
+                  <div className="pt-2.5 border-t border-[#F1ECF7] dark:border-[#2C2240] grid grid-cols-2 gap-2 text-xs">
                     <div>
-                      <span className="text-slate-500">Kecepatan:</span>{' '}
-                      <span className="font-mono font-medium">{p.download_mbps}/{p.upload_mbps} Mbps</span>
+                      <span className="text-[#766B83] dark:text-slate-400">Kecepatan:</span>{' '}
+                      <span className="font-mono font-semibold">{p.download_mbps}/{p.upload_mbps} Mbps</span>
                     </div>
                     <div>
-                      <span className="text-slate-500">Profil MikroTik:</span>{' '}
-                      <span className="font-mono font-medium">{p.mikrotik_profile}</span>
+                      <span className="text-[#766B83] dark:text-slate-400">Profil MikroTik:</span>{' '}
+                      <span className="font-mono font-semibold">{p.mikrotik_profile}</span>
                     </div>
                     <div>
-                      <span className="text-slate-500">Biaya Pasang:</span>{' '}
+                      <span className="text-[#766B83] dark:text-slate-400">Biaya Pasang:</span>{' '}
                       <span className="font-mono">{formatRupiah(p.installation_fee)}</span>
                     </div>
                     <div>
-                      <span className="text-slate-500">RADIUS Group:</span>{' '}
+                      <span className="text-[#766B83] dark:text-slate-400">RADIUS Group:</span>{' '}
                       <span className="font-mono">{p.radius_group || '-'}</span>
                     </div>
                   </div>
                 </div>
 
                 {canWritePackages && (
-                  <div className="flex items-center gap-2 pt-2 border-t border-slate-100 dark:border-slate-800">
+                  <div className="flex items-center gap-2 pt-2.5 border-t border-[#F1ECF7] dark:border-[#2C2240]">
                     <Button
                       variant="secondary"
                       size="sm"
@@ -632,15 +737,7 @@ export function CustomersPackagesView({
                       <Button
                         variant="danger"
                         size="sm"
-                        onClick={() => {
-                          const hasLinks = (p.subscriber_count || 0) > 0 || (p.invoice_count || 0) > 0;
-                          const msg = hasLinks
-                            ? `Paket "${p.name}" terhubung ke data pelanggan/invoice sehingga akan diarsipkan (soft-archive) agar histori tetap aman. Lanjutkan?`
-                            : `Hapus permanen paket "${p.name}"?`;
-                          if (window.confirm(msg)) {
-                            deleteOrArchivePkgMutation.mutate(p.id);
-                          }
-                        }}
+                        onClick={() => setConfirmPkgDelete(p)}
                         disabled={deleteOrArchivePkgMutation.isPending}
                       >
                         <Trash2 className="h-3.5 w-3.5" />
@@ -654,122 +751,134 @@ export function CustomersPackagesView({
           })}
         </div>
 
-        {pkgModalOpen && (
-          <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 overflow-y-auto">
-            <Panel className="w-full max-w-xl p-6 space-y-4">
-              <div className="flex items-center justify-between">
-                <h3 className="text-base font-bold">{pkgForm.id ? 'Edit Paket Internet' : 'Tambah Paket Internet'}</h3>
-                <button onClick={() => setPkgModalOpen(false)} className="text-xs text-slate-500 cursor-pointer">
-                  Tutup
-                </button>
-              </div>
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
-                <div>
-                  <label className="block mb-1 font-medium">Nama Paket</label>
-                  <Input value={pkgForm.name} onChange={(e) => setPkgForm({ ...pkgForm, name: e.target.value })} />
-                </div>
-                <div>
-                  <label className="block mb-1 font-medium">Kode Paket</label>
-                  <Input value={pkgForm.code} onChange={(e) => setPkgForm({ ...pkgForm, code: e.target.value })} />
-                </div>
-                <div>
-                  <label className="block mb-1 font-medium">Harga Bulanan (IDR)</label>
-                  <Input
-                    type="number"
-                    value={pkgForm.price}
-                    onChange={(e) => setPkgForm({ ...pkgForm, price: Number(e.target.value) })}
-                  />
-                </div>
-                <div>
-                  <label className="block mb-1 font-medium">Masa Aktif (Hari)</label>
-                  <Input
-                    type="number"
-                    value={pkgForm.validity_days}
-                    onChange={(e) => setPkgForm({ ...pkgForm, validity_days: Number(e.target.value) })}
-                  />
-                </div>
-                <div>
-                  <label className="block mb-1 font-medium">Download (Mbps)</label>
-                  <Input
-                    type="number"
-                    value={pkgForm.download_mbps}
-                    onChange={(e) => setPkgForm({ ...pkgForm, download_mbps: Number(e.target.value) })}
-                  />
-                </div>
-                <div>
-                  <label className="block mb-1 font-medium">Upload (Mbps)</label>
-                  <Input
-                    type="number"
-                    value={pkgForm.upload_mbps}
-                    onChange={(e) => setPkgForm({ ...pkgForm, upload_mbps: Number(e.target.value) })}
-                  />
-                </div>
-                <div>
-                  <label className="block mb-1 font-medium">Biaya Pemasangan (IDR)</label>
-                  <Input
-                    type="number"
-                    value={pkgForm.installation_fee}
-                    onChange={(e) => setPkgForm({ ...pkgForm, installation_fee: Number(e.target.value) })}
-                  />
-                </div>
-                <div>
-                  <label className="block mb-1 font-medium">Biaya Tambahan Bulanan (IDR)</label>
-                  <Input
-                    type="number"
-                    value={pkgForm.extra_fee}
-                    onChange={(e) => setPkgForm({ ...pkgForm, extra_fee: Number(e.target.value) })}
-                  />
-                </div>
-                <div>
-                  <label className="block mb-1 font-medium">Profil PPPoE MikroTik</label>
-                  <Input
-                    value={pkgForm.mikrotik_profile}
-                    onChange={(e) => setPkgForm({ ...pkgForm, mikrotik_profile: e.target.value })}
-                  />
-                </div>
-                <div>
-                  <label className="block mb-1 font-medium">Profil Isolir MikroTik</label>
-                  <Input
-                    value={pkgForm.mikrotik_isolir_profile}
-                    onChange={(e) => setPkgForm({ ...pkgForm, mikrotik_isolir_profile: e.target.value })}
-                  />
-                </div>
-                <div>
-                  <label className="block mb-1 font-medium">RADIUS Group</label>
-                  <Input
-                    value={pkgForm.radius_group}
-                    onChange={(e) => setPkgForm({ ...pkgForm, radius_group: e.target.value })}
-                  />
-                </div>
-                <div>
-                  <label className="block mb-1 font-medium">Status Paket</label>
-                  <Select
-                    value={pkgForm.is_active ? '1' : '0'}
-                    onChange={(e) => setPkgForm({ ...pkgForm, is_active: e.target.value === '1' })}
-                  >
-                    <option value="1">Aktif</option>
-                    <option value="0">Nonaktif</option>
-                  </Select>
-                </div>
-                <div className="sm:col-span-2">
-                  <label className="block mb-1 font-medium">Deskripsi</label>
-                  <Input
-                    value={pkgForm.description}
-                    onChange={(e) => setPkgForm({ ...pkgForm, description: e.target.value })}
-                  />
-                </div>
-              </div>
-              <div className="flex justify-end gap-2 pt-2">
-                <Button variant="secondary" size="sm" onClick={() => setPkgModalOpen(false)}>
-                  Batal
-                </Button>
-                <Button size="sm" onClick={() => savePkgMutation.mutate()} disabled={savePkgMutation.isPending}>
-                  {savePkgMutation.isPending ? 'Menyimpan...' : 'Simpan Paket'}
-                </Button>
-              </div>
-            </Panel>
+        <Modal
+          open={pkgModalOpen}
+          onClose={() => setPkgModalOpen(false)}
+          title={pkgForm.id ? 'Edit Paket Internet' : 'Tambah Paket Internet'}
+          subtitle="Konfigurasi harga, kecepatan, dan sinkronisasi profil MikroTik/RADIUS"
+          size="lg"
+        >
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+            <div>
+              <label className="block mb-1 font-semibold">Nama Paket</label>
+              <Input value={pkgForm.name} onChange={(e) => setPkgForm({ ...pkgForm, name: e.target.value })} />
+            </div>
+            <div>
+              <label className="block mb-1 font-semibold">Kode Paket</label>
+              <Input value={pkgForm.code} onChange={(e) => setPkgForm({ ...pkgForm, code: e.target.value })} />
+            </div>
+            <div>
+              <label className="block mb-1 font-semibold">Harga Bulanan (IDR)</label>
+              <Input
+                type="number"
+                value={pkgForm.price}
+                onChange={(e) => setPkgForm({ ...pkgForm, price: Number(e.target.value) })}
+              />
+            </div>
+            <div>
+              <label className="block mb-1 font-semibold">Masa Aktif (Hari)</label>
+              <Input
+                type="number"
+                value={pkgForm.validity_days}
+                onChange={(e) => setPkgForm({ ...pkgForm, validity_days: Number(e.target.value) })}
+              />
+            </div>
+            <div>
+              <label className="block mb-1 font-semibold">Download (Mbps)</label>
+              <Input
+                type="number"
+                value={pkgForm.download_mbps}
+                onChange={(e) => setPkgForm({ ...pkgForm, download_mbps: Number(e.target.value) })}
+              />
+            </div>
+            <div>
+              <label className="block mb-1 font-semibold">Upload (Mbps)</label>
+              <Input
+                type="number"
+                value={pkgForm.upload_mbps}
+                onChange={(e) => setPkgForm({ ...pkgForm, upload_mbps: Number(e.target.value) })}
+              />
+            </div>
+            <div>
+              <label className="block mb-1 font-semibold">Biaya Pemasangan (IDR)</label>
+              <Input
+                type="number"
+                value={pkgForm.installation_fee}
+                onChange={(e) => setPkgForm({ ...pkgForm, installation_fee: Number(e.target.value) })}
+              />
+            </div>
+            <div>
+              <label className="block mb-1 font-semibold">Biaya Tambahan Bulanan (IDR)</label>
+              <Input
+                type="number"
+                value={pkgForm.extra_fee}
+                onChange={(e) => setPkgForm({ ...pkgForm, extra_fee: Number(e.target.value) })}
+              />
+            </div>
+            <div>
+              <label className="block mb-1 font-semibold">Profil PPPoE MikroTik</label>
+              <Input
+                value={pkgForm.mikrotik_profile}
+                onChange={(e) => setPkgForm({ ...pkgForm, mikrotik_profile: e.target.value })}
+              />
+            </div>
+            <div>
+              <label className="block mb-1 font-semibold">Profil Isolir MikroTik</label>
+              <Input
+                value={pkgForm.mikrotik_isolir_profile}
+                onChange={(e) => setPkgForm({ ...pkgForm, mikrotik_isolir_profile: e.target.value })}
+              />
+            </div>
+            <div>
+              <label className="block mb-1 font-semibold">RADIUS Group</label>
+              <Input
+                value={pkgForm.radius_group}
+                onChange={(e) => setPkgForm({ ...pkgForm, radius_group: e.target.value })}
+              />
+            </div>
+            <div>
+              <label className="block mb-1 font-semibold">Status Paket</label>
+              <Select
+                value={pkgForm.is_active ? '1' : '0'}
+                onChange={(e) => setPkgForm({ ...pkgForm, is_active: e.target.value === '1' })}
+              >
+                <option value="1">Aktif</option>
+                <option value="0">Nonaktif</option>
+              </Select>
+            </div>
+            <div className="sm:col-span-2">
+              <label className="block mb-1 font-semibold">Deskripsi</label>
+              <Input
+                value={pkgForm.description}
+                onChange={(e) => setPkgForm({ ...pkgForm, description: e.target.value })}
+              />
+            </div>
           </div>
-        )}
+          <div className="flex justify-end gap-2 pt-4 mt-4 border-t border-[#E9E2F0] dark:border-[#2C2240]">
+            <Button variant="ghost" size="sm" onClick={() => setPkgModalOpen(false)}>
+              Batal
+            </Button>
+            <Button size="sm" onClick={() => savePkgMutation.mutate()} disabled={savePkgMutation.isPending}>
+              {savePkgMutation.isPending ? 'Menyimpan...' : 'Simpan Paket'}
+            </Button>
+          </div>
+        </Modal>
+
+        <ConfirmDialog
+          open={Boolean(confirmPkgDelete)}
+          onClose={() => setConfirmPkgDelete(null)}
+          onConfirm={() => {
+            if (confirmPkgDelete) deleteOrArchivePkgMutation.mutate(confirmPkgDelete.id);
+          }}
+          title="Hapus / Arsipkan Paket"
+          description={
+            (confirmPkgDelete?.subscriber_count || 0) > 0 || (confirmPkgDelete?.invoice_count || 0) > 0
+              ? `Paket "${confirmPkgDelete?.name || ''}" terhubung ke data pelanggan/invoice sehingga akan diarsipkan (soft-archive) agar histori tetap aman. Lanjutkan?`
+              : `Hapus permanen paket "${confirmPkgDelete?.name || ''}"?`
+          }
+          confirmLabel="Ya, Lanjutkan"
+          loading={deleteOrArchivePkgMutation.isPending}
+        />
       </div>
     );
   }
@@ -780,10 +889,10 @@ export function CustomersPackagesView({
       <div className="space-y-6 max-w-4xl">
         <div className="flex items-center justify-between">
           <div>
-            <h1 className="text-xl font-bold">
+            <h1 className="text-xl font-bold text-[#241B32] dark:text-slate-100">
               {custForm.id ? `Edit Pelanggan: ${custForm.full_name}` : 'Tambah Pelanggan Baru'}
             </h1>
-            <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+            <p className="text-xs text-[#766B83] dark:text-slate-400 mt-0.5">
               Password PPPoE dienkripsi AES-256-GCM sebelum disimpan ke database.
             </p>
           </div>
@@ -802,7 +911,7 @@ export function CustomersPackagesView({
         </div>
 
         {formError && (
-          <div className="rounded-md border border-red-300 dark:border-red-900 bg-red-50 dark:bg-red-950/30 px-4 py-2.5 text-xs text-red-700 dark:text-red-300">
+          <div className="rounded-xl border border-rose-300 dark:border-rose-900 bg-rose-50 dark:bg-rose-950/30 px-4 py-2.5 text-xs text-[#DC2626] dark:text-rose-300">
             {formError}
           </div>
         )}
@@ -810,7 +919,7 @@ export function CustomersPackagesView({
         <Panel className="p-6 space-y-5">
           <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs">
             <div>
-              <label className="block mb-1 font-medium">Nomor / ID Pelanggan (Unik)</label>
+              <label className="block mb-1 font-semibold">Nomor / ID Pelanggan (Unik)</label>
               <Input
                 value={custForm.customer_code}
                 onChange={(e) => setCustForm({ ...custForm, customer_code: e.target.value })}
@@ -818,7 +927,7 @@ export function CustomersPackagesView({
               />
             </div>
             <div>
-              <label className="block mb-1 font-medium">Nama Lengkap Pelanggan *</label>
+              <label className="block mb-1 font-semibold">Nama Lengkap Pelanggan *</label>
               <Input
                 value={custForm.full_name}
                 onChange={(e) => setCustForm({ ...custForm, full_name: e.target.value })}
@@ -827,7 +936,7 @@ export function CustomersPackagesView({
               />
             </div>
             <div>
-              <label className="block mb-1 font-medium">Nomor WhatsApp</label>
+              <label className="block mb-1 font-semibold">Nomor WhatsApp</label>
               <Input
                 value={custForm.whatsapp_number}
                 onChange={(e) => setCustForm({ ...custForm, whatsapp_number: e.target.value })}
@@ -835,7 +944,7 @@ export function CustomersPackagesView({
               />
             </div>
             <div>
-              <label className="block mb-1 font-medium">Wilayah / Area</label>
+              <label className="block mb-1 font-semibold">Wilayah / Area</label>
               <Input
                 value={custForm.area}
                 onChange={(e) => setCustForm({ ...custForm, area: e.target.value })}
@@ -843,7 +952,7 @@ export function CustomersPackagesView({
               />
             </div>
             <div>
-              <label className="block mb-1 font-medium">ODP Fiber Terhubung</label>
+              <label className="block mb-1 font-semibold">ODP Fiber Terhubung</label>
               <Select
                 value={custForm.odp_id}
                 onChange={(e) => setCustForm({ ...custForm, odp_id: e.target.value })}
@@ -857,7 +966,7 @@ export function CustomersPackagesView({
               </Select>
             </div>
             <div>
-              <label className="block mb-1 font-medium">Port ODP / ONT</label>
+              <label className="block mb-1 font-semibold">Port ODP / ONT</label>
               <Input
                 value={custForm.ont_port}
                 onChange={(e) => setCustForm({ ...custForm, ont_port: e.target.value })}
@@ -865,7 +974,7 @@ export function CustomersPackagesView({
               />
             </div>
             <div className="md:col-span-2">
-              <label className="block mb-1 font-medium">Alamat Lengkap</label>
+              <label className="block mb-1 font-semibold">Alamat Lengkap</label>
               <Input
                 value={custForm.address}
                 onChange={(e) => setCustForm({ ...custForm, address: e.target.value })}
@@ -873,7 +982,7 @@ export function CustomersPackagesView({
               />
             </div>
             <div>
-              <label className="block mb-1 font-medium">Latitude (Titik Peta Satelit)</label>
+              <label className="block mb-1 font-semibold">Latitude (Titik Peta Satelit)</label>
               <Input
                 value={custForm.latitude}
                 onChange={(e) => setCustForm({ ...custForm, latitude: e.target.value })}
@@ -881,7 +990,7 @@ export function CustomersPackagesView({
               />
             </div>
             <div>
-              <label className="block mb-1 font-medium">Longitude (Titik Peta Satelit)</label>
+              <label className="block mb-1 font-semibold">Longitude (Titik Peta Satelit)</label>
               <Input
                 value={custForm.longitude}
                 onChange={(e) => setCustForm({ ...custForm, longitude: e.target.value })}
@@ -889,7 +998,7 @@ export function CustomersPackagesView({
               />
             </div>
             <div>
-              <label className="block mb-1 font-medium">Koordinat (Opsional Lat, Lng)</label>
+              <label className="block mb-1 font-semibold">Koordinat (Opsional Lat, Lng)</label>
               <Input
                 value={custForm.coordinates}
                 onChange={(e) => setCustForm({ ...custForm, coordinates: e.target.value })}
@@ -897,7 +1006,7 @@ export function CustomersPackagesView({
               />
             </div>
             <div>
-              <label className="block mb-1 font-medium">Catatan Teknisi</label>
+              <label className="block mb-1 font-semibold">Catatan Teknisi</label>
               <Input
                 value={custForm.technician_notes}
                 onChange={(e) => setCustForm({ ...custForm, technician_notes: e.target.value })}
@@ -905,7 +1014,7 @@ export function CustomersPackagesView({
               />
             </div>
             <div>
-              <label className="block mb-1 font-medium">Tanggal Pemasangan</label>
+              <label className="block mb-1 font-semibold">Tanggal Pemasangan</label>
               <Input
                 type="date"
                 value={custForm.installation_date}
@@ -913,7 +1022,7 @@ export function CustomersPackagesView({
               />
             </div>
             <div>
-              <label className="block mb-1 font-medium">Tanggal Jatuh Tempo (1–28)</label>
+              <label className="block mb-1 font-semibold">Tanggal Jatuh Tempo (1–28)</label>
               <Input
                 type="number"
                 min={1}
@@ -924,11 +1033,11 @@ export function CustomersPackagesView({
             </div>
           </div>
 
-          <div className="border-t border-slate-200 dark:border-slate-800 pt-4">
+          <div className="border-t border-[#E9E2F0] dark:border-[#2C2240] pt-4">
             <h3 className="text-sm font-semibold mb-3">Layanan Jaringan, Paket &amp; MikroTik / RADIUS</h3>
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs">
               <div>
-                <label className="block mb-1 font-medium">Paket Internet</label>
+                <label className="block mb-1 font-semibold">Paket Internet</label>
                 <Select
                   value={custForm.package_id}
                   onChange={(e) => setCustForm({ ...custForm, package_id: e.target.value })}
@@ -942,7 +1051,7 @@ export function CustomersPackagesView({
                 </Select>
               </div>
               <div>
-                <label className="block mb-1 font-medium">Harga Khusus / Override (Opsional IDR)</label>
+                <label className="block mb-1 font-semibold">Harga Khusus / Override (Opsional IDR)</label>
                 <Input
                   type="number"
                   value={custForm.price_override}
@@ -951,7 +1060,7 @@ export function CustomersPackagesView({
                 />
               </div>
               <div>
-                <label className="block mb-1 font-medium">Router MikroTik</label>
+                <label className="block mb-1 font-semibold">Router MikroTik</label>
                 <Select
                   value={custForm.router_id}
                   onChange={(e) => setCustForm({ ...custForm, router_id: e.target.value })}
@@ -965,7 +1074,7 @@ export function CustomersPackagesView({
                 </Select>
               </div>
               <div>
-                <label className="block mb-1 font-medium">Jenis Layanan</label>
+                <label className="block mb-1 font-semibold">Jenis Layanan</label>
                 <Select
                   value={custForm.service_type}
                   onChange={(e) =>
@@ -981,7 +1090,7 @@ export function CustomersPackagesView({
                 </Select>
               </div>
               <div>
-                <label className="block mb-1 font-medium">Username PPPoE / Hotspot</label>
+                <label className="block mb-1 font-semibold">Username PPPoE / Hotspot</label>
                 <Input
                   value={custForm.pppoe_username}
                   onChange={(e) => setCustForm({ ...custForm, pppoe_username: e.target.value })}
@@ -989,7 +1098,7 @@ export function CustomersPackagesView({
                 />
               </div>
               <div>
-                <label className="block mb-1 font-medium">
+                <label className="block mb-1 font-semibold">
                   Password PPPoE {custForm.id ? '(Kosongkan jika tidak diubah)' : ''}
                 </label>
                 <Input
@@ -1000,7 +1109,7 @@ export function CustomersPackagesView({
                 />
               </div>
               <div>
-                <label className="block mb-1 font-medium">IP Address</label>
+                <label className="block mb-1 font-semibold">IP Address</label>
                 <Input
                   value={custForm.ip_address}
                   onChange={(e) => setCustForm({ ...custForm, ip_address: e.target.value })}
@@ -1008,7 +1117,7 @@ export function CustomersPackagesView({
                 />
               </div>
               <div>
-                <label className="block mb-1 font-medium">MAC Address</label>
+                <label className="block mb-1 font-semibold">MAC Address</label>
                 <Input
                   value={custForm.mac_address}
                   onChange={(e) => setCustForm({ ...custForm, mac_address: e.target.value })}
@@ -1016,7 +1125,7 @@ export function CustomersPackagesView({
                 />
               </div>
               <div>
-                <label className="block mb-1 font-medium">ID MikroTik</label>
+                <label className="block mb-1 font-semibold">ID MikroTik</label>
                 <Input
                   value={custForm.mikrotik_id}
                   onChange={(e) => setCustForm({ ...custForm, mikrotik_id: e.target.value })}
@@ -1024,7 +1133,7 @@ export function CustomersPackagesView({
                 />
               </div>
               <div>
-                <label className="block mb-1 font-medium">ID RADIUS</label>
+                <label className="block mb-1 font-semibold">ID RADIUS</label>
                 <Input
                   value={custForm.radius_id}
                   onChange={(e) => setCustForm({ ...custForm, radius_id: e.target.value })}
@@ -1032,7 +1141,7 @@ export function CustomersPackagesView({
                 />
               </div>
               <div>
-                <label className="block mb-1 font-medium">Diskon Tetap Pelanggan (IDR)</label>
+                <label className="block mb-1 font-semibold">Diskon Tetap Pelanggan (IDR)</label>
                 <Input
                   type="number"
                   value={custForm.custom_discount}
@@ -1040,7 +1149,7 @@ export function CustomersPackagesView({
                 />
               </div>
               <div>
-                <label className="block mb-1 font-medium">Status Layanan</label>
+                <label className="block mb-1 font-semibold">Status Layanan</label>
                 <Select
                   value={custForm.status}
                   onChange={(e) => setCustForm({ ...custForm, status: e.target.value })}
@@ -1057,6 +1166,7 @@ export function CustomersPackagesView({
               <label className="inline-flex items-center gap-2 cursor-pointer">
                 <input
                   type="checkbox"
+                  className="accent-[#9333EA]"
                   checked={custForm.isolir_exempt}
                   onChange={(e) => setCustForm({ ...custForm, isolir_exempt: e.target.checked })}
                 />
@@ -1065,6 +1175,7 @@ export function CustomersPackagesView({
               <label className="inline-flex items-center gap-2 cursor-pointer">
                 <input
                   type="checkbox"
+                  className="accent-[#9333EA]"
                   checked={custForm.is_free_customer}
                   onChange={(e) => setCustForm({ ...custForm, is_free_customer: e.target.checked })}
                 />
@@ -1073,7 +1184,7 @@ export function CustomersPackagesView({
             </div>
           </div>
 
-          <div className="flex justify-end gap-2 pt-2 border-t border-slate-200 dark:border-slate-800">
+          <div className="flex justify-end gap-2 pt-3 border-t border-[#E9E2F0] dark:border-[#2C2240]">
             <Button
               size="sm"
               onClick={() => saveCustomerMutation.mutate()}
@@ -1106,8 +1217,8 @@ export function CustomersPackagesView({
               Kembali
             </Button>
             <div>
-              <h1 className="text-xl font-bold">{cust?.full_name || 'Memuat...'}</h1>
-              <div className="text-xs text-slate-500 font-mono">
+              <h1 className="text-xl font-bold text-[#241B32] dark:text-slate-100">{cust?.full_name || 'Memuat...'}</h1>
+              <div className="text-xs text-[#766B83] dark:text-slate-400 font-mono">
                 {cust?.customer_code} · {cust?.area} · Pasang: {formatTanggalIndo(cust?.installation_date)}
               </div>
             </div>
@@ -1183,62 +1294,55 @@ export function CustomersPackagesView({
           )}
         </div>
 
-        {detailNotice && (
-          <div className="rounded-lg border border-sky-200 dark:border-sky-800 bg-sky-50 dark:bg-sky-950/30 px-4 py-2 text-xs flex justify-between">
-            <span>{detailNotice}</span>
-            <button onClick={() => setDetailNotice('')} className="underline cursor-pointer">Tutup</button>
-          </div>
-        )}
-
         {loadingDetail || !cust ? (
-          <Panel className="p-8 text-center text-sm text-slate-500">Memuat detail pelanggan...</Panel>
+          <Panel className="p-8 text-center text-sm text-[#766B83] dark:text-slate-400">Memuat detail pelanggan...</Panel>
         ) : (
           <>
             <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
-              <Panel className="p-4 space-y-2 text-xs">
-                <h3 className="text-sm font-semibold mb-2">Profil &amp; Kontak</h3>
-                <div><span className="text-slate-500">Status Layanan:</span> <BillingStatusBadge status={cust.status} /></div>
-                <div><span className="text-slate-500">Status Pembayaran:</span> <BillingStatusBadge status={cust.payment_status} /></div>
-                <div><span className="text-slate-500">Status Koneksi:</span> <BillingStatusBadge status={cust.connection_status} /></div>
-                <div><span className="text-slate-500">WhatsApp:</span> <span className="font-mono">{cust.whatsapp_number || '-'}</span></div>
-                <div><span className="text-slate-500">Alamat:</span> {cust.address || '-'}</div>
-                <div><span className="text-slate-500">ODP / Port:</span> <span className="font-mono">{cust.odp_code ? `${cust.odp_code} (${cust.ont_port || '-'})` : '-'}</span></div>
-                <div><span className="text-slate-500">Koordinat:</span> <span className="font-mono">{cust.latitude && cust.longitude ? `${cust.latitude}, ${cust.longitude}` : cust.coordinates || '-'}</span></div>
-                <div><span className="text-slate-500">Catatan Teknisi:</span> {cust.technician_notes || '-'}</div>
+              <Panel className="p-5 space-y-2 text-xs">
+                <h3 className="text-sm font-semibold mb-2 text-[#241B32] dark:text-slate-100">Profil &amp; Kontak</h3>
+                <div><span className="text-[#766B83] dark:text-slate-400">Status Layanan:</span> <BillingStatusBadge status={cust.status} /></div>
+                <div><span className="text-[#766B83] dark:text-slate-400">Status Pembayaran:</span> <BillingStatusBadge status={cust.payment_status} /></div>
+                <div><span className="text-[#766B83] dark:text-slate-400">Status Koneksi:</span> <BillingStatusBadge status={cust.connection_status} /></div>
+                <div><span className="text-[#766B83] dark:text-slate-400">WhatsApp:</span> <span className="font-mono">{cust.whatsapp_number || '-'}</span></div>
+                <div><span className="text-[#766B83] dark:text-slate-400">Alamat:</span> {cust.address || '-'}</div>
+                <div><span className="text-[#766B83] dark:text-slate-400">ODP / Port:</span> <span className="font-mono">{cust.odp_code ? `${cust.odp_code} (${cust.ont_port || '-'})` : '-'}</span></div>
+                <div><span className="text-[#766B83] dark:text-slate-400">Koordinat:</span> <span className="font-mono">{cust.latitude && cust.longitude ? `${cust.latitude}, ${cust.longitude}` : cust.coordinates || '-'}</span></div>
+                <div><span className="text-[#766B83] dark:text-slate-400">Catatan Teknisi:</span> {cust.technician_notes || '-'}</div>
               </Panel>
 
-              <Panel className="p-4 space-y-2 text-xs">
-                <h3 className="text-sm font-semibold mb-2">Layanan MikroTik &amp; RADIUS</h3>
-                <div><span className="text-slate-500">Paket:</span> <span className="font-semibold">{cust.package_name || '-'}</span></div>
-                <div><span className="text-slate-500">Harga Tagihan:</span> <span className="font-mono font-semibold">{formatRupiah(cust.price_override ?? cust.package_price ?? 0)}</span></div>
-                <div><span className="text-slate-500">Tipe Layanan:</span> <span className="uppercase font-mono">{cust.service_type}</span></div>
-                <div><span className="text-slate-500">Username PPPoE:</span> <span className="font-mono">{cust.pppoe_username || '-'}</span></div>
+              <Panel className="p-5 space-y-2 text-xs">
+                <h3 className="text-sm font-semibold mb-2 text-[#241B32] dark:text-slate-100">Layanan MikroTik &amp; RADIUS</h3>
+                <div><span className="text-[#766B83] dark:text-slate-400">Paket:</span> <span className="font-semibold">{cust.package_name || '-'}</span></div>
+                <div><span className="text-[#766B83] dark:text-slate-400">Harga Tagihan:</span> <span className="font-mono font-semibold">{formatRupiah(cust.price_override ?? cust.package_price ?? 0)}</span></div>
+                <div><span className="text-[#766B83] dark:text-slate-400">Tipe Layanan:</span> <span className="uppercase font-mono">{cust.service_type}</span></div>
+                <div><span className="text-[#766B83] dark:text-slate-400">Username PPPoE:</span> <span className="font-mono">{cust.pppoe_username || '-'}</span></div>
                 <div className="flex items-center gap-2">
-                  <span className="text-slate-500">Password PPPoE:</span>
+                  <span className="text-[#766B83] dark:text-slate-400">Password PPPoE:</span>
                   <span className="font-mono">{revealedPassword !== null ? revealedPassword : cust.has_pppoe_password ? '••••••••' : '-'}</span>
                   {canRevealPassword && cust.has_pppoe_password === 1 && (
                     <button
                       onClick={() => void handleRevealPassword(cust.id)}
-                      className="inline-flex items-center gap-1 text-sky-600 dark:text-sky-400 hover:underline cursor-pointer"
+                      className="inline-flex items-center gap-1 text-[#9333EA] dark:text-[#C084FC] hover:underline cursor-pointer"
                     >
                       {revealedPassword !== null ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
                       {revealedPassword !== null ? 'Sembunyikan' : 'Lihat Password'}
                     </button>
                   )}
                 </div>
-                <div><span className="text-slate-500">IP / MAC:</span> <span className="font-mono">{cust.ip_address || '-'} / {cust.mac_address || '-'}</span></div>
-                <div><span className="text-slate-500">Router / ID:</span> <span className="font-mono">{cust.router_name || 'Default'} ({cust.mikrotik_id || '-'})</span></div>
+                <div><span className="text-[#766B83] dark:text-slate-400">IP / MAC:</span> <span className="font-mono">{cust.ip_address || '-'} / {cust.mac_address || '-'}</span></div>
+                <div><span className="text-[#766B83] dark:text-slate-400">Router / ID:</span> <span className="font-mono">{cust.router_name || 'Default'} ({cust.mikrotik_id || '-'})</span></div>
               </Panel>
 
-              <Panel className="p-4 space-y-2 text-xs">
-                <h3 className="text-sm font-semibold mb-2">Kepatuhan Billing &amp; Portal</h3>
-                <div><span className="text-slate-500">Jatuh Tempo Bulanan:</span> Tanggal {cust.due_day}</div>
-                <div><span className="text-slate-500">Diskon Khusus:</span> <span className="font-mono">{formatRupiah(cust.custom_discount)}</span></div>
-                <div><span className="text-slate-500">Pengecualian Isolir:</span> {cust.isolir_exempt ? 'Ya (Dikecualikan)' : 'Tidak'}</div>
-                <div><span className="text-slate-500">Pelanggan Gratis:</span> {cust.is_free_customer ? 'Ya' : 'Tidak'}</div>
+              <Panel className="p-5 space-y-2 text-xs">
+                <h3 className="text-sm font-semibold mb-2 text-[#241B32] dark:text-slate-100">Kepatuhan Billing &amp; Portal</h3>
+                <div><span className="text-[#766B83] dark:text-slate-400">Jatuh Tempo Bulanan:</span> Tanggal {cust.due_day}</div>
+                <div><span className="text-[#766B83] dark:text-slate-400">Diskon Khusus:</span> <span className="font-mono">{formatRupiah(cust.custom_discount)}</span></div>
+                <div><span className="text-[#766B83] dark:text-slate-400">Pengecualian Isolir:</span> {cust.isolir_exempt ? 'Ya (Dikecualikan)' : 'Tidak'}</div>
+                <div><span className="text-[#766B83] dark:text-slate-400">Pelanggan Gratis:</span> {cust.is_free_customer ? 'Ya' : 'Tidak'}</div>
                 {canWriteCustomers && (
-                  <div className="pt-2 mt-2 border-t border-slate-100 dark:border-slate-800 space-y-1.5">
-                    <label className="block font-medium text-slate-600 dark:text-slate-300">
+                  <div className="pt-2 mt-2 border-t border-[#F1ECF7] dark:border-[#2C2240] space-y-1.5">
+                    <label className="block font-semibold text-[#241B32] dark:text-slate-300">
                       Atur PIN Portal Pelanggan (<span className="font-mono">/portal</span>)
                     </label>
                     <div className="flex gap-2">
@@ -1265,12 +1369,12 @@ export function CustomersPackagesView({
             </div>
 
             <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-              <Panel className="p-4 space-y-3">
+              <Panel className="p-5 space-y-3">
                 <h3 className="text-sm font-semibold">Riwayat Invoice</h3>
                 <div className="overflow-x-auto">
                   <table className="w-full text-xs">
                     <thead>
-                      <tr className="border-b border-slate-200 dark:border-slate-800 text-slate-500">
+                      <tr className="border-b border-[#E9E2F0] dark:border-[#2C2240] text-[#766B83] dark:text-slate-400">
                         <th className="py-2 text-left">No. Invoice</th>
                         <th className="py-2 text-left">Periode</th>
                         <th className="py-2 text-right">Total</th>
@@ -1278,11 +1382,11 @@ export function CustomersPackagesView({
                         <th className="py-2 text-right">Status</th>
                       </tr>
                     </thead>
-                    <tbody className="divide-y divide-slate-100 dark:divide-slate-800/70">
+                    <tbody className="divide-y divide-[#F1ECF7] dark:divide-[#2C2240]/70">
                       {detailData.invoices.map((inv) => (
                         <tr key={inv.id}>
                           <td className="py-2 font-mono">
-                            <button onClick={() => openInvoiceDetail(inv.id)} className="text-sky-600 dark:text-sky-400 hover:underline cursor-pointer">
+                            <button onClick={() => openInvoiceDetail(inv.id)} className="text-[#9333EA] dark:text-[#C084FC] hover:underline cursor-pointer">
                               {inv.invoice_number}
                             </button>
                           </td>
@@ -1293,19 +1397,19 @@ export function CustomersPackagesView({
                         </tr>
                       ))}
                       {detailData.invoices.length === 0 && (
-                        <tr><td colSpan={5} className="py-4 text-center text-slate-500">Belum ada invoice.</td></tr>
+                        <tr><td colSpan={5} className="py-4 text-center text-[#766B83] dark:text-slate-400">Belum ada invoice.</td></tr>
                       )}
                     </tbody>
                   </table>
                 </div>
               </Panel>
 
-              <Panel className="p-4 space-y-3">
+              <Panel className="p-5 space-y-3">
                 <h3 className="text-sm font-semibold">Riwayat Pembayaran</h3>
                 <div className="overflow-x-auto">
                   <table className="w-full text-xs">
                     <thead>
-                      <tr className="border-b border-slate-200 dark:border-slate-800 text-slate-500">
+                      <tr className="border-b border-[#E9E2F0] dark:border-[#2C2240] text-[#766B83] dark:text-slate-400">
                         <th className="py-2 text-left">No. Pembayaran</th>
                         <th className="py-2 text-left">Tanggal</th>
                         <th className="py-2 text-left">Metode</th>
@@ -1313,7 +1417,7 @@ export function CustomersPackagesView({
                         <th className="py-2 text-right">Status</th>
                       </tr>
                     </thead>
-                    <tbody className="divide-y divide-slate-100 dark:divide-slate-800/70">
+                    <tbody className="divide-y divide-[#F1ECF7] dark:divide-[#2C2240]/70">
                       {detailData.payments.map((py) => (
                         <tr key={py.id}>
                           <td className="py-2 font-mono">{py.payment_number}</td>
@@ -1324,51 +1428,51 @@ export function CustomersPackagesView({
                         </tr>
                       ))}
                       {detailData.payments.length === 0 && (
-                        <tr><td colSpan={5} className="py-4 text-center text-slate-500">Belum ada pembayaran.</td></tr>
+                        <tr><td colSpan={5} className="py-4 text-center text-[#766B83] dark:text-slate-400">Belum ada pembayaran.</td></tr>
                       )}
                     </tbody>
                   </table>
                 </div>
               </Panel>
 
-              <Panel className="p-4 space-y-3">
+              <Panel className="p-5 space-y-3">
                 <h3 className="text-sm font-semibold">Riwayat Isolir &amp; Pembukaan Isolir</h3>
                 <div className="space-y-2 text-xs">
                   {detailData.isolationLogs.map((il) => (
-                    <div key={il.id} className="border-b border-slate-100 dark:border-slate-800 pb-2">
-                      <div className="flex items-center justify-between font-medium">
+                    <div key={il.id} className="border-b border-[#F1ECF7] dark:border-[#2C2240] pb-2">
+                      <div className="flex items-center justify-between font-semibold">
                         <span>{il.action === 'isolate' ? 'Isolir' : 'Buka Isolir'} ({il.trigger_type})</span>
                         <BillingStatusBadge status={il.status} />
                       </div>
-                      <div className="text-slate-500 mt-0.5">{il.reason}</div>
-                      <div className="text-[11px] text-slate-400 font-mono">{il.details} · {il.executed_at}</div>
+                      <div className="text-[#766B83] dark:text-slate-400 mt-0.5">{il.reason}</div>
+                      <div className="text-[11px] text-[#766B83] dark:text-slate-400 font-mono">{il.details} · {il.executed_at}</div>
                     </div>
                   ))}
                   {detailData.isolationLogs.length === 0 && (
-                    <div className="py-4 text-center text-slate-500">Belum ada riwayat isolir.</div>
+                    <div className="py-4 text-center text-[#766B83] dark:text-slate-400">Belum ada riwayat isolir.</div>
                   )}
                 </div>
               </Panel>
 
-              <Panel className="p-4 space-y-3">
+              <Panel className="p-5 space-y-3">
                 <h3 className="text-sm font-semibold">Riwayat Perubahan Paket &amp; Sesi RADIUS</h3>
                 <div className="space-y-2 text-xs">
                   {detailData.packageChanges.map((pc) => (
-                    <div key={pc.id} className="border-b border-slate-100 dark:border-slate-800 pb-2">
-                      <div className="font-medium">
+                    <div key={pc.id} className="border-b border-[#F1ECF7] dark:border-[#2C2240] pb-2">
+                      <div className="font-semibold">
                         {pc.old_package_name} ({formatRupiah(pc.old_price)}) → {pc.new_package_name} ({formatRupiah(pc.new_price)})
                       </div>
-                      <div className="text-slate-500">{pc.reason} · oleh {pc.changed_by}</div>
+                      <div className="text-[#766B83] dark:text-slate-400">{pc.reason} · oleh {pc.changed_by}</div>
                     </div>
                   ))}
                   {detailData.radiusSessions.map((rs) => (
-                    <div key={rs.id} className="flex items-center justify-between border-b border-slate-100 dark:border-slate-800 pb-2">
+                    <div key={rs.id} className="flex items-center justify-between border-b border-[#F1ECF7] dark:border-[#2C2240] pb-2">
                       <span className="font-mono">RADIUS {rs.username} ({rs.group_name}) · {rs.framed_ip || '-'}</span>
                       <BillingStatusBadge status={rs.session_status} />
                     </div>
                   ))}
                   {detailData.packageChanges.length === 0 && detailData.radiusSessions.length === 0 && (
-                    <div className="py-4 text-center text-slate-500">Belum ada perubahan paket atau log sesi.</div>
+                    <div className="py-4 text-center text-[#766B83] dark:text-slate-400">Belum ada perubahan paket atau log sesi.</div>
                   )}
                 </div>
               </Panel>
@@ -1380,28 +1484,35 @@ export function CustomersPackagesView({
   }
 
   // --- RENDER: DAFTAR PELANGGAN ---
+  const totalCustomers = custSummary?.customers.total ?? custList?.total ?? 0;
+  const activeCustomers = custSummary?.customers.active ?? (custList?.items || []).filter((c) => c.status === 'active').length;
+  const isolatedOrInactive = custSummary?.customers.isolated ?? (custList?.items || []).filter((c) => c.status !== 'active').length;
+  const totalPages = Math.max(1, Math.ceil((custList?.total || 0) / 25));
+
   return (
-    <div className="space-y-5">
+    <div className="space-y-6">
       <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
         <div>
-          <h1 className="text-xl font-bold">Daftar Pelanggan {branding.isp_name}</h1>
-          <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5 font-mono tabular-nums">
-            Total {custList?.total || 0} pelanggan terdaftar
+          <h1 className="text-xl font-bold text-[#241B32] dark:text-slate-100">
+            Daftar Pelanggan {branding.isp_name}
+          </h1>
+          <p className="text-xs text-[#766B83] dark:text-slate-400 mt-0.5 font-mono tabular-nums">
+            Total {custList?.total || 0} pelanggan sesuai filter
           </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
           <Button variant="secondary" size="sm" onClick={() => void handleExportCustomers('xlsx-all')}>
             <Download className="h-3.5 w-3.5" />
-            Export Excel (Semua)
+            Excel (Semua)
           </Button>
           <Button variant="secondary" size="sm" onClick={() => void handleExportCustomers('xlsx-filtered')}>
             <Download className="h-3.5 w-3.5" />
-            Export Excel (Filter)
+            Excel (Filter)
           </Button>
           <Button variant="secondary" size="sm" onClick={() => void handleExportCustomers('csv')}>
             <Download className="h-3.5 w-3.5" />
-            Export CSV
+            CSV
           </Button>
           {canWriteCustomers && (
             <>
@@ -1424,21 +1535,42 @@ export function CustomersPackagesView({
         </div>
       </div>
 
+      {/* Customer KPI Strip */}
+      <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+        <StatCard
+          label="Total Pelanggan"
+          value={totalCustomers}
+          hint="Data administrasi utama"
+          icon={<Users className="h-4 w-4" />}
+          accent="purple"
+        />
+        <StatCard
+          label="Pelanggan Aktif"
+          value={activeCustomers}
+          hint="Layanan normal berjalan"
+          icon={<UserCheck className="h-4 w-4" />}
+          accent="success"
+        />
+        <StatCard
+          label="Terisolir / Perlu Tindak"
+          value={isolatedOrInactive}
+          hint="Status isolir atau belum bayar"
+          icon={<ShieldAlert className="h-4 w-4" />}
+          accent="pink"
+        />
+      </div>
+
       {/* Filters */}
       <Panel className="p-4">
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3 text-xs">
-          <div className="relative">
-            <Search className="h-3.5 w-3.5 text-slate-400 absolute left-3 top-2.5" />
-            <Input
-              value={search}
-              onChange={(e) => {
-                setSearch(e.target.value);
-                setPage(1);
-              }}
-              placeholder="Cari nama, PPPoE, WA, alamat..."
-              className="pl-8"
-            />
-          </div>
+          <SearchField
+            value={search}
+            onChange={(val) => {
+              setSearch(val);
+              setPage(1);
+            }}
+            placeholder="Cari nama, PPPoE, WA, alamat..."
+          />
           <Select value={filterPkg} onChange={(e) => { setFilterPkg(e.target.value); setPage(1); }}>
             <option value="">Semua Paket</option>
             {packages.map((p) => (
@@ -1468,45 +1600,50 @@ export function CustomersPackagesView({
       </Panel>
 
       <Panel className="overflow-hidden">
-        <div className="overflow-x-auto">
+        {/* Desktop Table */}
+        <div className="hidden md:block overflow-x-auto">
           <table className="w-full text-xs">
             <thead>
-              <tr className="border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900/50 text-slate-500">
-                <th className="px-4 py-3 text-left font-medium">Pelanggan</th>
-                <th className="px-4 py-3 text-left font-medium">Wilayah &amp; Kontak</th>
-                <th className="px-4 py-3 text-left font-medium">Paket &amp; PPPoE</th>
-                <th className="px-4 py-3 text-right font-medium">Tunggakan</th>
-                <th className="px-4 py-3 text-left font-medium">Status</th>
-                <th className="px-4 py-3 text-right font-medium">Aksi</th>
+              <tr className="border-b border-[#E9E2F0] dark:border-[#2C2240] bg-[#FAF8FD] dark:bg-[#1E1730] text-[#766B83] dark:text-slate-400">
+                <th className="px-4 py-3 text-left font-semibold">Pelanggan</th>
+                <th className="px-4 py-3 text-left font-semibold">Wilayah &amp; Kontak</th>
+                <th className="px-4 py-3 text-left font-semibold">Paket &amp; PPPoE</th>
+                <th className="px-4 py-3 text-right font-semibold">Tunggakan</th>
+                <th className="px-4 py-3 text-left font-semibold">Status</th>
+                <th className="px-4 py-3 text-right font-semibold">Aksi</th>
               </tr>
             </thead>
-            <tbody className="divide-y divide-slate-100 dark:divide-slate-800/70">
+            <tbody className="divide-y divide-[#F1ECF7] dark:divide-[#2C2240]/70">
               {(custList?.items || []).map((c) => (
-                <tr key={c.id} className="hover:bg-slate-50 dark:hover:bg-slate-800/40">
+                <tr key={c.id} className="hover:bg-[#FAF8FD] dark:hover:bg-[#1F1833]/60 transition-colors">
                   <td className="px-4 py-3">
                     <button
                       onClick={() => openCustomerDetail(c.id)}
-                      className="font-semibold text-slate-900 dark:text-slate-100 hover:text-sky-500 text-left cursor-pointer"
+                      className="font-semibold text-[#241B32] dark:text-slate-100 hover:text-[#9333EA] text-left cursor-pointer"
                     >
                       {c.full_name}
                     </button>
-                    <div className="text-[11px] text-slate-500 font-mono">{c.customer_code} · JT Tgl {c.due_day}</div>
+                    <div className="text-[11px] text-[#766B83] dark:text-slate-400 font-mono">
+                      {c.customer_code} · JT Tgl {c.due_day}
+                    </div>
                   </td>
                   <td className="px-4 py-3">
                     <div>{c.area}</div>
-                    <div className="text-[11px] text-slate-500 font-mono">{c.whatsapp_number || '-'}</div>
+                    <div className="text-[11px] text-[#766B83] dark:text-slate-400 font-mono">
+                      {c.whatsapp_number || '-'}
+                    </div>
                   </td>
                   <td className="px-4 py-3">
                     <div className="font-medium">{c.package_name || '-'}</div>
-                    <div className="text-[11px] text-slate-500 font-mono flex items-center gap-1">
-                      <Wifi className="h-3 w-3" /> {c.pppoe_username || '-'} {c.ip_address ? `(${c.ip_address})` : ''}
+                    <div className="text-[11px] text-[#766B83] dark:text-slate-400 font-mono flex items-center gap-1">
+                      <Wifi className="h-3 w-3 text-[#9333EA]" /> {c.pppoe_username || '-'} {c.ip_address ? `(${c.ip_address})` : ''}
                     </div>
                   </td>
-                  <td className="px-4 py-3 text-right font-mono tabular-nums font-medium">
+                  <td className="px-4 py-3 text-right font-mono tabular-nums font-semibold">
                     {Number(c.total_unpaid) > 0 ? (
-                      <span className="text-red-600 dark:text-red-400">{formatRupiah(c.total_unpaid)}</span>
+                      <span className="text-[#DC2626] dark:text-rose-400">{formatRupiah(c.total_unpaid)}</span>
                     ) : (
-                      <span className="text-emerald-600 dark:text-emerald-400">Rp 0</span>
+                      <span className="text-[#16A34A]">Rp 0</span>
                     )}
                   </td>
                   <td className="px-4 py-3 space-y-1">
@@ -1525,7 +1662,7 @@ export function CustomersPackagesView({
                           onClick={() => isolirActionMutation.mutate({ id: c.id, action: 'isolate' })}
                           title="Isolir Manual"
                         >
-                          <Lock className="h-3.5 w-3.5 text-red-500" />
+                          <Lock className="h-3.5 w-3.5 text-[#DC2626]" />
                         </Button>
                       )}
                       {canIsolir && c.status === 'isolated' && (
@@ -1535,20 +1672,17 @@ export function CustomersPackagesView({
                           onClick={() => isolirActionMutation.mutate({ id: c.id, action: 'unisolate' })}
                           title="Buka Isolir"
                         >
-                          <Unlock className="h-3.5 w-3.5 text-emerald-500" />
+                          <Unlock className="h-3.5 w-3.5 text-[#16A34A]" />
                         </Button>
                       )}
                       {canWriteCustomers && (
                         <Button
                           variant="ghost"
                           size="sm"
-                          onClick={() => {
-                            if (window.confirm(`Hapus pelanggan ${c.full_name}?`)) {
-                              deleteCustomerMutation.mutate(c.id);
-                            }
-                          }}
+                          onClick={() => setConfirmCustDelete(c)}
+                          title="Hapus Pelanggan"
                         >
-                          <Trash2 className="h-3.5 w-3.5 text-slate-400 hover:text-red-500" />
+                          <Trash2 className="h-3.5 w-3.5 text-[#766B83] hover:text-[#DC2626]" />
                         </Button>
                       )}
                     </div>
@@ -1559,10 +1693,55 @@ export function CustomersPackagesView({
           </table>
         </div>
 
+        {/* Mobile Cards */}
+        <div className="md:hidden divide-y divide-[#F1ECF7] dark:divide-[#2C2240]">
+          {(custList?.items || []).map((c) => (
+            <div key={c.id} className="p-4 space-y-2.5 text-xs">
+              <div className="flex items-start justify-between gap-2">
+                <div>
+                  <button
+                    onClick={() => openCustomerDetail(c.id)}
+                    className="text-sm font-bold text-[#241B32] dark:text-slate-100 hover:text-[#9333EA] text-left cursor-pointer"
+                  >
+                    {c.full_name}
+                  </button>
+                  <div className="font-mono text-[11px] text-[#766B83] dark:text-slate-400">
+                    {c.customer_code} · {c.area}
+                  </div>
+                </div>
+                <BillingStatusBadge status={c.status} />
+              </div>
+              <div className="grid grid-cols-2 gap-2 text-[11px]">
+                <div>
+                  <span className="text-[#766B83] dark:text-slate-400">Paket: </span>
+                  <span className="font-medium">{c.package_name || '-'}</span>
+                </div>
+                <div className="text-right font-mono font-semibold">
+                  {Number(c.total_unpaid) > 0 ? (
+                    <span className="text-[#DC2626]">{formatRupiah(c.total_unpaid)}</span>
+                  ) : (
+                    <span className="text-[#16A34A]">Rp 0</span>
+                  )}
+                </div>
+              </div>
+              <div className="flex items-center justify-between pt-1">
+                <span className="font-mono text-[11px] text-[#766B83] dark:text-slate-400">
+                  PPPoE: {c.pppoe_username || '-'}
+                </span>
+                <div className="flex items-center gap-1">
+                  <Button variant="secondary" size="sm" onClick={() => openCustomerDetail(c.id)}>
+                    Detail
+                  </Button>
+                </div>
+              </div>
+            </div>
+          ))}
+        </div>
+
         {!loadingCustomers && (custList?.items || []).length === 0 && (
           <EmptyState
             title="Belum ada pelanggan"
-            description="Tambahkan pelanggan baru secara manual, import dari Excel/CSV, atau sinkronisasikan PPPoE langsung dari MikroTik."
+            description="Tambahkan pelanggan baru secara manual, import dari Excel/CSV, atau kaitkan akun PPPoE di menu Sinkronisasi MikroTik."
             action={
               canWriteCustomers ? (
                 <Button size="sm" onClick={() => setActiveNav('billing-customer-add')}>
@@ -1574,47 +1753,48 @@ export function CustomersPackagesView({
           />
         )}
 
-        {(custList?.total || 0) > 25 && (
-          <div className="px-4 py-3 border-t border-slate-200 dark:border-slate-800 flex items-center justify-between text-xs">
-            <span className="text-slate-500 font-mono">
-              Halaman {page} dari {Math.ceil((custList?.total || 0) / 25)}
-            </span>
-            <div className="flex gap-2">
-              <Button variant="secondary" size="sm" disabled={page <= 1} onClick={() => setPage((p) => p - 1)}>
-                Sebelumnya
-              </Button>
-              <Button
-                variant="secondary"
-                size="sm"
-                disabled={page * 25 >= (custList?.total || 0)}
-                onClick={() => setPage((p) => p + 1)}
-              >
-                Berikutnya
-              </Button>
-            </div>
+        {totalPages > 1 && (
+          <div className="px-4 py-3 border-t border-[#E9E2F0] dark:border-[#2C2240]">
+            <Pagination
+              page={page}
+              totalPages={totalPages}
+              totalItems={custList?.total || 0}
+              onPageChange={setPage}
+            />
           </div>
         )}
       </Panel>
 
-      {importOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4">
-          <Panel className="w-full max-w-md p-6 space-y-4">
-            <div className="flex items-center justify-between">
-              <h3 className="text-base font-bold">Import Pelanggan Excel / CSV</h3>
-              <button onClick={() => setImportOpen(false)} className="text-xs text-slate-500 cursor-pointer">
-                Tutup
-              </button>
+      <Modal
+        open={importOpen}
+        onClose={() => setImportOpen(false)}
+        title="Import Pelanggan Excel / CSV"
+        subtitle="Tambahkan daftar pelanggan secara massal tanpa menimpa data PPPoE"
+      >
+        <div className="space-y-4">
+          <p className="text-xs text-[#766B83] dark:text-slate-400">
+            Unggah file `.xlsx` atau `.csv` dengan kolom: <span className="font-mono">nama, area, whatsapp, alamat, paket, username_pppoe, pppoe_password, ip_address</span>.
+          </p>
+          <input type="file" accept=".xlsx,.xls,.csv" onChange={(e) => void handleImportFile(e)} className="text-xs w-full" />
+          {importMessage && (
+            <div className="rounded-xl bg-[#FAF8FD] dark:bg-[#1E1730] border border-[#E9E2F0] dark:border-[#2C2240] p-3 text-xs">
+              {importMessage}
             </div>
-            <p className="text-xs text-slate-500 dark:text-slate-400">
-              Unggah file `.xlsx` atau `.csv` dengan kolom: <span className="font-mono">nama, area, whatsapp, alamat, paket, username_pppoe, pppoe_password, ip_address</span>.
-            </p>
-            <input type="file" accept=".xlsx,.xls,.csv" onChange={(e) => void handleImportFile(e)} className="text-xs w-full" />
-            {importMessage && (
-              <div className="rounded bg-slate-100 dark:bg-slate-800 p-2.5 text-xs">{importMessage}</div>
-            )}
-          </Panel>
+          )}
         </div>
-      )}
+      </Modal>
+
+      <ConfirmDialog
+        open={Boolean(confirmCustDelete)}
+        onClose={() => setConfirmCustDelete(null)}
+        onConfirm={() => {
+          if (confirmCustDelete) deleteCustomerMutation.mutate(confirmCustDelete.id);
+        }}
+        title="Hapus Data Pelanggan"
+        description={`Yakin ingin menghapus pelanggan "${confirmCustDelete?.full_name || ''}" (${confirmCustDelete?.customer_code || ''})?`}
+        confirmLabel="Hapus Pelanggan"
+        loading={deleteCustomerMutation.isPending}
+      />
     </div>
   );
 }

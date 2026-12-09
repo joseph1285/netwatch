@@ -1,8 +1,7 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import {
   Plus,
-  Search,
   Upload,
   Play,
   Pause,
@@ -10,14 +9,27 @@ import {
   Edit3,
   FolderPlus,
   Activity,
-  X,
   CheckCircle2,
   AlertCircle,
+  RefreshCw,
+  Download,
 } from 'lucide-react';
 import { apiFetch } from '../lib/api';
 import { useAppStore } from '../store/authStore';
 import { formatBps, formatUptime, DEVICE_TYPE_LABELS } from '../lib/utils';
-import { Button, Input, Panel, Select, StatusText, EmptyState } from './ui';
+import {
+  Button,
+  ConfirmDialog,
+  DataTable,
+  Input,
+  Modal,
+  Panel,
+  SearchField,
+  Select,
+  StatusText,
+  useToast,
+  type DataColumn,
+} from './ui';
 
 interface DeviceGroup {
   id: number;
@@ -123,6 +135,7 @@ const EMPTY_FORM: DeviceFormState = {
 export function DevicesView() {
   const queryClient = useQueryClient();
   const openDeviceDetail = useAppStore((s) => s.openDeviceDetail);
+  const { toast } = useToast();
 
   const [search, setSearch] = useState('');
   const [typeFilter, setTypeFilter] = useState('all');
@@ -132,6 +145,8 @@ export function DevicesView() {
   const [showModal, setShowModal] = useState(false);
   const [showBulkModal, setShowBulkModal] = useState(false);
   const [showGroupModal, setShowGroupModal] = useState(false);
+  const [deleteTarget, setDeleteTarget] = useState<DeviceRecord | null>(null);
+
   const [form, setForm] = useState<DeviceFormState>(EMPTY_FORM);
   const [formError, setFormError] = useState('');
   const [testResult, setTestResult] = useState<{
@@ -151,7 +166,12 @@ export function DevicesView() {
     queryFn: () => apiFetch<DeviceGroup[]>('/api/groups'),
   });
 
-  const { data: devices = [], isLoading } = useQuery({
+  const {
+    data: devices = [],
+    isLoading,
+    refetch,
+    isFetching,
+  } = useQuery({
     queryKey: ['devices', search, typeFilter, statusFilter, groupFilter],
     queryFn: () => {
       const qs = new URLSearchParams();
@@ -174,15 +194,19 @@ export function DevicesView() {
       void queryClient.invalidateQueries({ queryKey: ['overview'] });
       void queryClient.invalidateQueries({ queryKey: ['topology'] });
       setShowModal(false);
+      toast(form.id ? 'Perangkat diperbarui.' : 'Perangkat baru ditambahkan.', 'success');
     },
     onError: (err: unknown) => {
-      setFormError(err instanceof Error ? err.message : 'Failed to save device');
+      setFormError(err instanceof Error ? err.message : 'Gagal menyimpan perangkat');
     },
   });
 
   const toggleMutation = useMutation({
     mutationFn: (id: number) => apiFetch(`/api/devices/${id}/toggle`, { method: 'POST' }),
-    onSuccess: () => void queryClient.invalidateQueries({ queryKey: ['devices'] }),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ['devices'] });
+      toast('Status monitoring perangkat diperbarui.', 'info');
+    },
   });
 
   const pollMutation = useMutation({
@@ -190,6 +214,7 @@ export function DevicesView() {
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: ['devices'] });
       void queryClient.invalidateQueries({ queryKey: ['overview'] });
+      toast('Polling perangkat selesai dijalankan.', 'success');
     },
   });
 
@@ -199,6 +224,11 @@ export function DevicesView() {
       void queryClient.invalidateQueries({ queryKey: ['devices'] });
       void queryClient.invalidateQueries({ queryKey: ['overview'] });
       void queryClient.invalidateQueries({ queryKey: ['topology'] });
+      setDeleteTarget(null);
+      toast('Perangkat berhasil dihapus.', 'success');
+    },
+    onError: (err: unknown) => {
+      toast(err instanceof Error ? err.message : 'Gagal menghapus perangkat', 'error');
     },
   });
 
@@ -212,6 +242,7 @@ export function DevicesView() {
       setNewGroupName('');
       setNewGroupDesc('');
       void queryClient.invalidateQueries({ queryKey: ['groups'] });
+      toast('Grup perangkat dibuat.', 'success');
     },
   });
 
@@ -305,37 +336,37 @@ export function DevicesView() {
       if (res.collectorOk) {
         const pppoeNote =
           typeof res.collectorDetails?.pppoeTotal === 'number'
-            ? ` · PPPoE: ${res.collectorDetails.pppoeActive ?? 0}/${res.collectorDetails.pppoeTotal} active`
+            ? ` · PPPoE: ${res.collectorDetails.pppoeActive ?? 0}/${res.collectorDetails.pppoeTotal} aktif`
             : '';
         const pingNote = res.ping.reachable
           ? `${res.ping.latencyMs ?? 0} ms via ${res.ping.method}`
-          : 'ICMP filtered (API reachable)';
+          : 'ICMP terfilter (API terhubung)';
         setTestResult({
           ok: true,
-          message: `Reachable (${pingNote}) · Protocol verified${pppoeNote}`,
+          message: `Terhubung (${pingNote}) · Protokol terverifikasi${pppoeNote}`,
         });
       } else if (form.monitoringProtocol !== 'icmp' && res.collectorError) {
         const pingPrefix = res.ping.reachable
-          ? `Reachable (${res.ping.latencyMs ?? 0} ms via ${res.ping.method}), `
-          : 'Host/ICMP unreachable, ';
+          ? `Ping OK (${res.ping.latencyMs ?? 0} ms via ${res.ping.method}), `
+          : 'Host/ICMP tidak terjangkau, ';
         const ipNote =
           res.serverOutboundIp && !res.collectorError.includes(res.serverOutboundIp)
-            ? ` (Server IP: ${res.serverOutboundIp})`
+            ? ` (IP Server: ${res.serverOutboundIp})`
             : '';
         setTestResult({
           ok: false,
-          message: `${pingPrefix}collector failed: ${res.collectorError}${ipNote}`,
+          message: `${pingPrefix}collector gagal: ${res.collectorError}${ipNote}`,
         });
       } else {
         setTestResult({
           ok: false,
-          message: res.ping.errorMessage || res.collectorError || 'Host unreachable',
+          message: res.ping.errorMessage || res.collectorError || 'Host tidak terjangkau',
         });
       }
     } catch (err: unknown) {
       setTestResult({
         ok: false,
-        message: err instanceof Error ? err.message : 'Connection test error',
+        message: err instanceof Error ? err.message : 'Gagal tes koneksi',
       });
     } finally {
       setTestingConn(false);
@@ -365,6 +396,34 @@ export function DevicesView() {
     void queryClient.invalidateQueries({ queryKey: ['devices'] });
     void queryClient.invalidateQueries({ queryKey: ['topology'] });
     setShowBulkModal(false);
+    toast(`${parsed.length} perangkat berhasil diimpor.`, 'success');
+  };
+
+  const handleExportCsv = () => {
+    const headers = ['Nama', 'Hostname', 'IP', 'Tipe', 'Protokol', 'Status', 'CPU%', 'RAM%', 'Latency(ms)', 'Bandwidth(bps)', 'Uptime(s)'];
+    const rows = devices.map((d) => [
+      d.device_name,
+      d.hostname || '',
+      d.management_ip,
+      d.device_type,
+      d.monitoring_protocol,
+      d.status,
+      d.cpu_usage ?? '',
+      d.ram_usage ?? '',
+      d.latency_ms ?? '',
+      (d.rx_bps || 0) + (d.tx_bps || 0),
+      d.uptime_seconds || 0,
+    ]);
+    const csv = [headers, ...rows]
+      .map((r) => r.map((v) => `"${String(v).replace(/"/g, '""')}"`).join(','))
+      .join('\n');
+    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `netwatch-devices-${new Date().toISOString().slice(0, 10)}.csv`;
+    a.click();
+    URL.revokeObjectURL(url);
   };
 
   const DEFAULT_PROTOCOL_PORTS: Record<string, string> = {
@@ -417,56 +476,211 @@ export function DevicesView() {
     });
   };
 
+  const columns: DataColumn<DeviceRecord>[] = useMemo(
+    () => [
+      {
+        key: 'device_name',
+        header: 'Perangkat / Hostname',
+        sortValue: (d) => d.device_name,
+        render: (dev) => (
+          <button
+            type="button"
+            onClick={() => openDeviceDetail(dev.id)}
+            className="text-left group cursor-pointer"
+          >
+            <div className="font-semibold text-[#9333EA] dark:text-[#C084FC] group-hover:underline">
+              {dev.device_name}
+            </div>
+            <div className="text-[11px] text-[#766B83] dark:text-[#9D8FB5]">
+              {dev.hostname || 'N/A'} · {dev.group_name || 'Tanpa Grup'}
+              {dev.location ? ` · ${dev.location}` : ''}
+            </div>
+          </button>
+        ),
+      },
+      {
+        key: 'management_ip',
+        header: 'IP Manajemen',
+        sortValue: (d) => d.management_ip,
+        render: (dev) => <span className="font-mono tabular-nums">{dev.management_ip}</span>,
+      },
+      {
+        key: 'device_type',
+        header: 'Tipe & Protokol',
+        sortValue: (d) => d.device_type,
+        render: (dev) => (
+          <div>
+            <div>{DEVICE_TYPE_LABELS[dev.device_type] || dev.device_type}</div>
+            <div className="font-mono text-[11px] text-[#766B83] dark:text-[#9D8FB5]">
+              {dev.monitoring_protocol}
+              {dev.cred_port && dev.cred_port > 0 ? `:${dev.cred_port}` : ''}
+            </div>
+          </div>
+        ),
+      },
+      {
+        key: 'status',
+        header: 'Status',
+        sortValue: (d) => (d.monitoring_enabled ? d.status : 'ZZZ'),
+        render: (dev) => (
+          <div>
+            <StatusText status={dev.monitoring_enabled ? dev.status : 'UNKNOWN'} />
+            {!dev.monitoring_enabled && (
+              <div className="text-[11px] text-[#766B83]">Dijeda</div>
+            )}
+          </div>
+        ),
+      },
+      {
+        key: 'cpu_usage',
+        header: 'CPU / RAM',
+        align: 'right',
+        sortValue: (d) => d.cpu_usage ?? -1,
+        render: (dev) => (
+          <span className="font-mono tabular-nums">
+            {dev.cpu_usage !== null ? `${dev.cpu_usage.toFixed(1)}%` : 'N/A'}
+            <span className="text-[#766B83]"> / </span>
+            {dev.ram_usage !== null ? `${dev.ram_usage.toFixed(1)}%` : 'N/A'}
+          </span>
+        ),
+      },
+      {
+        key: 'latency_ms',
+        header: 'Latensi',
+        align: 'right',
+        sortValue: (d) => d.latency_ms ?? 999999,
+        render: (dev) => (
+          <span className="font-mono tabular-nums">
+            {dev.latency_ms !== null ? `${dev.latency_ms.toFixed(1)} ms` : 'N/A'}
+          </span>
+        ),
+      },
+      {
+        key: 'bandwidth',
+        header: 'Bandwidth',
+        align: 'right',
+        sortValue: (d) => (d.rx_bps || 0) + (d.tx_bps || 0),
+        render: (dev) => (
+          <span className="font-mono tabular-nums whitespace-nowrap">
+            {formatBps((dev.rx_bps || 0) + (dev.tx_bps || 0))}
+          </span>
+        ),
+      },
+      {
+        key: 'uptime',
+        header: 'Uptime',
+        align: 'right',
+        sortValue: (d) => d.uptime_seconds || 0,
+        render: (dev) => (
+          <span className="font-mono tabular-nums whitespace-nowrap">
+            {formatUptime(dev.uptime_seconds)}
+          </span>
+        ),
+      },
+      {
+        key: 'actions',
+        header: 'Aksi',
+        align: 'right',
+        render: (dev) => (
+          <div className="inline-flex items-center gap-1" onClick={(e) => e.stopPropagation()}>
+            <button
+              type="button"
+              title="Polling Sekarang"
+              onClick={() => pollMutation.mutate(dev.id)}
+              className="p-1.5 rounded-lg hover:bg-[#F3E8FF] dark:hover:bg-[#2A1F40] text-[#766B83] hover:text-[#9333EA] cursor-pointer"
+            >
+              <Activity className="h-3.5 w-3.5" />
+            </button>
+            <button
+              type="button"
+              title={dev.monitoring_enabled ? 'Jeda Monitoring' : 'Lanjutkan Monitoring'}
+              onClick={() => toggleMutation.mutate(dev.id)}
+              className="p-1.5 rounded-lg hover:bg-[#F3E8FF] dark:hover:bg-[#2A1F40] text-[#766B83] hover:text-[#9333EA] cursor-pointer"
+            >
+              {dev.monitoring_enabled ? (
+                <Pause className="h-3.5 w-3.5" />
+              ) : (
+                <Play className="h-3.5 w-3.5" />
+              )}
+            </button>
+            <button
+              type="button"
+              title="Edit Perangkat"
+              onClick={() => void openEditModal(dev)}
+              className="p-1.5 rounded-lg hover:bg-[#F3E8FF] dark:hover:bg-[#2A1F40] text-[#766B83] hover:text-[#9333EA] cursor-pointer"
+            >
+              <Edit3 className="h-3.5 w-3.5" />
+            </button>
+            <button
+              type="button"
+              title="Hapus Perangkat"
+              onClick={() => setDeleteTarget(dev)}
+              className="p-1.5 rounded-lg hover:bg-rose-50 dark:hover:bg-rose-950/40 text-[#DC2626] dark:text-rose-400 cursor-pointer"
+            >
+              <Trash2 className="h-3.5 w-3.5" />
+            </button>
+          </div>
+        ),
+      },
+    ],
+    [openDeviceDetail, pollMutation, toggleMutation]
+  );
+
   return (
     <div className="space-y-5">
       {/* Header */}
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
-          <h2 className="text-xl font-semibold text-slate-900 dark:text-slate-100">
-            Centralized Device Inventory
-          </h2>
-          <p className="text-xs text-slate-500 dark:text-slate-400">
-            MikroTik RouterOS, MikroTik Switches, and Linux Servers with encrypted credential vault
+          <h1 className="text-xl font-display font-bold text-[#241B32] dark:text-[#F4EFFA]">
+            Monitoring Perangkat &amp; Server
+          </h1>
+          <p className="text-xs text-[#766B83] dark:text-[#9D8FB5] mt-0.5">
+            Inventaris MikroTik RouterOS, Switch, dan Linux Server dengan brankas kredensial terenkripsi AES-256-GCM
           </p>
         </div>
         <div className="flex flex-wrap items-center gap-2">
+          <Button variant="secondary" size="sm" onClick={() => void refetch()} disabled={isFetching}>
+            <RefreshCw className={`h-3.5 w-3.5 ${isFetching ? 'animate-spin' : ''}`} />
+            Refresh
+          </Button>
+          <Button variant="secondary" size="sm" onClick={handleExportCsv} disabled={devices.length === 0}>
+            <Download className="h-3.5 w-3.5" />
+            Export CSV
+          </Button>
           <Button variant="secondary" size="sm" onClick={() => setShowGroupModal(true)}>
             <FolderPlus className="h-3.5 w-3.5" />
-            Groups
+            Grup
           </Button>
           <Button variant="secondary" size="sm" onClick={() => setShowBulkModal(true)}>
             <Upload className="h-3.5 w-3.5" />
-            Bulk Import
+            Import CSV
           </Button>
           <Button size="sm" onClick={openAddModal}>
             <Plus className="h-3.5 w-3.5" />
-            Add Device
+            Tambah Perangkat
           </Button>
         </div>
       </div>
 
       {/* Filters */}
-      <Panel className="p-3 flex flex-wrap items-center gap-3">
-        <div className="relative flex-1 min-w-[220px]">
-          <Search className="h-4 w-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
-          <Input
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-            placeholder="Search hostname, IP, device name, location..."
-            className="pl-9"
-          />
-        </div>
+      <Panel className="p-3.5 flex flex-wrap items-center gap-3">
+        <SearchField
+          value={search}
+          onChange={setSearch}
+          placeholder="Cari nama perangkat, hostname, IP, lokasi..."
+          className="flex-1 min-w-[220px]"
+        />
         <div className="w-44">
-          <Select value={typeFilter} onChange={(e) => setTypeFilter(e.target.value)}>
-            <option value="all">All Device Types</option>
+          <Select value={typeFilter} onChange={(e) => setTypeFilter(e.target.value)} className="text-xs">
+            <option value="all">Semua Tipe Perangkat</option>
             <option value="mikrotik_router">MikroTik Router</option>
             <option value="mikrotik_switch">MikroTik Switch</option>
             <option value="linux_server">Linux Server</option>
           </Select>
         </div>
         <div className="w-36">
-          <Select value={statusFilter} onChange={(e) => setStatusFilter(e.target.value)}>
-            <option value="all">All Statuses</option>
+          <Select value={statusFilter} onChange={(e) => setStatusFilter(e.target.value)} className="text-xs">
+            <option value="all">Semua Status</option>
             <option value="UP">Online</option>
             <option value="DEGRADED">Warning</option>
             <option value="DOWN">Offline</option>
@@ -474,8 +688,8 @@ export function DevicesView() {
           </Select>
         </div>
         <div className="w-44">
-          <Select value={groupFilter} onChange={(e) => setGroupFilter(e.target.value)}>
-            <option value="">All Groups</option>
+          <Select value={groupFilter} onChange={(e) => setGroupFilter(e.target.value)} className="text-xs">
+            <option value="">Semua Grup</option>
             {groups.map((g) => (
               <option key={g.id} value={String(g.id)}>
                 {g.name}
@@ -485,573 +699,469 @@ export function DevicesView() {
         </div>
       </Panel>
 
-      {/* Inventory Table */}
-      <Panel className="overflow-hidden">
-        {isLoading ? (
-          <div className="p-8 text-center text-sm text-slate-500">Loading device inventory...</div>
-        ) : devices.length === 0 ? (
-          <EmptyState
-            title="No monitored devices match filters"
-            description="Register a MikroTik Router, Switch, or Linux Server to begin real-time polling."
-            action={<Button onClick={openAddModal}>Add First Device</Button>}
-          />
-        ) : (
-          <div className="overflow-x-auto">
-            <table className="w-full text-left text-xs">
-              <thead>
-                <tr className="border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#0F172A] text-slate-500 dark:text-slate-400">
-                  <th className="py-2.5 px-4 font-medium">Device / Hostname</th>
-                  <th className="py-2.5 px-3 font-medium">Management IP</th>
-                  <th className="py-2.5 px-3 font-medium">Type &amp; Protocol</th>
-                  <th className="py-2.5 px-3 font-medium">Status</th>
-                  <th className="py-2.5 px-3 font-medium text-right">CPU / RAM</th>
-                  <th className="py-2.5 px-3 font-medium text-right">Latency</th>
-                  <th className="py-2.5 px-3 font-medium text-right">Bandwidth</th>
-                  <th className="py-2.5 px-3 font-medium text-right">Uptime</th>
-                  <th className="py-2.5 px-4 font-medium text-right">Actions</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100 dark:divide-slate-800/70">
-                {devices.map((dev) => (
-                  <tr
-                    key={dev.id}
-                    className="hover:bg-slate-50 dark:hover:bg-slate-800/35 transition-colors"
-                  >
-                    <td
-                      className="py-2.5 px-4 cursor-pointer"
-                      onClick={() => openDeviceDetail(dev.id)}
-                    >
-                      <div className="font-semibold text-blue-600 dark:text-blue-400 hover:underline">
-                        {dev.device_name}
-                      </div>
-                      <div className="text-[11px] text-slate-500 dark:text-slate-400">
-                        {dev.hostname || 'N/A'} · {dev.group_name || 'Ungrouped'}
-                        {dev.location ? ` · ${dev.location}` : ''}
-                      </div>
-                    </td>
-                    <td className="py-2.5 px-3 font-mono tabular-nums text-slate-800 dark:text-slate-200">
-                      {dev.management_ip}
-                    </td>
-                    <td className="py-2.5 px-3">
-                      <div className="text-slate-800 dark:text-slate-200">
-                        {DEVICE_TYPE_LABELS[dev.device_type] || dev.device_type}
-                      </div>
-                      <div className="font-mono text-[11px] text-slate-500">
-                        {dev.monitoring_protocol}
-                        {dev.cred_port && dev.cred_port > 0 ? `:${dev.cred_port}` : ''}
-                      </div>
-                    </td>
-                    <td className="py-2.5 px-3">
-                      <StatusText status={dev.monitoring_enabled ? dev.status : 'UNKNOWN'} />
-                      {!dev.monitoring_enabled && (
-                        <div className="text-[11px] text-slate-400">Paused</div>
-                      )}
-                    </td>
-                    <td className="py-2.5 px-3 text-right font-mono tabular-nums">
-                      <span>{dev.cpu_usage !== null ? `${dev.cpu_usage.toFixed(1)}%` : 'N/A'}</span>
-                      <span className="text-slate-400"> / </span>
-                      <span>{dev.ram_usage !== null ? `${dev.ram_usage.toFixed(1)}%` : 'N/A'}</span>
-                    </td>
-                    <td className="py-2.5 px-3 text-right font-mono tabular-nums">
-                      {dev.latency_ms !== null ? `${dev.latency_ms.toFixed(1)} ms` : 'N/A'}
-                    </td>
-                    <td className="py-2.5 px-3 text-right font-mono tabular-nums whitespace-nowrap">
-                      {formatBps((dev.rx_bps || 0) + (dev.tx_bps || 0))}
-                    </td>
-                    <td className="py-2.5 px-3 text-right font-mono tabular-nums whitespace-nowrap">
-                      {formatUptime(dev.uptime_seconds)}
-                    </td>
-                    <td className="py-2.5 px-4 text-right">
-                      <div className="inline-flex items-center gap-1">
-                        <button
-                          title="Poll Now"
-                          onClick={() => pollMutation.mutate(dev.id)}
-                          className="p-1.5 rounded hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300 cursor-pointer"
-                        >
-                          <Activity className="h-3.5 w-3.5" />
-                        </button>
-                        <button
-                          title={dev.monitoring_enabled ? 'Pause Monitoring' : 'Resume Monitoring'}
-                          onClick={() => toggleMutation.mutate(dev.id)}
-                          className="p-1.5 rounded hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300 cursor-pointer"
-                        >
-                          {dev.monitoring_enabled ? (
-                            <Pause className="h-3.5 w-3.5" />
-                          ) : (
-                            <Play className="h-3.5 w-3.5" />
-                          )}
-                        </button>
-                        <button
-                          title="Edit Device"
-                          onClick={() => void openEditModal(dev)}
-                          className="p-1.5 rounded hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300 cursor-pointer"
-                        >
-                          <Edit3 className="h-3.5 w-3.5" />
-                        </button>
-                        <button
-                          title="Delete Device"
-                          onClick={() => deleteMutation.mutate(dev.id)}
-                          className="p-1.5 rounded hover:bg-red-100 dark:hover:bg-red-900/40 text-red-600 dark:text-red-400 cursor-pointer"
-                        >
-                          <Trash2 className="h-3.5 w-3.5" />
-                        </button>
-                      </div>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        )}
-      </Panel>
+      {/* Sortable & Paginated Inventory Table */}
+      <DataTable
+        columns={columns}
+        data={devices}
+        rowKey={(d) => d.id}
+        loading={isLoading}
+        pageSize={15}
+        emptyTitle="Belum ada perangkat yang cocok"
+        emptyDescription="Tambahkan MikroTik Router, Switch, atau Linux Server untuk memulai polling real-time."
+        emptyAction={
+          <Button size="sm" onClick={openAddModal}>
+            <Plus className="h-4 w-4" /> Tambah Perangkat Pertama
+          </Button>
+        }
+      />
 
       {/* Add / Edit Device Modal */}
-      {showModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 overflow-y-auto">
-          <Panel className="w-full max-w-2xl p-6 space-y-4 max-h-[90vh] overflow-y-auto">
-            <div className="flex items-center justify-between border-b border-slate-200 dark:border-slate-800 pb-3">
-              <h3 className="text-base font-semibold">
-                {form.id ? 'Edit Monitored Device' : 'Register New Device'}
-              </h3>
-              <button
-                onClick={() => setShowModal(false)}
-                className="p-1 rounded hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+      <Modal
+        open={showModal}
+        onClose={() => setShowModal(false)}
+        title={form.id ? 'Edit Perangkat Terpantau' : 'Tambah Perangkat Baru'}
+        maxWidth="max-w-2xl"
+        footer={
+          <div className="w-full flex flex-wrap items-center justify-between gap-2">
+            <Button
+              type="button"
+              variant="secondary"
+              size="sm"
+              onClick={handleTestConnection}
+              disabled={testingConn || !form.managementIp}
+            >
+              {testingConn ? 'Menguji Koneksi...' : 'Tes Koneksi'}
+            </Button>
+            <div className="flex items-center gap-2">
+              <Button type="button" variant="ghost" size="sm" onClick={() => setShowModal(false)}>
+                Batal
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                disabled={saveDeviceMutation.isPending}
+                onClick={() =>
+                  saveDeviceMutation.mutate({
+                    ...form,
+                    groupId: form.groupId ? Number(form.groupId) : null,
+                    port: Number(form.port || 0),
+                    pingIntervalSec: Number(form.pingIntervalSec || 15),
+                    pollIntervalSec: Number(form.pollIntervalSec || 30),
+                    pingTimeoutMs: Number(form.pingTimeoutMs || 2000),
+                    pingRetries: Number(form.pingRetries || 2),
+                    failureThreshold: Number(form.failureThreshold || 3),
+                  })
+                }
               >
-                <X className="h-4 w-4" />
-              </button>
+                {saveDeviceMutation.isPending ? 'Menyimpan...' : 'Simpan Perangkat'}
+              </Button>
             </div>
+          </div>
+        }
+      >
+        <div className="space-y-4">
+          {formError && (
+            <div className="rounded-xl border border-rose-200 dark:border-rose-900 bg-rose-50 dark:bg-rose-950/40 px-3.5 py-2 text-xs text-[#DC2626] dark:text-rose-300">
+              {formError}
+            </div>
+          )}
 
-            {formError && (
-              <div className="rounded border border-red-300 dark:border-red-900 bg-red-50 dark:bg-red-950/40 px-3 py-2 text-xs text-red-700 dark:text-red-300">
-                {formError}
-              </div>
-            )}
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+            <div>
+              <label className="block font-medium mb-1">Nama Perangkat *</label>
+              <Input
+                value={form.deviceName}
+                onChange={(e) => setForm({ ...form, deviceName: e.target.value })}
+                placeholder="Core-CCR2004-HQ"
+              />
+            </div>
+            <div>
+              <label className="block font-medium mb-1">IP Manajemen / Hostname *</label>
+              <Input
+                value={form.managementIp}
+                onChange={(e) => setForm({ ...form, managementIp: e.target.value })}
+                onBlur={() => {
+                  const cleaned = form.managementIp.trim().replace(/^https?:\/\//i, '').replace(/\/.*$/, '');
+                  const m = cleaned.match(/^([^:\[\]]+):(\d{1,5})$/);
+                  if (m && !cleaned.includes('::')) {
+                    setForm((prev) => ({ ...prev, managementIp: m[1].trim(), port: m[2] }));
+                  } else if (cleaned !== form.managementIp) {
+                    setForm((prev) => ({ ...prev, managementIp: cleaned }));
+                  }
+                }}
+                placeholder="10.10.0.1 atau IP Publik"
+              />
+            </div>
+            <div>
+              <label className="block font-medium mb-1">Tipe Perangkat</label>
+              <Select
+                value={form.deviceType}
+                onChange={(e) =>
+                  handleDeviceTypeChange(e.target.value as DeviceFormState['deviceType'])
+                }
+              >
+                <option value="mikrotik_router">MikroTik Router</option>
+                <option value="mikrotik_switch">MikroTik Switch</option>
+                <option value="linux_server">Linux Server</option>
+              </Select>
+            </div>
+            <div>
+              <label className="block font-medium mb-1">Peran Topologi</label>
+              <Select
+                value={form.topologyRole}
+                onChange={(e) => setForm({ ...form, topologyRole: e.target.value })}
+              >
+                <option value="core_router">Core Router</option>
+                <option value="distribution_router">Distribution Router</option>
+                <option value="access_router">Access Router</option>
+                <option value="linux_server">Linux Server</option>
+              </Select>
+            </div>
+            <div>
+              <label className="block font-medium mb-1">Grup Perangkat</label>
+              <Select
+                value={form.groupId}
+                onChange={(e) => setForm({ ...form, groupId: e.target.value })}
+              >
+                <option value="">Tanpa Grup</option>
+                {groups.map((g) => (
+                  <option key={g.id} value={String(g.id)}>
+                    {g.name}
+                  </option>
+                ))}
+              </Select>
+            </div>
+            <div>
+              <label className="block font-medium mb-1">Lokasi / Rack</label>
+              <Input
+                value={form.location}
+                onChange={(e) => setForm({ ...form, location: e.target.value })}
+                placeholder="Server Room · Rack A2"
+              />
+            </div>
+          </div>
 
+          <div className="border-t border-[#E9E2F0] dark:border-[#2B223D] pt-3 space-y-3 text-xs">
+            <div className="font-semibold text-[#766B83] dark:text-[#9D8FB5]">
+              Collector &amp; Kredensial Terenkripsi (AES-256-GCM)
+            </div>
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div>
-                <label className="block text-xs font-medium mb-1">Device Name *</label>
-                <Input
-                  value={form.deviceName}
-                  onChange={(e) => setForm({ ...form, deviceName: e.target.value })}
-                  placeholder="Core-CCR2004-HQ"
-                />
-              </div>
-              <div>
-                <label className="block text-xs font-medium mb-1">Management IP / Hostname *</label>
-                <Input
-                  value={form.managementIp}
-                  onChange={(e) => setForm({ ...form, managementIp: e.target.value })}
-                  onBlur={() => {
-                    const cleaned = form.managementIp.trim().replace(/^https?:\/\//i, '').replace(/\/.*$/, '');
-                    const m = cleaned.match(/^([^:\[\]]+):(\d{1,5})$/);
-                    if (m && !cleaned.includes('::')) {
-                      setForm((prev) => ({ ...prev, managementIp: m[1].trim(), port: m[2] }));
-                    } else if (cleaned !== form.managementIp) {
-                      setForm((prev) => ({ ...prev, managementIp: cleaned }));
-                    }
-                  }}
-                  placeholder="10.10.0.1 or public IP"
-                />
-              </div>
-              <div>
-                <label className="block text-xs font-medium mb-1">Device Type</label>
+                <label className="block font-medium mb-1">Protokol Monitoring</label>
                 <Select
-                  value={form.deviceType}
-                  onChange={(e) =>
-                    handleDeviceTypeChange(e.target.value as DeviceFormState['deviceType'])
+                  value={form.monitoringProtocol}
+                  onChange={(e) => handleProtocolChange(e.target.value)}
+                >
+                  {form.deviceType === 'linux_server' ? (
+                    <>
+                      <option value="node_exporter">Prometheus Node Exporter</option>
+                      <option value="ssh">Linux SSH (Non-Root)</option>
+                      <option value="local_host">Local Host (/proc)</option>
+                      <option value="icmp">ICMP Ping Only</option>
+                    </>
+                  ) : (
+                    <>
+                      <option value="routeros_api">MikroTik RouterOS API (Port Dinamis)</option>
+                      <option value="routeros_api_ssl">MikroTik RouterOS API-SSL (TLS)</option>
+                      <option value="snmp_v2c">SNMP v2c</option>
+                      <option value="snmp_v3">SNMP v3 (Encrypted)</option>
+                      <option value="icmp">ICMP Ping Only</option>
+                    </>
+                  )}
+                </Select>
+              </div>
+              <div>
+                <label className="block font-medium mb-1">
+                  {form.monitoringProtocol === 'routeros_api' || form.monitoringProtocol === 'routeros_api_ssl'
+                    ? 'Port API RouterOS (Dinamis)'
+                    : 'Port'}
+                </label>
+                <Input
+                  type="number"
+                  min={1}
+                  max={65535}
+                  value={form.port}
+                  onChange={(e) => setForm({ ...form, port: e.target.value })}
+                  placeholder={
+                    form.monitoringProtocol === 'routeros_api'
+                      ? 'Default 8728 (cth: 8585)'
+                      : form.monitoringProtocol === 'routeros_api_ssl'
+                        ? 'Default 8729 (cth: 8585)'
+                        : 'Auto'
                   }
-                >
-                  <option value="mikrotik_router">MikroTik Router</option>
-                  <option value="mikrotik_switch">MikroTik Switch</option>
-                  <option value="linux_server">Linux Server</option>
-                </Select>
-              </div>
-              <div>
-                <label className="block text-xs font-medium mb-1">Topology Role</label>
-                <Select
-                  value={form.topologyRole}
-                  onChange={(e) => setForm({ ...form, topologyRole: e.target.value })}
-                >
-                  <option value="core_router">Core Router</option>
-                  <option value="distribution_router">Distribution Router</option>
-                  <option value="access_router">Access Router</option>
-                  <option value="linux_server">Linux Server</option>
-                </Select>
-              </div>
-              <div>
-                <label className="block text-xs font-medium mb-1">Device Group</label>
-                <Select
-                  value={form.groupId}
-                  onChange={(e) => setForm({ ...form, groupId: e.target.value })}
-                >
-                  <option value="">Ungrouped</option>
-                  {groups.map((g) => (
-                    <option key={g.id} value={String(g.id)}>
-                      {g.name}
-                    </option>
-                  ))}
-                </Select>
-              </div>
-              <div>
-                <label className="block text-xs font-medium mb-1">Location / Rack</label>
-                <Input
-                  value={form.location}
-                  onChange={(e) => setForm({ ...form, location: e.target.value })}
-                  placeholder="HQ Server Room · Rack A2"
                 />
               </div>
             </div>
 
-            {/* Monitoring Protocol & Encrypted Credentials */}
-            <div className="border-t border-slate-200 dark:border-slate-800 pt-3 space-y-3">
-              <div className="text-xs font-semibold text-slate-600 dark:text-slate-300">
-                Monitoring Collector &amp; Encrypted Credentials (AES-256-GCM)
-              </div>
+            {(form.monitoringProtocol === 'routeros_api' ||
+              form.monitoringProtocol === 'routeros_api_ssl' ||
+              form.monitoringProtocol === 'ssh') && (
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 <div>
-                  <label className="block text-xs font-medium mb-1">Collection Protocol</label>
-                  <Select
-                    value={form.monitoringProtocol}
-                    onChange={(e) => handleProtocolChange(e.target.value)}
-                  >
-                    {form.deviceType === 'linux_server' ? (
-                      <>
-                        <option value="node_exporter">Prometheus Node Exporter</option>
-                        <option value="ssh">Linux SSH (Non-Root)</option>
-                        <option value="local_host">Local Host (/proc)</option>
-                        <option value="icmp">ICMP Ping Only</option>
-                      </>
-                    ) : (
-                      <>
-                        <option value="routeros_api">MikroTik RouterOS API (Custom / Dynamic Port)</option>
-                        <option value="routeros_api_ssl">MikroTik RouterOS API-SSL (Custom / Dynamic Port)</option>
-                        <option value="snmp_v2c">SNMP v2c</option>
-                        <option value="snmp_v3">SNMP v3 (Encrypted)</option>
-                        <option value="icmp">ICMP Ping Only</option>
-                      </>
-                    )}
-                  </Select>
-                </div>
-                <div>
-                  <label className="block text-xs font-medium mb-1">
-                    {form.monitoringProtocol === 'routeros_api' || form.monitoringProtocol === 'routeros_api_ssl'
-                      ? 'RouterOS API Port (Dynamic)'
-                      : 'Port'}
-                  </label>
+                  <label className="block font-medium mb-1">Username</label>
                   <Input
-                    type="number"
-                    min={1}
-                    max={65535}
-                    value={form.port}
-                    onChange={(e) => setForm({ ...form, port: e.target.value })}
-                    placeholder={
-                      form.monitoringProtocol === 'routeros_api'
-                        ? 'Default 8728 (e.g. 8585)'
-                        : form.monitoringProtocol === 'routeros_api_ssl'
-                          ? 'Default 8729 (e.g. 8585)'
-                          : 'Auto'
-                    }
+                    value={form.username}
+                    onChange={(e) => setForm({ ...form, username: e.target.value })}
+                    placeholder={form.deviceType === 'linux_server' ? 'netwatch_mon' : 'api_monitor'}
                   />
-                  {(form.monitoringProtocol === 'routeros_api' ||
-                    form.monitoringProtocol === 'routeros_api_ssl') && (
-                    <p className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">
-                      Set any custom RouterOS API port (e.g. 8585), or leave blank for default.
-                    </p>
-                  )}
                 </div>
-              </div>
-
-              {(form.monitoringProtocol === 'routeros_api' ||
-                form.monitoringProtocol === 'routeros_api_ssl' ||
-                form.monitoringProtocol === 'ssh') && (
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  <div>
-                    <label className="block text-xs font-medium mb-1">Username</label>
-                    <Input
-                      value={form.username}
-                      onChange={(e) => setForm({ ...form, username: e.target.value })}
-                      placeholder={form.deviceType === 'linux_server' ? 'netwatch_mon' : 'api_monitor'}
-                    />
-                  </div>
-                  <div>
-                    <label className="block text-xs font-medium mb-1">
-                      Password {form.id ? '(leave blank to keep stored)' : ''}
-                    </label>
-                    <Input
-                      type="password"
-                      value={form.password}
-                      onChange={(e) => setForm({ ...form, password: e.target.value })}
-                    />
-                  </div>
-                  {form.monitoringProtocol === 'ssh' && (
-                    <div className="sm:col-span-2">
-                      <label className="block text-xs font-medium mb-1">
-                        SSH Private Key (Optional PEM)
-                      </label>
-                      <textarea
-                        rows={2}
-                        value={form.privateKey}
-                        onChange={(e) => setForm({ ...form, privateKey: e.target.value })}
-                        placeholder="-----BEGIN OPENSSH PRIVATE KEY-----"
-                        className="w-full rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#0B111E] px-3 py-2 text-xs font-mono"
-                      />
-                    </div>
-                  )}
-                </div>
-              )}
-
-              {form.monitoringProtocol === 'snmp_v2c' && (
                 <div>
-                  <label className="block text-xs font-medium mb-1">
-                    SNMP v2c Community String {form.id ? '(leave blank to keep stored)' : ''}
+                  <label className="block font-medium mb-1">
+                    Password {form.id ? '(kosongkan jika tidak ganti)' : ''}
                   </label>
                   <Input
                     type="password"
-                    value={form.snmpCommunity}
-                    onChange={(e) => setForm({ ...form, snmpCommunity: e.target.value })}
-                    placeholder="public"
+                    value={form.password}
+                    onChange={(e) => setForm({ ...form, password: e.target.value })}
                   />
                 </div>
-              )}
-
-              {form.monitoringProtocol === 'snmp_v3' && (
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  <div>
-                    <label className="block text-xs font-medium mb-1">SNMPv3 Username</label>
-                    <Input
-                      value={form.username}
-                      onChange={(e) => setForm({ ...form, username: e.target.value })}
+                {form.monitoringProtocol === 'ssh' && (
+                  <div className="sm:col-span-2">
+                    <label className="block font-medium mb-1">SSH Private Key (Opsional PEM)</label>
+                    <textarea
+                      rows={2}
+                      value={form.privateKey}
+                      onChange={(e) => setForm({ ...form, privateKey: e.target.value })}
+                      placeholder="-----BEGIN OPENSSH PRIVATE KEY-----"
+                      className="w-full rounded-xl border border-[#E9E2F0] dark:border-[#34294B] bg-white dark:bg-[#120D1D] px-3 py-2 text-xs font-mono"
                     />
                   </div>
-                  <div>
-                    <label className="block text-xs font-medium mb-1">Security Level</label>
-                    <Select
-                      value={form.snmpV3SecurityLevel}
-                      onChange={(e) => setForm({ ...form, snmpV3SecurityLevel: e.target.value })}
-                    >
-                      <option value="authPriv">authPriv (Auth + Encryption)</option>
-                      <option value="authNoPriv">authNoPriv</option>
-                      <option value="noAuthNoPriv">noAuthNoPriv</option>
-                    </Select>
-                  </div>
-                  <div>
-                    <label className="block text-xs font-medium mb-1">Auth Protocol / Passphrase</label>
-                    <div className="flex gap-2">
-                      <Select
-                        className="w-28"
-                        value={form.snmpV3AuthProto}
-                        onChange={(e) => setForm({ ...form, snmpV3AuthProto: e.target.value })}
-                      >
-                        <option value="SHA">SHA</option>
-                        <option value="MD5">MD5</option>
-                      </Select>
-                      <Input
-                        type="password"
-                        value={form.snmpV3AuthPass}
-                        onChange={(e) => setForm({ ...form, snmpV3AuthPass: e.target.value })}
-                        placeholder="Auth passphrase"
-                      />
-                    </div>
-                  </div>
-                  <div>
-                    <label className="block text-xs font-medium mb-1">Privacy Protocol / Passphrase</label>
-                    <div className="flex gap-2">
-                      <Select
-                        className="w-28"
-                        value={form.snmpV3PrivProto}
-                        onChange={(e) => setForm({ ...form, snmpV3PrivProto: e.target.value })}
-                      >
-                        <option value="AES">AES</option>
-                        <option value="DES">DES</option>
-                      </Select>
-                      <Input
-                        type="password"
-                        value={form.snmpV3PrivPass}
-                        onChange={(e) => setForm({ ...form, snmpV3PrivPass: e.target.value })}
-                        placeholder="Priv passphrase"
-                      />
-                    </div>
-                  </div>
-                </div>
-              )}
-
-              {form.monitoringProtocol === 'node_exporter' && (
-                <div>
-                  <label className="block text-xs font-medium mb-1">
-                    Node Exporter Metrics URL (Optional override)
-                  </label>
-                  <Input
-                    value={form.nodeExporterUrl}
-                    onChange={(e) => setForm({ ...form, nodeExporterUrl: e.target.value })}
-                    placeholder={`http://${form.managementIp || '10.0.10.20'}:9100/metrics`}
-                  />
-                </div>
-              )}
-            </div>
-
-            {/* Intervals & ICMP Config */}
-            <div className="border-t border-slate-200 dark:border-slate-800 pt-3 grid grid-cols-2 sm:grid-cols-4 gap-3">
-              <div>
-                <label className="block text-xs font-medium mb-1">Ping Interval (s)</label>
-                <Input
-                  type="number"
-                  value={form.pingIntervalSec}
-                  onChange={(e) => setForm({ ...form, pingIntervalSec: e.target.value })}
-                />
-              </div>
-              <div>
-                <label className="block text-xs font-medium mb-1">Poll Interval (s)</label>
-                <Input
-                  type="number"
-                  value={form.pollIntervalSec}
-                  onChange={(e) => setForm({ ...form, pollIntervalSec: e.target.value })}
-                />
-              </div>
-              <div>
-                <label className="block text-xs font-medium mb-1">Retries</label>
-                <Input
-                  type="number"
-                  value={form.pingRetries}
-                  onChange={(e) => setForm({ ...form, pingRetries: e.target.value })}
-                />
-              </div>
-              <div>
-                <label className="block text-xs font-medium mb-1">Fail Threshold</label>
-                <Input
-                  type="number"
-                  value={form.failureThreshold}
-                  onChange={(e) => setForm({ ...form, failureThreshold: e.target.value })}
-                />
-              </div>
-            </div>
-
-            {testResult && (
-              <div
-                className={`flex items-center gap-2 rounded-md border px-3 py-2 text-xs ${
-                  testResult.ok
-                    ? 'border-emerald-300 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950/30 text-emerald-700 dark:text-emerald-300'
-                    : 'border-amber-300 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/30 text-amber-800 dark:text-amber-300'
-                }`}
-              >
-                {testResult.ok ? (
-                  <CheckCircle2 className="h-4 w-4 shrink-0" />
-                ) : (
-                  <AlertCircle className="h-4 w-4 shrink-0" />
                 )}
-                <span className="whitespace-pre-wrap break-words">{testResult.message}</span>
               </div>
             )}
 
-            <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-200 dark:border-slate-800">
-              <Button
-                type="button"
-                variant="secondary"
-                onClick={handleTestConnection}
-                disabled={testingConn || !form.managementIp}
-              >
-                {testingConn ? 'Testing...' : 'Test Connection'}
-              </Button>
-              <div className="flex items-center gap-2">
-                <Button type="button" variant="ghost" onClick={() => setShowModal(false)}>
-                  Cancel
-                </Button>
-                <Button
-                  type="button"
-                  disabled={saveDeviceMutation.isPending}
-                  onClick={() =>
-                    saveDeviceMutation.mutate({
-                      ...form,
-                      groupId: form.groupId ? Number(form.groupId) : null,
-                      port: Number(form.port || 0),
-                      pingIntervalSec: Number(form.pingIntervalSec || 15),
-                      pollIntervalSec: Number(form.pollIntervalSec || 30),
-                      pingTimeoutMs: Number(form.pingTimeoutMs || 2000),
-                      pingRetries: Number(form.pingRetries || 2),
-                      failureThreshold: Number(form.failureThreshold || 3),
-                    })
-                  }
-                >
-                  {saveDeviceMutation.isPending ? 'Saving...' : 'Save Device'}
-                </Button>
+            {form.monitoringProtocol === 'snmp_v2c' && (
+              <div>
+                <label className="block font-medium mb-1">
+                  SNMP v2c Community String {form.id ? '(kosongkan jika tetap)' : ''}
+                </label>
+                <Input
+                  type="password"
+                  value={form.snmpCommunity}
+                  onChange={(e) => setForm({ ...form, snmpCommunity: e.target.value })}
+                  placeholder="public"
+                />
               </div>
+            )}
+
+            {form.monitoringProtocol === 'snmp_v3' && (
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div>
+                  <label className="block font-medium mb-1">SNMPv3 Username</label>
+                  <Input
+                    value={form.username}
+                    onChange={(e) => setForm({ ...form, username: e.target.value })}
+                  />
+                </div>
+                <div>
+                  <label className="block font-medium mb-1">Security Level</label>
+                  <Select
+                    value={form.snmpV3SecurityLevel}
+                    onChange={(e) => setForm({ ...form, snmpV3SecurityLevel: e.target.value })}
+                  >
+                    <option value="authPriv">authPriv (Auth + Encryption)</option>
+                    <option value="authNoPriv">authNoPriv</option>
+                    <option value="noAuthNoPriv">noAuthNoPriv</option>
+                  </Select>
+                </div>
+                <div>
+                  <label className="block font-medium mb-1">Auth Protocol / Passphrase</label>
+                  <div className="flex gap-2">
+                    <Select
+                      className="w-28"
+                      value={form.snmpV3AuthProto}
+                      onChange={(e) => setForm({ ...form, snmpV3AuthProto: e.target.value })}
+                    >
+                      <option value="SHA">SHA</option>
+                      <option value="MD5">MD5</option>
+                    </Select>
+                    <Input
+                      type="password"
+                      value={form.snmpV3AuthPass}
+                      onChange={(e) => setForm({ ...form, snmpV3AuthPass: e.target.value })}
+                      placeholder="Auth passphrase"
+                    />
+                  </div>
+                </div>
+                <div>
+                  <label className="block font-medium mb-1">Privacy Protocol / Passphrase</label>
+                  <div className="flex gap-2">
+                    <Select
+                      className="w-28"
+                      value={form.snmpV3PrivProto}
+                      onChange={(e) => setForm({ ...form, snmpV3PrivProto: e.target.value })}
+                    >
+                      <option value="AES">AES</option>
+                      <option value="DES">DES</option>
+                    </Select>
+                    <Input
+                      type="password"
+                      value={form.snmpV3PrivPass}
+                      onChange={(e) => setForm({ ...form, snmpV3PrivPass: e.target.value })}
+                      placeholder="Priv passphrase"
+                    />
+                  </div>
+                </div>
+              </div>
+            )}
+
+            {form.monitoringProtocol === 'node_exporter' && (
+              <div>
+                <label className="block font-medium mb-1">
+                  URL Node Exporter Metrics (Opsional override)
+                </label>
+                <Input
+                  value={form.nodeExporterUrl}
+                  onChange={(e) => setForm({ ...form, nodeExporterUrl: e.target.value })}
+                  placeholder={`http://${form.managementIp || '10.0.10.20'}:9100/metrics`}
+                />
+              </div>
+            )}
+          </div>
+
+          <div className="border-t border-[#E9E2F0] dark:border-[#2B223D] pt-3 grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
+            <div>
+              <label className="block font-medium mb-1">Ping Interval (dtk)</label>
+              <Input
+                type="number"
+                value={form.pingIntervalSec}
+                onChange={(e) => setForm({ ...form, pingIntervalSec: e.target.value })}
+              />
             </div>
-          </Panel>
+            <div>
+              <label className="block font-medium mb-1">Poll Interval (dtk)</label>
+              <Input
+                type="number"
+                value={form.pollIntervalSec}
+                onChange={(e) => setForm({ ...form, pollIntervalSec: e.target.value })}
+              />
+            </div>
+            <div>
+              <label className="block font-medium mb-1">Retries</label>
+              <Input
+                type="number"
+                value={form.pingRetries}
+                onChange={(e) => setForm({ ...form, pingRetries: e.target.value })}
+              />
+            </div>
+            <div>
+              <label className="block font-medium mb-1">Ambang Gagal</label>
+              <Input
+                type="number"
+                value={form.failureThreshold}
+                onChange={(e) => setForm({ ...form, failureThreshold: e.target.value })}
+              />
+            </div>
+          </div>
+
+          {testResult && (
+            <div
+              className={`flex items-center gap-2 rounded-xl border px-3.5 py-2.5 text-xs ${
+                testResult.ok
+                  ? 'border-emerald-200 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950/30 text-[#16A34A] dark:text-emerald-300'
+                  : 'border-amber-200 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/30 text-amber-800 dark:text-amber-300'
+              }`}
+            >
+              {testResult.ok ? (
+                <CheckCircle2 className="h-4 w-4 shrink-0" />
+              ) : (
+                <AlertCircle className="h-4 w-4 shrink-0" />
+              )}
+              <span className="whitespace-pre-wrap break-words">{testResult.message}</span>
+            </div>
+          )}
         </div>
-      )}
+      </Modal>
 
       {/* Bulk Import Modal */}
-      {showBulkModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4">
-          <Panel className="w-full max-w-xl p-6 space-y-4">
-            <div className="flex items-center justify-between">
-              <h3 className="text-base font-semibold">Bulk CSV Device Import</h3>
-              <button onClick={() => setShowBulkModal(false)} className="cursor-pointer">
-                <X className="h-4 w-4" />
-              </button>
-            </div>
-            <p className="text-xs text-slate-500 dark:text-slate-400">
-              Paste CSV rows with columns:{' '}
-              <code>deviceName,managementIp,deviceType,monitoringProtocol,port,location</code>
-            </p>
-            <textarea
-              rows={7}
-              value={bulkText}
-              onChange={(e) => setBulkText(e.target.value)}
-              className="w-full rounded-md border border-slate-300 dark:border-slate-700 bg-white dark:bg-[#0B111E] p-3 text-xs font-mono"
-            />
-            <div className="flex justify-end gap-2">
-              <Button variant="ghost" onClick={() => setShowBulkModal(false)}>
-                Cancel
-              </Button>
-              <Button onClick={handleBulkSubmit}>Import Devices</Button>
-            </div>
-          </Panel>
+      <Modal
+        open={showBulkModal}
+        onClose={() => setShowBulkModal(false)}
+        title="Bulk CSV Import Perangkat"
+        maxWidth="max-w-xl"
+        footer={
+          <>
+            <Button variant="ghost" size="sm" onClick={() => setShowBulkModal(false)}>
+              Batal
+            </Button>
+            <Button size="sm" onClick={handleBulkSubmit}>
+              Import Perangkat
+            </Button>
+          </>
+        }
+      >
+        <div className="space-y-3 text-xs">
+          <p className="text-[#766B83] dark:text-[#9D8FB5]">
+            Tempel baris CSV dengan kolom:{' '}
+            <code className="font-mono">deviceName,managementIp,deviceType,monitoringProtocol,port,location</code>
+          </p>
+          <textarea
+            rows={7}
+            value={bulkText}
+            onChange={(e) => setBulkText(e.target.value)}
+            className="w-full rounded-xl border border-[#E9E2F0] dark:border-[#34294B] bg-white dark:bg-[#120D1D] p-3 text-xs font-mono"
+          />
         </div>
-      )}
+      </Modal>
 
       {/* Groups Modal */}
-      {showGroupModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4">
-          <Panel className="w-full max-w-lg p-6 space-y-4">
-            <div className="flex items-center justify-between">
-              <h3 className="text-base font-semibold">Device Groups</h3>
-              <button onClick={() => setShowGroupModal(false)} className="cursor-pointer">
-                <X className="h-4 w-4" />
-              </button>
-            </div>
-            <div className="space-y-2 max-h-52 overflow-y-auto divide-y divide-slate-100 dark:divide-slate-800">
-              {groups.map((g) => (
-                <div key={g.id} className="py-2 flex items-center justify-between text-xs">
-                  <div>
-                    <div className="font-medium">{g.name}</div>
-                    <div className="text-slate-500">{g.description || 'No description'}</div>
-                  </div>
-                  <span className="font-mono text-slate-400">{g.device_count} devices</span>
+      <Modal
+        open={showGroupModal}
+        onClose={() => setShowGroupModal(false)}
+        title="Grup Perangkat"
+        maxWidth="max-w-lg"
+      >
+        <div className="space-y-4">
+          <div className="space-y-2 max-h-52 overflow-y-auto divide-y divide-[#F0EBF5] dark:divide-[#241B38]">
+            {groups.map((g) => (
+              <div key={g.id} className="py-2 flex items-center justify-between text-xs">
+                <div>
+                  <div className="font-semibold">{g.name}</div>
+                  <div className="text-[#766B83]">{g.description || 'Tanpa deskripsi'}</div>
                 </div>
-              ))}
-            </div>
-            <div className="border-t border-slate-200 dark:border-slate-800 pt-3 space-y-2">
-              <Input
-                value={newGroupName}
-                onChange={(e) => setNewGroupName(e.target.value)}
-                placeholder="New group name"
-              />
-              <Input
-                value={newGroupDesc}
-                onChange={(e) => setNewGroupDesc(e.target.value)}
-                placeholder="Description"
-              />
-              <Button
-                className="w-full"
-                disabled={!newGroupName.trim()}
-                onClick={() => createGroupMutation.mutate()}
-              >
-                Create Group
-              </Button>
-            </div>
-          </Panel>
+                <span className="font-mono text-[#766B83]">{g.device_count} perangkat</span>
+              </div>
+            ))}
+          </div>
+          <div className="border-t border-[#E9E2F0] dark:border-[#2B223D] pt-3 space-y-2">
+            <Input
+              value={newGroupName}
+              onChange={(e) => setNewGroupName(e.target.value)}
+              placeholder="Nama grup baru"
+            />
+            <Input
+              value={newGroupDesc}
+              onChange={(e) => setNewGroupDesc(e.target.value)}
+              placeholder="Deskripsi singkat"
+            />
+            <Button
+              className="w-full"
+              size="sm"
+              disabled={!newGroupName.trim() || createGroupMutation.isPending}
+              onClick={() => createGroupMutation.mutate()}
+            >
+              Buat Grup Baru
+            </Button>
+          </div>
         </div>
-      )}
+      </Modal>
+
+      {/* Confirm Delete Device Dialog */}
+      <ConfirmDialog
+        open={Boolean(deleteTarget)}
+        title="Hapus Perangkat"
+        message={
+          <span>
+            Yakin ingin menghapus perangkat <strong>{deleteTarget?.device_name}</strong> ({deleteTarget?.management_ip})? Histori telemetry terkait juga akan dihapus.
+          </span>
+        }
+        confirmLabel="Ya, Hapus"
+        loading={deleteMutation.isPending}
+        onConfirm={() => {
+          if (deleteTarget) deleteMutation.mutate(deleteTarget.id);
+        }}
+        onCancel={() => setDeleteTarget(null)}
+      />
     </div>
   );
 }

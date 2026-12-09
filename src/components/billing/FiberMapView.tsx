@@ -1,10 +1,10 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import L from 'leaflet';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Layers, MapPin, RefreshCw, Search, Settings2 } from 'lucide-react';
+import { Layers, MapPin, RefreshCw, Settings2 } from 'lucide-react';
 import { apiFetch } from '../../lib/api';
 import { useAppStore } from '../../store/authStore';
-import { Button, Input, Panel, Select } from '../ui';
+import { Button, Input, Modal, Panel, SearchField, Select, useToast } from '../ui';
 
 interface MapDataPayload {
   defaultCenter: { lat: number; lng: number; zoom: number };
@@ -86,6 +86,7 @@ const DEFAULT_LNG = 106.27596062079027;
 
 export function FiberMapView() {
   const queryClient = useQueryClient();
+  const { toast } = useToast();
   const user = useAppStore((s) => s.user);
   const mapFocusCustomerId = useAppStore((s) => s.mapFocusCustomerId);
   const clearMapFocus = useAppStore((s) => s.clearMapFocus);
@@ -110,7 +111,6 @@ export function FiberMapView() {
     id: number;
     label: string;
   } | null>(null);
-  const [notice, setNotice] = useState('');
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [mapSettingsForm, setMapSettingsForm] = useState({
     provider: 'esri' as 'esri' | 'mapbox' | 'custom',
@@ -164,7 +164,11 @@ export function FiberMapView() {
       });
     },
     onSuccess: (_res, vars) => {
-      setNotice(`Koordinat diperbarui ke ${vars.lat.toFixed(6)}, ${vars.lng.toFixed(6)}`);
+      toast({
+        title: 'Koordinat lokasi diperbarui',
+        description: `${vars.lat.toFixed(6)}, ${vars.lng.toFixed(6)}`,
+        variant: 'success',
+      });
       setPickTarget(null);
       void queryClient.invalidateQueries({ queryKey: ['fiber-map-data'] });
     },
@@ -178,13 +182,12 @@ export function FiberMapView() {
       }),
     onSuccess: () => {
       setSettingsOpen(false);
-      setNotice('Provider peta satelit berhasil disimpan.');
+      toast({ title: 'Provider peta satelit disimpan', variant: 'success' });
       void queryClient.invalidateQueries({ queryKey: ['fiber-map-data'] });
       void queryClient.invalidateQueries({ queryKey: ['fiber-map-settings'] });
     },
   });
 
-  // Initialize Leaflet Map once
   useEffect(() => {
     if (!mapContainerRef.current || mapInstanceRef.current) return;
     const map = L.map(mapContainerRef.current, {
@@ -204,7 +207,6 @@ export function FiberMapView() {
     };
   }, []);
 
-  // Update Satellite Tile Layer
   useEffect(() => {
     const map = mapInstanceRef.current;
     if (!map || !mapData?.mapConfig) return;
@@ -217,7 +219,6 @@ export function FiberMapView() {
     }).addTo(map);
   }, [mapData?.mapConfig?.tileUrl, mapData?.mapConfig?.attribution]);
 
-  // Handle Click-to-Set Coordinates when pickTarget is active
   useEffect(() => {
     const map = mapInstanceRef.current;
     if (!map) return;
@@ -260,7 +261,6 @@ export function FiberMapView() {
     return { odcs, odps, customers };
   }, [mapData, search, filterStatus]);
 
-  // Render Markers & Fiber Connection Lines
   useEffect(() => {
     const group = vectorGroupRef.current;
     if (!group) return;
@@ -275,7 +275,7 @@ export function FiberMapView() {
                 [o.odc_lat, o.odc_lng],
                 [o.latitude, o.longitude],
               ],
-              { color: '#6366f1', weight: 2.5, opacity: 0.75, dashArray: '6,4' }
+              { color: '#9333EA', weight: 2.5, opacity: 0.8, dashArray: '6,4' }
             ).addTo(group);
           }
         });
@@ -289,7 +289,7 @@ export function FiberMapView() {
                 [c.latitude, c.longitude],
               ],
               {
-                color: c.status === 'isolated' ? '#ef4444' : '#38bdf8',
+                color: c.status === 'isolated' ? '#DC2626' : '#EC4899',
                 weight: 1.8,
                 opacity: 0.85,
               }
@@ -304,7 +304,7 @@ export function FiberMapView() {
         if (o.latitude === null || o.longitude === null) return;
         const icon = L.divIcon({
           className: '',
-          html: `<div style="background:#4f46e5;color:#fff;border:2px solid #fff;border-radius:6px;padding:2px 6px;font-size:10px;font-weight:700;white-space:nowrap;box-shadow:0 2px 6px rgba(0,0,0,0.45)">ODC ${o.code}</div>`,
+          html: `<div style="background:#7E22CE;color:#fff;border:2px solid #fff;border-radius:8px;padding:2px 7px;font-size:10px;font-weight:700;white-space:nowrap;box-shadow:0 2px 6px rgba(0,0,0,0.45)">ODC ${o.code}</div>`,
         });
         const marker = L.marker([o.latitude, o.longitude], { icon, draggable: Boolean(canWrite) }).addTo(group);
         marker.bindPopup(
@@ -327,7 +327,7 @@ export function FiberMapView() {
     if (showOdp) {
       filteredData.odps.forEach((o) => {
         if (o.latitude === null || o.longitude === null) return;
-        const color = o.available_ports === 0 ? '#dc2626' : '#0284c7';
+        const color = o.available_ports === 0 ? '#DC2626' : '#9333EA';
         const icon = L.divIcon({
           className: '',
           html: `<div style="background:${color};color:#fff;border:2px solid #fff;border-radius:999px;padding:2px 7px;font-size:10px;font-weight:700;white-space:nowrap;box-shadow:0 2px 6px rgba(0,0,0,0.45)">${o.code} (${o.used_ports}/${o.port_capacity})</div>`,
@@ -356,12 +356,12 @@ export function FiberMapView() {
         if (c.latitude === null || c.longitude === null) return;
         const bg =
           c.status === 'isolated'
-            ? '#ef4444'
+            ? '#DC2626'
             : c.connection_status === 'online'
-              ? '#10b981'
+              ? '#16A34A'
               : c.connection_status === 'offline'
-                ? '#f59e0b'
-                : '#64748b';
+                ? '#F59E0B'
+                : '#766B83';
         const icon = L.divIcon({
           className: '',
           html: `<div style="width:14px;height:14px;border-radius:999px;background:${bg};border:2px solid #fff;box-shadow:0 1px 4px rgba(0,0,0,0.6)"></div>`,
@@ -370,7 +370,7 @@ export function FiberMapView() {
         });
         const marker = L.marker([c.latitude, c.longitude], { icon, draggable: Boolean(canWrite) }).addTo(group);
         const ontInfoHtml = c.ont_device_id
-          ? `<hr style="margin:4px 0;border:none;border-top:1px solid #cbd5e1"/>
+          ? `<hr style="margin:4px 0;border:none;border-top:1px solid #E9E2F0"/>
              <div><strong>ONT GenieACS:</strong> ${escHtml(c.ont_model || c.ont_serial || c.ont_device_id)}</div>
              <div>Status ONT: <strong>${escHtml((c.ont_status || 'unknown').toUpperCase())}</strong> · RX: ${escHtml(c.ont_rx_power || (c.ont_rx_power_dbm !== null && c.ont_rx_power_dbm !== undefined ? `${c.ont_rx_power_dbm} dBm` : '-'))}</div>
              <div>SSID WiFi: <code>${escHtml(c.ont_wifi_ssid || '-')}</code></div>`
@@ -397,7 +397,6 @@ export function FiberMapView() {
     }
   }, [filteredData, showOdc, showOdp, showCustomers, showLines, canWrite]);
 
-  // Focus map when navigated from GenieACS Device Detail ("Lihat Lokasi di Peta")
   useEffect(() => {
     if (!mapFocusCustomerId || !mapData?.customers) return;
     const target = mapData.customers.find((c) => c.id === mapFocusCustomerId);
@@ -408,12 +407,20 @@ export function FiberMapView() {
       if (marker) {
         marker.openPopup();
       }
-      setNotice(`Menampilkan lokasi pelanggan ${target.full_name} (${target.customer_code}) di peta.`);
+      toast({
+        title: `Menampilkan ${target.full_name}`,
+        description: `Kode: ${target.customer_code}`,
+        variant: 'info',
+      });
     } else {
-      setNotice(`Pelanggan ${target.full_name} belum memiliki koordinat lokasi di peta. Klik "Set" pada daftar di sebelah kanan untuk menempatkannya.`);
+      toast({
+        title: `${target.full_name} belum memiliki titik peta`,
+        description: 'Klik "Set" pada daftar pelanggan di sebelah kanan untuk menempatkannya.',
+        variant: 'warning',
+      });
     }
     clearMapFocus();
-  }, [mapFocusCustomerId, mapData, clearMapFocus]);
+  }, [mapFocusCustomerId, mapData, clearMapFocus, toast]);
 
   const unplacedCustomers = (mapData?.customers || []).filter((c) => c.latitude === null || c.longitude === null);
   const unplacedOdps = (mapData?.odps || []).filter((o) => o.latitude === null || o.longitude === null);
@@ -422,8 +429,10 @@ export function FiberMapView() {
     <div className="space-y-4">
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
         <div>
-          <h1 className="text-xl font-bold">Peta Jaringan Satelit (ODC · ODP · Pelanggan)</h1>
-          <p className="text-xs text-slate-500 mt-0.5 font-mono">
+          <h1 className="text-xl font-bold text-[#241B32] dark:text-slate-100">
+            Peta Jaringan Satelit (ODC · ODP · Pelanggan)
+          </h1>
+          <p className="text-xs text-[#766B83] dark:text-slate-400 mt-0.5 font-mono">
             Pusat Default: {DEFAULT_LAT}, {DEFAULT_LNG} · Provider: {(mapData?.mapConfig?.provider || 'esri').toUpperCase()} · Geser marker atau klik peta untuk update koordinat
           </p>
         </div>
@@ -442,23 +451,16 @@ export function FiberMapView() {
             </Button>
           )}
           <Button variant="secondary" size="sm" onClick={() => void refetch()} disabled={isFetching}>
-            <RefreshCw className={`h-3.5 w-3.5 ${isFetching ? 'animate-spin' : ''}`} /> Refresh
+            <RefreshCw className={`h-3.5 w-3.5 ${isFetching ? 'animate-spin' : ''}`} /> Segarkan
           </Button>
         </div>
       </div>
 
-      {notice && (
-        <div className="rounded-lg border border-emerald-300 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950/30 px-4 py-2 text-xs flex justify-between">
-          <span>{notice}</span>
-          <button onClick={() => setNotice('')} className="underline cursor-pointer">Tutup</button>
-        </div>
-      )}
-
       {pickTarget && (
-        <div className="rounded-lg border border-sky-400 bg-sky-50 dark:bg-sky-950/40 px-4 py-2.5 text-xs flex items-center justify-between">
+        <div className="rounded-xl border border-[#9333EA]/40 bg-[#F3E8FF] dark:bg-[#9333EA]/15 px-4 py-2.5 text-xs flex items-center justify-between text-[#241B32] dark:text-slate-100">
           <span>
             Mode Penempatan Aktif: <strong>Klik lokasi pada peta satelit</strong> untuk menetapkan koordinat{' '}
-            <span className="font-mono font-semibold">{pickTarget.label}</span>
+            <span className="font-mono font-semibold text-[#7E22CE] dark:text-[#E9D5FF]">{pickTarget.label}</span>
           </span>
           <Button variant="secondary" size="sm" onClick={() => setPickTarget(null)}>Batal</Button>
         </div>
@@ -467,13 +469,11 @@ export function FiberMapView() {
       <Panel className="p-3.5">
         <div className="flex flex-wrap items-center justify-between gap-3 text-xs">
           <div className="flex flex-wrap items-center gap-2">
-            <div className="relative w-64">
-              <Search className="h-3.5 w-3.5 text-slate-400 absolute left-3 top-2.5" />
-              <Input
+            <div className="w-64">
+              <SearchField
                 value={search}
-                onChange={(e) => setSearch(e.target.value)}
+                onChange={setSearch}
                 placeholder="Cari pelanggan, ODC, ODP, alamat..."
-                className="pl-8"
               />
             </div>
             <Select value={filterStatus} onChange={(e) => setFilterStatus(e.target.value as typeof filterStatus)} className="w-40">
@@ -485,21 +485,23 @@ export function FiberMapView() {
           </div>
 
           <div className="flex flex-wrap items-center gap-4">
-            <span className="inline-flex items-center gap-1 text-slate-500"><Layers className="h-3.5 w-3.5" /> Layer:</span>
+            <span className="inline-flex items-center gap-1 text-[#766B83] dark:text-slate-400">
+              <Layers className="h-3.5 w-3.5" /> Layer:
+            </span>
             <label className="inline-flex items-center gap-1.5 cursor-pointer">
-              <input type="checkbox" checked={showOdc} onChange={(e) => setShowOdc(e.target.checked)} />
+              <input type="checkbox" className="accent-[#9333EA]" checked={showOdc} onChange={(e) => setShowOdc(e.target.checked)} />
               <span>ODC ({filteredData.odcs.length})</span>
             </label>
             <label className="inline-flex items-center gap-1.5 cursor-pointer">
-              <input type="checkbox" checked={showOdp} onChange={(e) => setShowOdp(e.target.checked)} />
+              <input type="checkbox" className="accent-[#9333EA]" checked={showOdp} onChange={(e) => setShowOdp(e.target.checked)} />
               <span>ODP ({filteredData.odps.length})</span>
             </label>
             <label className="inline-flex items-center gap-1.5 cursor-pointer">
-              <input type="checkbox" checked={showCustomers} onChange={(e) => setShowCustomers(e.target.checked)} />
+              <input type="checkbox" className="accent-[#9333EA]" checked={showCustomers} onChange={(e) => setShowCustomers(e.target.checked)} />
               <span>Pelanggan ({filteredData.customers.length})</span>
             </label>
             <label className="inline-flex items-center gap-1.5 cursor-pointer">
-              <input type="checkbox" checked={showLines} onChange={(e) => setShowLines(e.target.checked)} />
+              <input type="checkbox" className="accent-[#9333EA]" checked={showLines} onChange={(e) => setShowLines(e.target.checked)} />
               <span>Garis Kabel</span>
             </label>
           </div>
@@ -513,32 +515,31 @@ export function FiberMapView() {
             className="w-full h-[540px] z-10"
             style={{ cursor: pickTarget ? 'crosshair' : 'grab' }}
           />
-          <div className="px-4 py-2 border-t border-slate-200 dark:border-slate-800 bg-white dark:bg-[#0F172A] flex flex-wrap gap-4 text-[11px]">
-            <span className="inline-flex items-center gap-1.5"><span className="h-2.5 w-2.5 rounded bg-indigo-600 inline-block" /> ODC</span>
-            <span className="inline-flex items-center gap-1.5"><span className="h-2.5 w-2.5 rounded-full bg-sky-600 inline-block" /> ODP Tersedia</span>
-            <span className="inline-flex items-center gap-1.5"><span className="h-2.5 w-2.5 rounded-full bg-red-600 inline-block" /> ODP Penuh / Isolir</span>
-            <span className="inline-flex items-center gap-1.5"><span className="h-2.5 w-2.5 rounded-full bg-emerald-500 inline-block" /> Pelanggan Online</span>
-            <span className="inline-flex items-center gap-1.5"><span className="h-2.5 w-2.5 rounded-full bg-amber-500 inline-block" /> Pelanggan Offline</span>
+          <div className="px-4 py-2.5 border-t border-[#E9E2F0] dark:border-[#2C2240] bg-white dark:bg-[#181326] flex flex-wrap gap-4 text-[11px]">
+            <span className="inline-flex items-center gap-1.5"><span className="h-2.5 w-2.5 rounded bg-[#7E22CE] inline-block" /> ODC</span>
+            <span className="inline-flex items-center gap-1.5"><span className="h-2.5 w-2.5 rounded-full bg-[#9333EA] inline-block" /> ODP Tersedia</span>
+            <span className="inline-flex items-center gap-1.5"><span className="h-2.5 w-2.5 rounded-full bg-[#DC2626] inline-block" /> ODP Penuh / Isolir</span>
+            <span className="inline-flex items-center gap-1.5"><span className="h-2.5 w-2.5 rounded-full bg-[#16A34A] inline-block" /> Pelanggan Online</span>
+            <span className="inline-flex items-center gap-1.5"><span className="h-2.5 w-2.5 rounded-full bg-[#F59E0B] inline-block" /> Pelanggan Offline</span>
           </div>
         </Panel>
 
-        {/* Side placement & search quick list */}
         <Panel className="p-4 space-y-3 max-h-[590px] overflow-y-auto text-xs">
-          <div className="font-semibold">Penempatan Koordinat Cepat</div>
-          <p className="text-[11px] text-slate-500">
+          <div className="font-semibold text-[#241B32] dark:text-slate-100">Penempatan Koordinat Cepat</div>
+          <p className="text-[11px] text-[#766B83] dark:text-slate-400">
             Pilih ODP atau pelanggan di bawah untuk menempatkan titiknya langsung dengan klik pada peta satelit.
           </p>
 
           {unplacedOdps.length > 0 && (
             <div className="space-y-1">
-              <div className="text-[11px] font-semibold text-amber-600">ODP Belum Punya Koordinat ({unplacedOdps.length})</div>
+              <div className="text-[11px] font-semibold text-[#F59E0B]">ODP Belum Punya Koordinat ({unplacedOdps.length})</div>
               {unplacedOdps.slice(0, 8).map((o) => (
-                <div key={o.id} className="flex items-center justify-between py-1 border-b border-slate-100 dark:border-slate-800">
+                <div key={o.id} className="flex items-center justify-between py-1 border-b border-[#F1ECF7] dark:border-[#2C2240]">
                   <span className="truncate font-mono">{o.code}</span>
                   {canWrite && (
                     <button
                       onClick={() => setPickTarget({ kind: 'odp', id: o.id, label: `ODP ${o.code}` })}
-                      className="text-sky-600 hover:underline cursor-pointer shrink-0"
+                      className="text-[#9333EA] dark:text-[#C084FC] hover:underline cursor-pointer shrink-0 font-semibold"
                     >
                       Pilih di Peta
                     </button>
@@ -549,14 +550,14 @@ export function FiberMapView() {
           )}
 
           <div className="space-y-1">
-            <div className="text-[11px] font-semibold text-slate-500">
+            <div className="text-[11px] font-semibold text-[#766B83] dark:text-slate-400">
               Daftar Pelanggan ({filteredData.customers.length}) · Belum Ada Titik: {unplacedCustomers.length}
             </div>
             {filteredData.customers.slice(0, 25).map((c) => (
-              <div key={c.id} className="py-1.5 border-b border-slate-100 dark:border-slate-800 flex items-center justify-between gap-2">
+              <div key={c.id} className="py-1.5 border-b border-[#F1ECF7] dark:border-[#2C2240] flex items-center justify-between gap-2">
                 <div className="min-w-0">
-                  <div className="font-medium truncate">{c.full_name}</div>
-                  <div className="text-[10px] font-mono text-slate-500 truncate">
+                  <div className="font-medium truncate text-[#241B32] dark:text-slate-100">{c.full_name}</div>
+                  <div className="text-[10px] font-mono text-[#766B83] dark:text-slate-400 truncate">
                     {c.odp_code || 'Tanpa ODP'} · {c.latitude !== null ? `${c.latitude.toFixed(4)},${c.longitude?.toFixed(4)}` : 'Belum ada titik'}
                   </div>
                 </div>
@@ -564,7 +565,7 @@ export function FiberMapView() {
                   {c.latitude !== null && c.longitude !== null && (
                     <button
                       onClick={() => mapInstanceRef.current?.setView([c.latitude!, c.longitude!], 18)}
-                      className="text-emerald-600 hover:underline cursor-pointer"
+                      className="text-[#16A34A] hover:underline cursor-pointer font-semibold"
                     >
                       Lihat
                     </button>
@@ -572,7 +573,7 @@ export function FiberMapView() {
                   {canWrite && (
                     <button
                       onClick={() => setPickTarget({ kind: 'customer', id: c.id, label: c.full_name })}
-                      className="text-sky-600 hover:underline cursor-pointer"
+                      className="text-[#9333EA] dark:text-[#C084FC] hover:underline cursor-pointer font-semibold"
                     >
                       Set
                     </button>
@@ -584,59 +585,55 @@ export function FiberMapView() {
         </Panel>
       </div>
 
-      {/* Satellite Tile Provider Settings Modal */}
-      {settingsOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4">
-          <Panel className="w-full max-w-md p-6 space-y-4">
-            <div className="flex items-center justify-between">
-              <h3 className="text-base font-bold">Konfigurasi Peta Satelit</h3>
-              <button onClick={() => setSettingsOpen(false)} className="text-xs text-slate-500 cursor-pointer">Tutup</button>
+      <Modal
+        open={settingsOpen}
+        onClose={() => setSettingsOpen(false)}
+        title="Konfigurasi Peta Satelit"
+        subtitle="Pilih sumber tile peta citra satelit"
+      >
+        <div className="space-y-3 text-xs">
+          <div>
+            <label className="block mb-1 font-semibold">Provider Citra Satelit</label>
+            <Select
+              value={mapSettingsForm.provider}
+              onChange={(e) => setMapSettingsForm({ ...mapSettingsForm, provider: e.target.value as 'esri' | 'mapbox' | 'custom' })}
+            >
+              <option value="esri">Esri World Imagery Satellite (Gratis Tanpa Key)</option>
+              <option value="mapbox">Mapbox Satellite Streets (Perlu Access Token)</option>
+              <option value="custom">Custom Satellite Tile URL</option>
+            </Select>
+          </div>
+          {mapSettingsForm.provider === 'custom' && (
+            <div>
+              <label className="block mb-1 font-semibold">Template Tile URL ({'{z}/{x}/{y}'})</label>
+              <Input
+                value={mapSettingsForm.custom_tile_url}
+                onChange={(e) => setMapSettingsForm({ ...mapSettingsForm, custom_tile_url: e.target.value })}
+                placeholder="https://tiles.domainanda.com/{z}/{x}/{y}.png?key={apiKey}"
+              />
             </div>
-            <div className="space-y-3 text-xs">
-              <div>
-                <label className="block mb-1 font-medium">Provider Citra Satelit</label>
-                <Select
-                  value={mapSettingsForm.provider}
-                  onChange={(e) => setMapSettingsForm({ ...mapSettingsForm, provider: e.target.value as 'esri' | 'mapbox' | 'custom' })}
-                >
-                  <option value="esri">Esri World Imagery Satellite (Gratis Tanpa Key)</option>
-                  <option value="mapbox">Mapbox Satellite Streets (Perlu Access Token)</option>
-                  <option value="custom">Custom Satellite Tile URL</option>
-                </Select>
-              </div>
-              {mapSettingsForm.provider === 'custom' && (
-                <div>
-                  <label className="block mb-1 font-medium">Template Tile URL ({'{z}/{x}/{y}'})</label>
-                  <Input
-                    value={mapSettingsForm.custom_tile_url}
-                    onChange={(e) => setMapSettingsForm({ ...mapSettingsForm, custom_tile_url: e.target.value })}
-                    placeholder="https://tiles.domainanda.com/{z}/{x}/{y}.png?key={apiKey}"
-                  />
-                </div>
-              )}
-              {mapSettingsForm.provider !== 'esri' && (
-                <div>
-                  <label className="block mb-1 font-medium">
-                    API Key / Access Token {mapSettings?.has_api_key ? '(Sudah tersimpan terenkripsi)' : ''}
-                  </label>
-                  <Input
-                    type="password"
-                    value={mapSettingsForm.api_key}
-                    onChange={(e) => setMapSettingsForm({ ...mapSettingsForm, api_key: e.target.value })}
-                    placeholder="Masukkan API key baru untuk memperbarui"
-                  />
-                </div>
-              )}
+          )}
+          {mapSettingsForm.provider !== 'esri' && (
+            <div>
+              <label className="block mb-1 font-semibold">
+                API Key / Access Token {mapSettings?.has_api_key ? '(Sudah tersimpan terenkripsi)' : ''}
+              </label>
+              <Input
+                type="password"
+                value={mapSettingsForm.api_key}
+                onChange={(e) => setMapSettingsForm({ ...mapSettingsForm, api_key: e.target.value })}
+                placeholder="Masukkan API key baru untuk memperbarui"
+              />
             </div>
-            <div className="flex justify-end gap-2 pt-2">
-              <Button variant="secondary" size="sm" onClick={() => setSettingsOpen(false)}>Batal</Button>
-              <Button size="sm" onClick={() => saveMapSettingsMutation.mutate()} disabled={saveMapSettingsMutation.isPending}>
-                Simpan Pengaturan Peta
-              </Button>
-            </div>
-          </Panel>
+          )}
+          <div className="flex justify-end gap-2 pt-3 border-t border-[#E9E2F0] dark:border-[#2C2240]">
+            <Button variant="ghost" size="sm" onClick={() => setSettingsOpen(false)}>Batal</Button>
+            <Button size="sm" onClick={() => saveMapSettingsMutation.mutate()} disabled={saveMapSettingsMutation.isPending}>
+              Simpan Pengaturan Peta
+            </Button>
+          </div>
         </div>
-      )}
+      </Modal>
     </div>
   );
 }

@@ -1,6 +1,31 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { ArchiveRestore, CheckCircle2, Download, Edit3, Landmark, Plus, Printer, RotateCcw, Search, Star, Trash2, XCircle } from 'lucide-react';
+import {
+  ResponsiveContainer,
+  AreaChart,
+  Area,
+  XAxis,
+  YAxis,
+  CartesianGrid,
+  Tooltip,
+} from 'recharts';
+import {
+  ArchiveRestore,
+  CheckCircle2,
+  Download,
+  Edit3,
+  Landmark,
+  Plus,
+  Printer,
+  RotateCcw,
+  Star,
+  Trash2,
+  XCircle,
+  TrendingUp,
+  TrendingDown,
+  Wallet,
+  Receipt,
+} from 'lucide-react';
 import { apiFetch } from '../../lib/api';
 import {
   exportRowsToCsv,
@@ -12,7 +37,20 @@ import {
   generateReportPdf,
 } from '../../lib/billingFormat';
 import { useAppStore } from '../../store/authStore';
-import { Button, EmptyState, Input, Panel, Select } from '../ui';
+import {
+  Button,
+  ChartCard,
+  ConfirmDialog,
+  EmptyState,
+  Input,
+  Modal,
+  Pagination,
+  Panel,
+  SearchField,
+  Select,
+  StatCard,
+  useToast,
+} from '../ui';
 import { BillingStatusBadge } from './BillingStatus';
 
 interface CashAccount {
@@ -53,16 +91,24 @@ interface PaymentRow {
 
 export function PaymentsFinanceView({ mode }: { mode: 'payments' | 'finance' }) {
   const queryClient = useQueryClient();
+  const { toast } = useToast();
   const user = useAppStore((s) => s.user);
+  const theme = useAppStore((s) => s.theme);
   const canWritePayments =
     user?.roles.includes('super_admin') || user?.permissions.includes('payments:write');
 
-  const [notice, setNotice] = useState('');
   const [search, setSearch] = useState('');
   const [filterStatus, setFilterStatus] = useState('all');
   const [filterMethod, setFilterMethod] = useState('all');
   const [startDate, setStartDate] = useState(new Date().toISOString().slice(0, 7) + '-01');
   const [endDate, setEndDate] = useState(new Date().toISOString().slice(0, 10));
+
+  // Confirmations
+  const [confirmPaymentAction, setConfirmPaymentAction] = useState<{
+    row: PaymentRow;
+    action: 'cancel' | 'refund';
+  } | null>(null);
+  const [confirmAccountDelete, setConfirmAccountDelete] = useState<CashAccount | null>(null);
 
   // Payment modal
   const [payModalOpen, setPayModalOpen] = useState(false);
@@ -79,7 +125,7 @@ export function PaymentsFinanceView({ mode }: { mode: 'payments' | 'finance' }) 
   const [proofDataUrl, setProofDataUrl] = useState('');
   const [proofPreview, setProofPreview] = useState<PaymentRow | null>(null);
 
-  // Finance tabs
+  // Finance tabs & table filtering/pagination
   const [activeReport, setActiveReport] = useState<
     | 'pnl'
     | 'daily'
@@ -92,6 +138,9 @@ export function PaymentsFinanceView({ mode }: { mode: 'payments' | 'finance' }) 
     | 'isolated'
     | 'active_inactive'
   >('pnl');
+  const [reportSearch, setReportSearch] = useState('');
+  const [reportPage, setReportPage] = useState(1);
+
   const [expModalOpen, setExpModalOpen] = useState(false);
   const [expForm, setExpForm] = useState({
     cashAccountId: '1',
@@ -101,7 +150,6 @@ export function PaymentsFinanceView({ mode }: { mode: 'payments' | 'finance' }) 
     expenseDate: new Date().toISOString().slice(0, 10),
   });
 
-  // Bank / Cash Account Management & Report Filtering
   const [showArchivedAccounts, setShowArchivedAccounts] = useState(false);
   const [filterCashAccountId, setFilterCashAccountId] = useState('');
   const [accountModalOpen, setAccountModalOpen] = useState(false);
@@ -282,9 +330,13 @@ export function PaymentsFinanceView({ mode }: { mode: 'payments' | 'finance' }) 
       setProofDataUrl('');
       setSelectedInvoiceIds([]);
       const unisolirMsg = res.unisolirResult?.unisolated
-        ? ' Layanan pelanggan otomatis dibuka isolirnya.'
-        : '';
-      setNotice(`Pembayaran ${res.paymentNumber} berhasil dicatat.${unisolirMsg}`);
+        ? 'Layanan pelanggan otomatis dibuka isolirnya.'
+        : undefined;
+      toast({
+        title: `Pembayaran ${res.paymentNumber} tercatat`,
+        description: unisolirMsg,
+        variant: 'success',
+      });
       void queryClient.invalidateQueries({ queryKey: ['billing-payments'] });
       void queryClient.invalidateQueries({ queryKey: ['billing-invoices'] });
       void queryClient.invalidateQueries({ queryKey: ['billing-customers'] });
@@ -296,7 +348,7 @@ export function PaymentsFinanceView({ mode }: { mode: 'payments' | 'finance' }) 
   const verifyPaymentMutation = useMutation({
     mutationFn: (id: number) => apiFetch(`/api/billing/payments/${id}/verify`, { method: 'POST' }),
     onSuccess: () => {
-      setNotice('Pembayaran berhasil diverifikasi dan dialokasikan.');
+      toast({ title: 'Pembayaran diverifikasi & dialokasikan', variant: 'success' });
       void queryClient.invalidateQueries({ queryKey: ['billing-payments'] });
       void queryClient.invalidateQueries({ queryKey: ['billing-cash-accounts'] });
       void queryClient.invalidateQueries({ queryKey: ['billing-dashboard'] });
@@ -310,7 +362,8 @@ export function PaymentsFinanceView({ mode }: { mode: 'payments' | 'finance' }) 
         body: JSON.stringify({ reason: `${action} melalui panel pembayaran` }),
       }),
     onSuccess: () => {
-      setNotice('Status pembayaran & alokasi tagihan berhasil diperbarui.');
+      setConfirmPaymentAction(null);
+      toast({ title: 'Status pembayaran & alokasi diperbarui', variant: 'info' });
       void queryClient.invalidateQueries({ queryKey: ['billing-payments'] });
       void queryClient.invalidateQueries({ queryKey: ['billing-cash-accounts'] });
       void queryClient.invalidateQueries({ queryKey: ['billing-dashboard'] });
@@ -332,7 +385,7 @@ export function PaymentsFinanceView({ mode }: { mode: 'payments' | 'finance' }) 
     onSuccess: () => {
       setExpModalOpen(false);
       setExpForm({ ...expForm, description: '', amount: '' });
-      setNotice('Kas keluar berhasil dicatat.');
+      toast({ title: 'Kas keluar berhasil dicatat', variant: 'success' });
       void queryClient.invalidateQueries({ queryKey: ['billing-reports'] });
       void queryClient.invalidateQueries({ queryKey: ['billing-cash-accounts'] });
     },
@@ -351,17 +404,22 @@ export function PaymentsFinanceView({ mode }: { mode: 'payments' | 'finance' }) 
           }),
     onSuccess: () => {
       setAccountModalOpen(false);
-      setNotice('Rekening / akun kas berhasil disimpan.');
+      toast({ title: 'Rekening / akun kas berhasil disimpan', variant: 'success' });
       void queryClient.invalidateQueries({ queryKey: ['billing-cash-accounts'] });
       void queryClient.invalidateQueries({ queryKey: ['billing-reports'] });
     },
-    onError: (err) => setNotice(err instanceof Error ? err.message : 'Gagal menyimpan rekening'),
+    onError: (err) =>
+      toast({
+        title: 'Gagal menyimpan rekening',
+        description: err instanceof Error ? err.message : undefined,
+        variant: 'error',
+      }),
   });
 
   const setDefaultAccountMutation = useMutation({
     mutationFn: (id: number) => apiFetch(`/api/billing/cash-accounts/${id}/default`, { method: 'POST' }),
     onSuccess: () => {
-      setNotice('Rekening default berhasil diperbarui.');
+      toast({ title: 'Rekening default diperbarui', variant: 'success' });
       void queryClient.invalidateQueries({ queryKey: ['billing-cash-accounts'] });
     },
   });
@@ -372,7 +430,8 @@ export function PaymentsFinanceView({ mode }: { mode: 'payments' | 'finance' }) 
         method: 'DELETE',
       }),
     onSuccess: (res) => {
-      setNotice(res.message);
+      setConfirmAccountDelete(null);
+      toast({ title: res.message, variant: 'info' });
       void queryClient.invalidateQueries({ queryKey: ['billing-cash-accounts'] });
       void queryClient.invalidateQueries({ queryKey: ['billing-reports'] });
     },
@@ -381,7 +440,7 @@ export function PaymentsFinanceView({ mode }: { mode: 'payments' | 'finance' }) 
   const restoreAccountMutation = useMutation({
     mutationFn: (id: number) => apiFetch(`/api/billing/cash-accounts/${id}/restore`, { method: 'POST' }),
     onSuccess: () => {
-      setNotice('Rekening berhasil dipulihkan dan diaktifkan kembali.');
+      toast({ title: 'Rekening dipulihkan dan diaktifkan', variant: 'success' });
       void queryClient.invalidateQueries({ queryKey: ['billing-cash-accounts'] });
       void queryClient.invalidateQueries({ queryKey: ['billing-reports'] });
     },
@@ -410,7 +469,6 @@ export function PaymentsFinanceView({ mode }: { mode: 'payments' | 'finance' }) 
     });
   };
 
-  // --- EXPORT CURRENT REPORT ---
   const getExportDataset = (): { title: string; headers: string[]; rows: Record<string, unknown>[] } => {
     const r = reportsData;
     if (!r) return { title: 'Laporan', headers: [], rows: [] };
@@ -553,16 +611,40 @@ export function PaymentsFinanceView({ mode }: { mode: 'payments' | 'finance' }) 
         companySettings?.isp_name || 'Khalifa Network'
       );
     }
+    toast({ title: `Laporan diekspor (${fmt.toUpperCase()})`, variant: 'success' });
   };
+
+  const ds = getExportDataset();
+  const filteredReportRows = useMemo(() => {
+    const q = reportSearch.trim().toLowerCase();
+    if (!q) return ds.rows;
+    return ds.rows.filter((row) =>
+      ds.headers.some((h) => String(row[h] ?? '').toLowerCase().includes(q))
+    );
+  }, [ds.rows, ds.headers, reportSearch]);
+  const reportPageSize = 15;
+  const reportTotalPages = Math.max(1, Math.ceil(filteredReportRows.length / reportPageSize));
+  const pagedReportRows = filteredReportRows.slice(
+    (reportPage - 1) * reportPageSize,
+    reportPage * reportPageSize
+  );
 
   // --- RENDER: PEMBAYARAN ---
   if (mode === 'payments') {
+    const payItems = paymentsData?.items || [];
+    const totalVerifiedSum = payItems
+      .filter((p) => p.status === 'verified')
+      .reduce((acc, p) => acc + Number(p.total_paid || 0), 0);
+    const pendingCount = payItems.filter((p) => p.status === 'pending').length;
+
     return (
-      <div className="space-y-5">
+      <div className="space-y-6">
         <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
           <div>
-            <h1 className="text-xl font-bold">Pembayaran Tagihan Pelanggan</h1>
-            <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+            <h1 className="text-xl font-bold text-[#241B32] dark:text-slate-100">
+              Pembayaran Tagihan Pelanggan
+            </h1>
+            <p className="text-xs text-[#766B83] dark:text-slate-400 mt-0.5">
               Pembayaran terverifikasi otomatis melunasi invoice &amp; membuka isolir MikroTik jika seluruh tunggakan lunas.
             </p>
           </div>
@@ -581,24 +663,37 @@ export function PaymentsFinanceView({ mode }: { mode: 'payments' | 'finance' }) 
           )}
         </div>
 
-        {notice && (
-          <div className="rounded-lg border border-emerald-200 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950/30 px-4 py-2.5 text-xs flex justify-between">
-            <span>{notice}</span>
-            <button onClick={() => setNotice('')} className="underline cursor-pointer">Tutup</button>
-          </div>
-        )}
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+          <StatCard
+            label="Total Pembayaran Tampil"
+            value={paymentsData?.total ?? payItems.length}
+            hint="Transaksi sesuai filter"
+            icon={<Receipt className="h-4 w-4" />}
+            accent="purple"
+          />
+          <StatCard
+            label="Nominal Terverifikasi"
+            value={formatRupiah(totalVerifiedSum)}
+            hint="Masuk ke saldo kas aktif"
+            icon={<Wallet className="h-4 w-4" />}
+            accent="success"
+          />
+          <StatCard
+            label="Menunggu Verifikasi"
+            value={pendingCount}
+            hint="Perlu pengecekan admin"
+            icon={<CheckCircle2 className="h-4 w-4" />}
+            accent={pendingCount > 0 ? 'warning' : 'pink'}
+          />
+        </div>
 
         <Panel className="p-4">
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
-            <div className="relative">
-              <Search className="h-3.5 w-3.5 text-slate-400 absolute left-3 top-2.5" />
-              <Input
-                value={search}
-                onChange={(e) => setSearch(e.target.value)}
-                placeholder="Cari nomor kwitansi atau nama pelanggan..."
-                className="pl-8"
-              />
-            </div>
+            <SearchField
+              value={search}
+              onChange={setSearch}
+              placeholder="Cari nomor kwitansi atau nama pelanggan..."
+            />
             <Select value={filterMethod} onChange={(e) => setFilterMethod(e.target.value)}>
               <option value="all">Semua Metode Bayar</option>
               <option value="cash">Tunai</option>
@@ -621,29 +716,29 @@ export function PaymentsFinanceView({ mode }: { mode: 'payments' | 'finance' }) 
           <div className="overflow-x-auto">
             <table className="w-full text-xs">
               <thead>
-                <tr className="border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900/50 text-slate-500">
-                  <th className="px-4 py-3 text-left font-medium">No. Pembayaran</th>
-                  <th className="px-4 py-3 text-left font-medium">Pelanggan</th>
-                  <th className="px-4 py-3 text-left font-medium">Metode &amp; Akun Kas</th>
-                  <th className="px-4 py-3 text-right font-medium">Total Bayar</th>
-                  <th className="px-4 py-3 text-left font-medium">Status</th>
-                  <th className="px-4 py-3 text-right font-medium">Aksi</th>
+                <tr className="border-b border-[#E9E2F0] dark:border-[#2C2240] bg-[#FAF8FD] dark:bg-[#1E1730] text-[#766B83] dark:text-slate-400">
+                  <th className="px-4 py-3 text-left font-semibold">No. Pembayaran</th>
+                  <th className="px-4 py-3 text-left font-semibold">Pelanggan</th>
+                  <th className="px-4 py-3 text-left font-semibold">Metode &amp; Akun Kas</th>
+                  <th className="px-4 py-3 text-right font-semibold">Total Bayar</th>
+                  <th className="px-4 py-3 text-left font-semibold">Status</th>
+                  <th className="px-4 py-3 text-right font-semibold">Aksi</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-slate-100 dark:divide-slate-800/70">
-                {(paymentsData?.items || []).map((py) => (
-                  <tr key={py.id} className="hover:bg-slate-50 dark:hover:bg-slate-800/40">
+              <tbody className="divide-y divide-[#F1ECF7] dark:divide-[#2C2240]/70">
+                {payItems.map((py) => (
+                  <tr key={py.id} className="hover:bg-[#FAF8FD] dark:hover:bg-[#1F1833]/60 transition-colors">
                     <td className="px-4 py-3">
-                      <div className="font-mono font-semibold">{py.payment_number}</div>
-                      <div className="text-[11px] text-slate-500">{formatTanggalIndo(py.paid_at)}</div>
+                      <div className="font-mono font-semibold text-[#241B32] dark:text-slate-100">{py.payment_number}</div>
+                      <div className="text-[11px] text-[#766B83] dark:text-slate-400">{formatTanggalIndo(py.paid_at)}</div>
                     </td>
                     <td className="px-4 py-3">
-                      <div className="font-medium">{py.customer_name}</div>
-                      <div className="text-[11px] text-slate-500 font-mono">{py.customer_code}</div>
+                      <div className="font-semibold text-[#241B32] dark:text-slate-100">{py.customer_name}</div>
+                      <div className="text-[11px] text-[#766B83] dark:text-slate-400 font-mono">{py.customer_code}</div>
                     </td>
                     <td className="px-4 py-3">
                       <div className="uppercase font-mono">{py.payment_method}</div>
-                      <div className="text-[11px] text-slate-500">{py.cash_account_name || '-'}</div>
+                      <div className="text-[11px] text-[#766B83] dark:text-slate-400">{py.cash_account_name || '-'}</div>
                     </td>
                     <td className="px-4 py-3 text-right font-mono tabular-nums font-semibold">
                       {formatRupiah(py.total_paid)}
@@ -680,7 +775,7 @@ export function PaymentsFinanceView({ mode }: { mode: 'payments' | 'finance' }) 
                             onClick={() => verifyPaymentMutation.mutate(py.id)}
                             title="Verifikasi Pembayaran"
                           >
-                            <CheckCircle2 className="h-3.5 w-3.5 text-emerald-500" />
+                            <CheckCircle2 className="h-3.5 w-3.5 text-[#16A34A]" />
                           </Button>
                         )}
                         {canWritePayments && py.status === 'verified' && (
@@ -688,26 +783,18 @@ export function PaymentsFinanceView({ mode }: { mode: 'payments' | 'finance' }) 
                             <Button
                               variant="ghost"
                               size="sm"
-                              onClick={() => {
-                                if (window.confirm(`Proses refund transaksi ${py.payment_number}?`)) {
-                                  cancelOrRefundMutation.mutate({ id: py.id, action: 'refund' });
-                                }
-                              }}
+                              onClick={() => setConfirmPaymentAction({ row: py, action: 'refund' })}
                               title="Refund"
                             >
-                              <RotateCcw className="h-3.5 w-3.5 text-purple-500" />
+                              <RotateCcw className="h-3.5 w-3.5 text-[#9333EA]" />
                             </Button>
                             <Button
                               variant="ghost"
                               size="sm"
-                              onClick={() => {
-                                if (window.confirm(`Batalkan transaksi ${py.payment_number}?`)) {
-                                  cancelOrRefundMutation.mutate({ id: py.id, action: 'cancel' });
-                                }
-                              }}
+                              onClick={() => setConfirmPaymentAction({ row: py, action: 'cancel' })}
                               title="Batalkan"
                             >
-                              <XCircle className="h-3.5 w-3.5 text-red-500" />
+                              <XCircle className="h-3.5 w-3.5 text-[#DC2626]" />
                             </Button>
                           </>
                         )}
@@ -718,7 +805,7 @@ export function PaymentsFinanceView({ mode }: { mode: 'payments' | 'finance' }) 
               </tbody>
             </table>
           </div>
-          {!loadingPayments && (paymentsData?.items || []).length === 0 && (
+          {!loadingPayments && payItems.length === 0 && (
             <EmptyState
               title="Belum ada transaksi pembayaran"
               description="Catat pembayaran tunai, transfer bank, QRIS, atau virtual account di sini."
@@ -726,163 +813,188 @@ export function PaymentsFinanceView({ mode }: { mode: 'payments' | 'finance' }) 
           )}
         </Panel>
 
-        {/* Modal Catat Pembayaran */}
-        {payModalOpen && (
-          <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 overflow-y-auto">
-            <Panel className="w-full max-w-2xl p-6 space-y-4">
-              <div className="flex items-center justify-between">
-                <h3 className="text-base font-bold">Catat Pembayaran Pelanggan</h3>
-                <button onClick={() => setPayModalOpen(false)} className="text-xs text-slate-500 cursor-pointer">
-                  Tutup
-                </button>
-              </div>
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
-                <div className="sm:col-span-2">
-                  <label className="block mb-1 font-medium">Pilih Pelanggan *</label>
-                  <Select
-                    value={payCustomerId}
-                    onChange={(e) => {
-                      setPayCustomerId(e.target.value);
-                      setSelectedInvoiceIds([]);
-                      setPayAmount('');
-                    }}
-                  >
-                    <option value="">-- Pilih Pelanggan --</option>
-                    {(customersList?.items || []).map((c) => (
-                      <option key={c.id} value={c.id}>
-                        {c.full_name} ({c.customer_code}) — Tunggakan: {formatRupiah(c.total_unpaid)}
-                      </option>
-                    ))}
-                  </Select>
-                </div>
+        <Modal
+          open={payModalOpen}
+          onClose={() => setPayModalOpen(false)}
+          title="Catat Pembayaran Pelanggan"
+          subtitle="Alokasikan pembayaran ke invoice pelanggan dan perbarui status isolir otomatis"
+          size="lg"
+        >
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+            <div className="sm:col-span-2">
+              <label className="block mb-1 font-semibold">Pilih Pelanggan *</label>
+              <Select
+                value={payCustomerId}
+                onChange={(e) => {
+                  setPayCustomerId(e.target.value);
+                  setSelectedInvoiceIds([]);
+                  setPayAmount('');
+                }}
+              >
+                <option value="">-- Pilih Pelanggan --</option>
+                {(customersList?.items || []).map((c) => (
+                  <option key={c.id} value={c.id}>
+                    {c.full_name} ({c.customer_code}) — Tunggakan: {formatRupiah(c.total_unpaid)}
+                  </option>
+                ))}
+              </Select>
+            </div>
 
-                {payCustomerId && (
-                  <div className="sm:col-span-2 rounded-md border border-slate-200 dark:border-slate-800 p-3 space-y-2">
-                    <div className="font-medium">Pilih Invoice yang Dibayar (Multi-Invoice / Sebagian):</div>
-                    {unpaidCustomerInvoices.length === 0 ? (
-                      <div className="text-slate-500">Tidak ada invoice belum lunas (pembayaran akan tercatat sebagai deposit/manual).</div>
-                    ) : (
-                      <div className="space-y-1.5 max-h-36 overflow-y-auto">
-                        {unpaidCustomerInvoices.map((inv) => (
-                          <label key={inv.id} className="flex items-center justify-between gap-2 cursor-pointer">
-                            <span className="inline-flex items-center gap-2">
-                              <input
-                                type="checkbox"
-                                checked={selectedInvoiceIds.includes(inv.id)}
-                                onChange={() => toggleInvoiceCheck(inv.id, inv.remaining_amount)}
-                              />
-                              <span className="font-mono">{inv.invoice_number}</span>
-                              <span className="text-slate-500">({formatPeriodeIndo(inv.billing_period)})</span>
-                            </span>
-                            <span className="font-mono font-semibold">{formatRupiah(inv.remaining_amount)}</span>
-                          </label>
-                        ))}
-                      </div>
-                    )}
+            {payCustomerId && (
+              <div className="sm:col-span-2 rounded-xl border border-[#E9E2F0] dark:border-[#2C2240] bg-[#FAF8FD] dark:bg-[#1E1730] p-3 space-y-2">
+                <div className="font-semibold">Pilih Invoice yang Dibayar (Multi-Invoice / Sebagian):</div>
+                {unpaidCustomerInvoices.length === 0 ? (
+                  <div className="text-[#766B83] dark:text-slate-400">
+                    Tidak ada invoice belum lunas (pembayaran akan tercatat sebagai deposit/manual).
+                  </div>
+                ) : (
+                  <div className="space-y-1.5 max-h-36 overflow-y-auto">
+                    {unpaidCustomerInvoices.map((inv) => (
+                      <label key={inv.id} className="flex items-center justify-between gap-2 cursor-pointer">
+                        <span className="inline-flex items-center gap-2">
+                          <input
+                            type="checkbox"
+                            className="accent-[#9333EA]"
+                            checked={selectedInvoiceIds.includes(inv.id)}
+                            onChange={() => toggleInvoiceCheck(inv.id, inv.remaining_amount)}
+                          />
+                          <span className="font-mono">{inv.invoice_number}</span>
+                          <span className="text-[#766B83] dark:text-slate-400">({formatPeriodeIndo(inv.billing_period)})</span>
+                        </span>
+                        <span className="font-mono font-semibold">{formatRupiah(inv.remaining_amount)}</span>
+                      </label>
+                    ))}
                   </div>
                 )}
+              </div>
+            )}
 
-                <div>
-                  <label className="block mb-1 font-medium">Metode Pembayaran</label>
-                  <Select value={payMethod} onChange={(e) => setPayMethod(e.target.value as typeof payMethod)}>
-                    <option value="cash">Tunai (Cash)</option>
-                    <option value="bank_transfer">Transfer Bank</option>
-                    <option value="qris">QRIS</option>
-                    <option value="va">Virtual Account</option>
-                    <option value="manual">Pembayaran Manual Admin</option>
-                  </Select>
-                </div>
-                <div>
-                  <label className="block mb-1 font-medium">Masuk ke Akun Kas (Aktif)</label>
-                  <Select value={cashAccountId} onChange={(e) => setCashAccountId(e.target.value)}>
-                    {activeCashAccounts.map((ca) => (
-                      <option key={ca.id} value={ca.id}>
-                        {ca.name} {ca.account_number ? `(${ca.account_number})` : ''}
-                      </option>
-                    ))}
-                  </Select>
-                </div>
-                <div>
-                  <label className="block mb-1 font-medium">Nominal Pembayaran (IDR) *</label>
-                  <Input
-                    type="number"
-                    value={payAmount}
-                    onChange={(e) => setPayAmount(e.target.value)}
-                    placeholder="165000"
-                  />
-                </div>
-                <div>
-                  <label className="block mb-1 font-medium">Biaya Tambahan / Admin (IDR)</label>
-                  <Input
-                    type="number"
-                    value={payAdminFee}
-                    onChange={(e) => setPayAdminFee(e.target.value)}
-                  />
-                </div>
-                <div>
-                  <label className="block mb-1 font-medium">Tanggal Pembayaran</label>
-                  <Input type="date" value={payDate} onChange={(e) => setPayDate(e.target.value)} />
-                </div>
-                <div>
-                  <label className="block mb-1 font-medium">Status Verifikasi</label>
-                  <Select value={payStatus} onChange={(e) => setPayStatus(e.target.value as 'verified' | 'pending')}>
-                    <option value="verified">Langsung Terverifikasi (Lunas &amp; Buka Isolir)</option>
-                    <option value="pending">Menunggu Verifikasi Admin</option>
-                  </Select>
-                </div>
-                <div>
-                  <label className="block mb-1 font-medium">Upload Bukti Transfer (Opsional)</label>
-                  <input type="file" accept="image/*" onChange={handleProofUpload} className="text-xs w-full" />
-                </div>
-                <div>
-                  <label className="block mb-1 font-medium">Catatan</label>
-                  <Input value={payNotes} onChange={(e) => setPayNotes(e.target.value)} placeholder="Keterangan transfer" />
-                </div>
-              </div>
-              <div className="flex justify-end gap-2 pt-2">
-                <Button variant="secondary" size="sm" onClick={() => setPayModalOpen(false)}>Batal</Button>
-                <Button
-                  size="sm"
-                  disabled={!payCustomerId || !payAmount || recordPaymentMutation.isPending}
-                  onClick={() => recordPaymentMutation.mutate()}
-                >
-                  {recordPaymentMutation.isPending ? 'Memproses...' : 'Simpan Pembayaran'}
-                </Button>
-              </div>
-            </Panel>
+            <div>
+              <label className="block mb-1 font-semibold">Metode Pembayaran</label>
+              <Select value={payMethod} onChange={(e) => setPayMethod(e.target.value as typeof payMethod)}>
+                <option value="cash">Tunai (Cash)</option>
+                <option value="bank_transfer">Transfer Bank</option>
+                <option value="qris">QRIS</option>
+                <option value="va">Virtual Account</option>
+                <option value="manual">Pembayaran Manual Admin</option>
+              </Select>
+            </div>
+            <div>
+              <label className="block mb-1 font-semibold">Masuk ke Akun Kas (Aktif)</label>
+              <Select value={cashAccountId} onChange={(e) => setCashAccountId(e.target.value)}>
+                {activeCashAccounts.map((ca) => (
+                  <option key={ca.id} value={ca.id}>
+                    {ca.name} {ca.account_number ? `(${ca.account_number})` : ''}
+                  </option>
+                ))}
+              </Select>
+            </div>
+            <div>
+              <label className="block mb-1 font-semibold">Nominal Pembayaran (IDR) *</label>
+              <Input
+                type="number"
+                value={payAmount}
+                onChange={(e) => setPayAmount(e.target.value)}
+                placeholder="165000"
+              />
+            </div>
+            <div>
+              <label className="block mb-1 font-semibold">Biaya Tambahan / Admin (IDR)</label>
+              <Input
+                type="number"
+                value={payAdminFee}
+                onChange={(e) => setPayAdminFee(e.target.value)}
+              />
+            </div>
+            <div>
+              <label className="block mb-1 font-semibold">Tanggal Pembayaran</label>
+              <Input type="date" value={payDate} onChange={(e) => setPayDate(e.target.value)} />
+            </div>
+            <div>
+              <label className="block mb-1 font-semibold">Status Verifikasi</label>
+              <Select value={payStatus} onChange={(e) => setPayStatus(e.target.value as 'verified' | 'pending')}>
+                <option value="verified">Langsung Terverifikasi (Lunas &amp; Buka Isolir)</option>
+                <option value="pending">Menunggu Verifikasi Admin</option>
+              </Select>
+            </div>
+            <div>
+              <label className="block mb-1 font-semibold">Upload Bukti Transfer (Opsional)</label>
+              <input type="file" accept="image/*" onChange={handleProofUpload} className="text-xs w-full" />
+            </div>
+            <div>
+              <label className="block mb-1 font-semibold">Catatan</label>
+              <Input value={payNotes} onChange={(e) => setPayNotes(e.target.value)} placeholder="Keterangan transfer" />
+            </div>
           </div>
-        )}
+          <div className="flex justify-end gap-2 pt-4 mt-4 border-t border-[#E9E2F0] dark:border-[#2C2240]">
+            <Button variant="ghost" size="sm" onClick={() => setPayModalOpen(false)}>Batal</Button>
+            <Button
+              size="sm"
+              disabled={!payCustomerId || !payAmount || recordPaymentMutation.isPending}
+              onClick={() => recordPaymentMutation.mutate()}
+            >
+              {recordPaymentMutation.isPending ? 'Memproses...' : 'Simpan Pembayaran'}
+            </Button>
+          </div>
+        </Modal>
 
-        {proofPreview && (
-          <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4">
-            <Panel className="max-w-lg w-full p-5 space-y-3">
-              <div className="flex items-center justify-between">
-                <span className="text-sm font-bold">Bukti Pembayaran {proofPreview.payment_number}</span>
-                <button onClick={() => setProofPreview(null)} className="text-xs text-slate-500 cursor-pointer">Tutup</button>
-              </div>
-              <img src={proofPreview.proof_data_url} alt={proofPreview.proof_file_name} className="max-h-96 mx-auto rounded" />
-            </Panel>
-          </div>
-        )}
+        <Modal
+          open={Boolean(proofPreview)}
+          onClose={() => setProofPreview(null)}
+          title={proofPreview ? `Bukti Pembayaran ${proofPreview.payment_number}` : 'Bukti Pembayaran'}
+        >
+          {proofPreview && (
+            <img src={proofPreview.proof_data_url} alt={proofPreview.proof_file_name} className="max-h-96 mx-auto rounded-xl" />
+          )}
+        </Modal>
+
+        <ConfirmDialog
+          open={Boolean(confirmPaymentAction)}
+          onClose={() => setConfirmPaymentAction(null)}
+          onConfirm={() => {
+            if (confirmPaymentAction) {
+              cancelOrRefundMutation.mutate({
+                id: confirmPaymentAction.row.id,
+                action: confirmPaymentAction.action,
+              });
+            }
+          }}
+          title={confirmPaymentAction?.action === 'refund' ? 'Konfirmasi Refund' : 'Batalkan Transaksi'}
+          description={`Yakin ingin memproses ${confirmPaymentAction?.action === 'refund' ? 'refund' : 'pembatalan'} transaksi ${confirmPaymentAction?.row.payment_number || ''}?`}
+          confirmLabel="Ya, Proses"
+          loading={cancelOrRefundMutation.isPending}
+        />
       </div>
     );
   }
 
   // --- RENDER: KEUANGAN & LAPORAN ---
-  const ds = getExportDataset();
+  const gridColor = theme === 'dark' ? '#2A213C' : '#EFEAF6';
+  const axisColor = theme === 'dark' ? '#A496BA' : '#766B83';
+  const tooltipStyle = {
+    backgroundColor: theme === 'dark' ? '#181326' : '#FFFFFF',
+    border: `1px solid ${theme === 'dark' ? '#2C2240' : '#E9E2F0'}`,
+    borderRadius: '12px',
+    fontSize: '12px',
+    color: theme === 'dark' ? '#F4EFFA' : '#241B32',
+    boxShadow: '0 10px 25px -5px rgba(36, 27, 50, 0.1)',
+  };
+
   return (
     <div className="space-y-6">
       <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
         <div>
-          <h1 className="text-xl font-bold">Keuangan, Kas &amp; Laporan ISP</h1>
-          <p className="text-xs text-slate-500 dark:text-slate-400 mt-0.5">
+          <h1 className="text-xl font-bold text-[#241B32] dark:text-slate-100">
+            Keuangan, Kas &amp; Laporan ISP
+          </h1>
+          <p className="text-xs text-[#766B83] dark:text-slate-400 mt-0.5">
             Saldo akun kas, pencatatan kas keluar, laporan laba rugi, dan ekspor Excel / CSV / PDF.
           </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
           <Input type="date" value={startDate} onChange={(e) => setStartDate(e.target.value)} className="w-36 py-1.5 text-xs" />
-          <span className="text-xs text-slate-500">s/d</span>
+          <span className="text-xs text-[#766B83]">s/d</span>
           <Input type="date" value={endDate} onChange={(e) => setEndDate(e.target.value)} className="w-36 py-1.5 text-xs" />
           <Select
             value={filterCashAccountId}
@@ -933,20 +1045,50 @@ export function PaymentsFinanceView({ mode }: { mode: 'payments' | 'finance' }) 
         </div>
       </div>
 
-      {notice && (
-        <div className="rounded-lg border border-sky-200 dark:border-sky-800 bg-sky-50 dark:bg-sky-950/30 px-4 py-2.5 text-xs flex justify-between">
-          <span>{notice}</span>
-          <button onClick={() => setNotice('')} className="underline cursor-pointer">Tutup</button>
+      {/* Laba Rugi Ringkas */}
+      {reportsData && (
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+          <StatCard
+            label="Total Pemasukan"
+            value={formatRupiah(reportsData.profitAndLoss.totalIncome)}
+            hint="Pembayaran terverifikasi"
+            icon={<TrendingUp className="h-4 w-4" />}
+            accent="success"
+          />
+          <StatCard
+            label="Total Pengeluaran"
+            value={formatRupiah(reportsData.profitAndLoss.totalExpenses)}
+            hint="Kas keluar operasional"
+            icon={<TrendingDown className="h-4 w-4" />}
+            accent="danger"
+          />
+          <StatCard
+            label="Laba / Rugi Bersih"
+            value={formatRupiah(reportsData.profitAndLoss.netProfit)}
+            hint="Periode tanggal terpilih"
+            icon={<Wallet className="h-4 w-4" />}
+            accent="purple"
+          />
+          <StatCard
+            label="Tagihan Belum Dibayar"
+            value={reportsData.unpaidInvoices.length}
+            hint="Invoice menunggu pelunasan"
+            icon={<Receipt className="h-4 w-4" />}
+            accent="pink"
+          />
         </div>
       )}
 
-      {/* Header Kelola Rekening & Saldo Akun Kas */}
+      {/* Rekening Bank & Akun Kas */}
       <div className="space-y-3">
         <div className="flex items-center justify-between">
-          <h2 className="text-sm font-semibold">Rekening Bank, QRIS &amp; Akun Kas</h2>
-          <label className="inline-flex items-center gap-2 text-xs text-slate-500 cursor-pointer">
+          <h2 className="text-sm font-semibold text-[#241B32] dark:text-slate-100">
+            Rekening Bank, QRIS &amp; Akun Kas
+          </h2>
+          <label className="inline-flex items-center gap-2 text-xs text-[#766B83] dark:text-slate-400 cursor-pointer">
             <input
               type="checkbox"
+              className="accent-[#9333EA]"
               checked={showArchivedAccounts}
               onChange={(e) => setShowArchivedAccounts(e.target.checked)}
             />
@@ -958,36 +1100,35 @@ export function PaymentsFinanceView({ mode }: { mode: 'payments' | 'finance' }) 
           {cashAccounts.map((ca) => {
             const isArchived = Boolean(ca.is_archived);
             const isInactive = ca.is_active === 0 || ca.is_active === false;
-            const totalHistory = (ca.payment_count || 0) + (ca.expense_count || 0);
             return (
               <Panel key={ca.id} className={`p-4 flex flex-col justify-between space-y-3 ${isArchived || isInactive ? 'opacity-70' : ''}`}>
                 <div>
                   <div className="flex items-center justify-between gap-2">
-                    <div className="text-[11px] text-slate-500 uppercase font-mono truncate">
+                    <div className="text-[11px] text-[#766B83] dark:text-slate-400 uppercase font-mono truncate">
                       {ca.bank_name || ca.account_type} · {ca.account_number || '-'}
                     </div>
                     {ca.is_default ? (
-                      <span className="text-[11px] font-semibold text-amber-600 dark:text-amber-400">Default</span>
+                      <span className="text-[11px] font-semibold text-[#9333EA] dark:text-[#C084FC]">Default</span>
                     ) : isArchived ? (
-                      <span className="text-[11px] font-semibold text-slate-500">Arsip</span>
+                      <span className="text-[11px] font-semibold text-[#766B83]">Arsip</span>
                     ) : isInactive ? (
-                      <span className="text-[11px] font-semibold text-rose-500">Nonaktif</span>
+                      <span className="text-[11px] font-semibold text-[#DC2626]">Nonaktif</span>
                     ) : null}
                   </div>
-                  <div className="font-semibold text-sm mt-1 truncate">{ca.name}</div>
+                  <div className="font-bold text-sm mt-1 truncate text-[#241B32] dark:text-slate-100">{ca.name}</div>
                   {ca.holder_name && (
-                    <div className="text-[11px] text-slate-500 truncate">a.n. {ca.holder_name}</div>
+                    <div className="text-[11px] text-[#766B83] dark:text-slate-400 truncate">a.n. {ca.holder_name}</div>
                   )}
-                  <div className="text-xl font-bold font-mono tabular-nums text-emerald-600 dark:text-emerald-400 mt-2">
+                  <div className="text-xl font-bold font-mono tabular-nums text-[#16A34A] mt-2">
                     {formatRupiah(ca.balance)}
                   </div>
-                  <div className="text-[11px] text-slate-400 font-mono mt-0.5">
+                  <div className="text-[11px] text-[#766B83] dark:text-slate-400 font-mono mt-0.5">
                     {ca.payment_count || 0} masuk · {ca.expense_count || 0} keluar
                   </div>
                 </div>
 
                 {canWritePayments && (
-                  <div className="flex flex-wrap items-center gap-1 pt-2 border-t border-slate-100 dark:border-slate-800">
+                  <div className="flex flex-wrap items-center gap-1 pt-2 border-t border-[#F1ECF7] dark:border-[#2C2240]">
                     <Button
                       variant="ghost"
                       size="sm"
@@ -1016,7 +1157,7 @@ export function PaymentsFinanceView({ mode }: { mode: 'payments' | 'finance' }) 
                         title="Jadikan Rekening Default"
                         onClick={() => setDefaultAccountMutation.mutate(ca.id)}
                       >
-                        <Star className="h-3.5 w-3.5 text-amber-500" />
+                        <Star className="h-3.5 w-3.5 text-[#F59E0B]" />
                       </Button>
                     )}
                     {isArchived ? (
@@ -1026,24 +1167,16 @@ export function PaymentsFinanceView({ mode }: { mode: 'payments' | 'finance' }) 
                         title="Pulihkan Rekening"
                         onClick={() => restoreAccountMutation.mutate(ca.id)}
                       >
-                        <ArchiveRestore className="h-3.5 w-3.5 text-emerald-500" />
+                        <ArchiveRestore className="h-3.5 w-3.5 text-[#16A34A]" />
                       </Button>
                     ) : (
                       <Button
                         variant="ghost"
                         size="sm"
-                        title={totalHistory > 0 ? 'Arsipkan Rekening' : 'Hapus Permanen'}
-                        onClick={() => {
-                          const msg =
-                            totalHistory > 0
-                              ? `Rekening "${ca.name}" memiliki ${totalHistory} transaksi sehingga akan diarsipkan (soft-archive) agar histori keuangan tetap aman. Lanjutkan?`
-                              : `Hapus permanen rekening "${ca.name}"?`;
-                          if (window.confirm(msg)) {
-                            deleteOrArchiveAccountMutation.mutate(ca.id);
-                          }
-                        }}
+                        title="Arsipkan / Hapus Rekening"
+                        onClick={() => setConfirmAccountDelete(ca)}
                       >
-                        <Trash2 className="h-3.5 w-3.5 text-rose-500" />
+                        <Trash2 className="h-3.5 w-3.5 text-[#DC2626]" />
                       </Button>
                     )}
                   </div>
@@ -1054,32 +1187,39 @@ export function PaymentsFinanceView({ mode }: { mode: 'payments' | 'finance' }) 
         </div>
       </div>
 
-      {/* Laba Rugi Ringkas */}
-      {reportsData && (
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-          <Panel className="p-4">
-            <div className="text-xs text-slate-500">Total Kas Masuk (Terverifikasi)</div>
-            <div className="mt-1.5 text-2xl font-bold font-mono tabular-nums text-emerald-600 dark:text-emerald-400">
-              {formatRupiah(reportsData.profitAndLoss.totalIncome)}
-            </div>
-          </Panel>
-          <Panel className="p-4">
-            <div className="text-xs text-slate-500">Total Kas Keluar (Pengeluaran)</div>
-            <div className="mt-1.5 text-2xl font-bold font-mono tabular-nums text-red-600 dark:text-red-400">
-              {formatRupiah(reportsData.profitAndLoss.totalExpenses)}
-            </div>
-          </Panel>
-          <Panel className="p-4">
-            <div className="text-xs text-slate-500">Laba / Rugi Bersih Periode</div>
-            <div className="mt-1.5 text-2xl font-bold font-mono tabular-nums text-sky-600 dark:text-sky-400">
-              {formatRupiah(reportsData.profitAndLoss.netProfit)}
-            </div>
-          </Panel>
-        </div>
+      {/* Grafik Pendapatan Harian */}
+      {reportsData && reportsData.dailyRevenue.length > 0 && (
+        <ChartCard
+          title="Tren Pendapatan Harian"
+          subtitle="Pemasukan terverifikasi pada rentang tanggal terpilih"
+          heightClass="h-56"
+        >
+          <ResponsiveContainer width="100%" height="100%">
+            <AreaChart data={reportsData.dailyRevenue}>
+              <defs>
+                <linearGradient id="finDailyGrad" x1="0" y1="0" x2="0" y2="1">
+                  <stop offset="5%" stopColor="#9333EA" stopOpacity={0.28} />
+                  <stop offset="95%" stopColor="#EC4899" stopOpacity={0.0} />
+                </linearGradient>
+              </defs>
+              <CartesianGrid strokeDasharray="3 3" stroke={gridColor} vertical={false} />
+              <XAxis dataKey="date" stroke={axisColor} tick={{ fontSize: 11 }} tickLine={false} axisLine={false} />
+              <YAxis
+                stroke={axisColor}
+                tick={{ fontSize: 11 }}
+                tickFormatter={(v) => `${Math.round(Number(v) / 1000)}rb`}
+                tickLine={false}
+                axisLine={false}
+              />
+              <Tooltip contentStyle={tooltipStyle} formatter={(val: unknown) => formatRupiah(Number(val))} />
+              <Area type="monotone" dataKey="total" name="Pendapatan" stroke="#9333EA" strokeWidth={2.5} fill="url(#finDailyGrad)" />
+            </AreaChart>
+          </ResponsiveContainer>
+        </ChartCard>
       )}
 
       {/* Report Selector & Export Toolbar */}
-      <Panel className="p-4 space-y-4">
+      <Panel className="p-5 space-y-4">
         <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3">
           <div className="flex flex-wrap gap-1.5">
             {(
@@ -1098,11 +1238,14 @@ export function PaymentsFinanceView({ mode }: { mode: 'payments' | 'finance' }) 
             ).map(([key, label]) => (
               <button
                 key={key}
-                onClick={() => setActiveReport(key)}
-                className={`px-3 py-1.5 rounded-md text-xs font-medium cursor-pointer transition-colors ${
+                onClick={() => {
+                  setActiveReport(key);
+                  setReportPage(1);
+                }}
+                className={`px-3 py-1.5 rounded-xl text-xs font-semibold cursor-pointer transition-colors ${
                   activeReport === key
-                    ? 'bg-sky-600 text-white'
-                    : 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700'
+                    ? 'bg-[#9333EA] text-white shadow-sm'
+                    : 'bg-[#FAF8FD] dark:bg-[#1E1730] text-[#766B83] dark:text-slate-300 border border-[#E9E2F0] dark:border-[#2C2240] hover:text-[#241B32] dark:hover:text-white'
                 }`}
               >
                 {label}
@@ -1110,7 +1253,17 @@ export function PaymentsFinanceView({ mode }: { mode: 'payments' | 'finance' }) 
             ))}
           </div>
 
-          <div className="flex items-center gap-2 shrink-0">
+          <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <div className="w-48">
+              <SearchField
+                value={reportSearch}
+                onChange={(v) => {
+                  setReportSearch(v);
+                  setReportPage(1);
+                }}
+                placeholder="Cari di tabel..."
+              />
+            </div>
             <Button variant="secondary" size="sm" onClick={() => handleExportReport('xlsx')}>
               <Download className="h-3.5 w-3.5" /> Excel
             </Button>
@@ -1123,21 +1276,21 @@ export function PaymentsFinanceView({ mode }: { mode: 'payments' | 'finance' }) 
           </div>
         </div>
 
-        <div className="overflow-x-auto border-t border-slate-200 dark:border-slate-800 pt-3">
+        <div className="overflow-x-auto border-t border-[#E9E2F0] dark:border-[#2C2240] pt-3">
           {loadingReports ? (
-            <div className="py-8 text-center text-xs text-slate-500">Memuat laporan...</div>
+            <div className="py-8 text-center text-xs text-[#766B83]">Memuat laporan...</div>
           ) : (
             <table className="w-full text-xs">
               <thead>
-                <tr className="border-b border-slate-200 dark:border-slate-800 text-slate-500">
+                <tr className="border-b border-[#E9E2F0] dark:border-[#2C2240] text-[#766B83] dark:text-slate-400">
                   {ds.headers.map((h) => (
-                    <th key={h} className="py-2 px-3 text-left font-medium">{h}</th>
+                    <th key={h} className="py-2.5 px-3 text-left font-semibold">{h}</th>
                   ))}
                 </tr>
               </thead>
-              <tbody className="divide-y divide-slate-100 dark:divide-slate-800/70">
-                {ds.rows.map((row, idx) => (
-                  <tr key={idx}>
+              <tbody className="divide-y divide-[#F1ECF7] dark:divide-[#2C2240]/70">
+                {pagedReportRows.map((row, idx) => (
+                  <tr key={idx} className="hover:bg-[#FAF8FD] dark:hover:bg-[#1F1833]/60">
                     {ds.headers.map((h) => {
                       const val = row[h];
                       const isMoney =
@@ -1153,9 +1306,9 @@ export function PaymentsFinanceView({ mode }: { mode: 'payments' | 'finance' }) 
                     })}
                   </tr>
                 ))}
-                {ds.rows.length === 0 && (
+                {pagedReportRows.length === 0 && (
                   <tr>
-                    <td colSpan={Math.max(1, ds.headers.length)} className="py-8 text-center text-slate-500">
+                    <td colSpan={Math.max(1, ds.headers.length)} className="py-8 text-center text-[#766B83]">
                       Tidak ada data pada rentang tanggal yang dipilih.
                     </td>
                   </tr>
@@ -1164,15 +1317,25 @@ export function PaymentsFinanceView({ mode }: { mode: 'payments' | 'finance' }) 
             </table>
           )}
         </div>
+
+        {reportTotalPages > 1 && (
+          <Pagination
+            page={reportPage}
+            totalPages={reportTotalPages}
+            totalItems={filteredReportRows.length}
+            onPageChange={setReportPage}
+          />
+        )}
+
         {activeReport === 'pnl' && reportsData?.accountSummary && reportsData.accountSummary.length > 0 && (
-          <div className="border-t border-slate-200 dark:border-slate-800 pt-4 space-y-2">
-            <div className="text-xs font-semibold text-slate-600 dark:text-slate-300">
+          <div className="border-t border-[#E9E2F0] dark:border-[#2C2240] pt-4 space-y-2">
+            <div className="text-xs font-semibold text-[#241B32] dark:text-slate-300">
               Ringkasan Arus Kas Per Rekening Periode Ini
             </div>
             <div className="overflow-x-auto">
               <table className="w-full text-xs">
                 <thead>
-                  <tr className="border-b border-slate-200 dark:border-slate-800 text-slate-500">
+                  <tr className="border-b border-[#E9E2F0] dark:border-[#2C2240] text-[#766B83] dark:text-slate-400">
                     <th className="py-2 px-3 text-left">Rekening / Kas</th>
                     <th className="py-2 px-3 text-left">Nomor</th>
                     <th className="py-2 px-3 text-right">Kas Masuk</th>
@@ -1180,17 +1343,17 @@ export function PaymentsFinanceView({ mode }: { mode: 'payments' | 'finance' }) 
                     <th className="py-2 px-3 text-right">Saldo Saat Ini</th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-slate-100 dark:divide-slate-800/70">
+                <tbody className="divide-y divide-[#F1ECF7] dark:divide-[#2C2240]/70">
                   {reportsData.accountSummary.map((acc) => (
                     <tr key={acc.id}>
                       <td className="py-2 px-3 font-medium">
                         {acc.name} {acc.is_archived ? '(Arsip)' : !acc.is_active ? '(Nonaktif)' : ''}
                       </td>
-                      <td className="py-2 px-3 font-mono text-slate-500">{acc.account_number || '-'}</td>
-                      <td className="py-2 px-3 text-right font-mono tabular-nums text-emerald-600 dark:text-emerald-400">
+                      <td className="py-2 px-3 font-mono text-[#766B83]">{acc.account_number || '-'}</td>
+                      <td className="py-2 px-3 text-right font-mono tabular-nums text-[#16A34A]">
                         {formatRupiah(acc.period_income)}
                       </td>
-                      <td className="py-2 px-3 text-right font-mono tabular-nums text-rose-600 dark:text-rose-400">
+                      <td className="py-2 px-3 text-right font-mono tabular-nums text-[#DC2626]">
                         {formatRupiah(acc.period_expense)}
                       </td>
                       <td className="py-2 px-3 text-right font-mono tabular-nums font-semibold">
@@ -1205,184 +1368,190 @@ export function PaymentsFinanceView({ mode }: { mode: 'payments' | 'finance' }) 
         )}
       </Panel>
 
-      {accountModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4">
-          <Panel className="w-full max-w-md p-6 space-y-4">
-            <div className="flex items-center justify-between">
-              <h3 className="text-base font-bold">
-                {accountForm.id ? 'Edit Rekening / Akun Kas' : 'Tambah Rekening / Akun Kas'}
-              </h3>
-              <button onClick={() => setAccountModalOpen(false)} className="text-xs text-slate-500 cursor-pointer">
-                Tutup
-              </button>
-            </div>
-            <div className="space-y-3 text-xs">
-              <div>
-                <label className="block mb-1 font-medium">Nama Akun / Rekening *</label>
-                <Input
-                  value={accountForm.name}
-                  onChange={(e) => setAccountForm({ ...accountForm, name: e.target.value })}
-                  placeholder="Contoh: Bank BCA Khalifa"
-                />
-              </div>
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="block mb-1 font-medium">Tipe Akun</label>
-                  <Select
-                    value={accountForm.account_type}
-                    onChange={(e) =>
-                      setAccountForm({
-                        ...accountForm,
-                        account_type: e.target.value as 'cash' | 'bank' | 'qris' | 'va',
-                      })
-                    }
-                  >
-                    <option value="bank">Transfer Bank</option>
-                    <option value="cash">Kas Tunai</option>
-                    <option value="qris">QRIS</option>
-                    <option value="va">Virtual Account</option>
-                  </Select>
-                </div>
-                <div>
-                  <label className="block mb-1 font-medium">Nama Bank / Penyedia</label>
-                  <Input
-                    value={accountForm.bank_name}
-                    onChange={(e) => setAccountForm({ ...accountForm, bank_name: e.target.value })}
-                    placeholder="BCA / BRI / Mandiri / Kas"
-                  />
-                </div>
-              </div>
-              <div>
-                <label className="block mb-1 font-medium">Nomor Rekening</label>
-                <Input
-                  value={accountForm.account_number}
-                  onChange={(e) => setAccountForm({ ...accountForm, account_number: e.target.value })}
-                  placeholder="1234567890"
-                />
-              </div>
-              <div>
-                <label className="block mb-1 font-medium">Nama Pemilik Rekening (a.n.)</label>
-                <Input
-                  value={accountForm.holder_name}
-                  onChange={(e) => setAccountForm({ ...accountForm, holder_name: e.target.value })}
-                  placeholder="PT Khalifa Network Indonesia"
-                />
-              </div>
-              {!accountForm.id && (
-                <div>
-                  <label className="block mb-1 font-medium">Saldo Awal (IDR)</label>
-                  <Input
-                    type="number"
-                    value={accountForm.balance}
-                    onChange={(e) => setAccountForm({ ...accountForm, balance: Number(e.target.value) })}
-                  />
-                </div>
-              )}
-              <div className="flex flex-wrap gap-4 pt-1">
-                <label className="inline-flex items-center gap-2 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={accountForm.is_active}
-                    onChange={(e) => setAccountForm({ ...accountForm, is_active: e.target.checked })}
-                  />
-                  <span>Rekening Aktif</span>
-                </label>
-                <label className="inline-flex items-center gap-2 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={accountForm.is_default}
-                    onChange={(e) => setAccountForm({ ...accountForm, is_default: e.target.checked })}
-                  />
-                  <span>Jadikan Rekening Default</span>
-                </label>
-              </div>
-            </div>
-            <div className="flex justify-end gap-2 pt-2">
-              <Button variant="secondary" size="sm" onClick={() => setAccountModalOpen(false)}>Batal</Button>
-              <Button
-                size="sm"
-                disabled={!accountForm.name.trim() || saveAccountMutation.isPending}
-                onClick={() => saveAccountMutation.mutate()}
+      <Modal
+        open={accountModalOpen}
+        onClose={() => setAccountModalOpen(false)}
+        title={accountForm.id ? 'Edit Rekening / Akun Kas' : 'Tambah Rekening / Akun Kas'}
+      >
+        <div className="space-y-3 text-xs">
+          <div>
+            <label className="block mb-1 font-semibold">Nama Akun / Rekening *</label>
+            <Input
+              value={accountForm.name}
+              onChange={(e) => setAccountForm({ ...accountForm, name: e.target.value })}
+              placeholder="Contoh: Bank BCA Khalifa"
+            />
+          </div>
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <label className="block mb-1 font-semibold">Tipe Akun</label>
+              <Select
+                value={accountForm.account_type}
+                onChange={(e) =>
+                  setAccountForm({
+                    ...accountForm,
+                    account_type: e.target.value as 'cash' | 'bank' | 'qris' | 'va',
+                  })
+                }
               >
-                {saveAccountMutation.isPending ? 'Menyimpan...' : 'Simpan Rekening'}
-              </Button>
+                <option value="bank">Transfer Bank</option>
+                <option value="cash">Kas Tunai</option>
+                <option value="qris">QRIS</option>
+                <option value="va">Virtual Account</option>
+              </Select>
             </div>
-          </Panel>
+            <div>
+              <label className="block mb-1 font-semibold">Nama Bank / Penyedia</label>
+              <Input
+                value={accountForm.bank_name}
+                onChange={(e) => setAccountForm({ ...accountForm, bank_name: e.target.value })}
+                placeholder="BCA / BRI / Mandiri / Kas"
+              />
+            </div>
+          </div>
+          <div>
+            <label className="block mb-1 font-semibold">Nomor Rekening</label>
+            <Input
+              value={accountForm.account_number}
+              onChange={(e) => setAccountForm({ ...accountForm, account_number: e.target.value })}
+              placeholder="1234567890"
+            />
+          </div>
+          <div>
+            <label className="block mb-1 font-semibold">Nama Pemilik Rekening (a.n.)</label>
+            <Input
+              value={accountForm.holder_name}
+              onChange={(e) => setAccountForm({ ...accountForm, holder_name: e.target.value })}
+              placeholder="PT Khalifa Network Indonesia"
+            />
+          </div>
+          {!accountForm.id && (
+            <div>
+              <label className="block mb-1 font-semibold">Saldo Awal (IDR)</label>
+              <Input
+                type="number"
+                value={accountForm.balance}
+                onChange={(e) => setAccountForm({ ...accountForm, balance: Number(e.target.value) })}
+              />
+            </div>
+          )}
+          <div className="flex flex-wrap gap-4 pt-1">
+            <label className="inline-flex items-center gap-2 cursor-pointer">
+              <input
+                type="checkbox"
+                className="accent-[#9333EA]"
+                checked={accountForm.is_active}
+                onChange={(e) => setAccountForm({ ...accountForm, is_active: e.target.checked })}
+              />
+              <span>Rekening Aktif</span>
+            </label>
+            <label className="inline-flex items-center gap-2 cursor-pointer">
+              <input
+                type="checkbox"
+                className="accent-[#9333EA]"
+                checked={accountForm.is_default}
+                onChange={(e) => setAccountForm({ ...accountForm, is_default: e.target.checked })}
+              />
+              <span>Jadikan Rekening Default</span>
+            </label>
+          </div>
+          <div className="flex justify-end gap-2 pt-3 border-t border-[#E9E2F0] dark:border-[#2C2240]">
+            <Button variant="ghost" size="sm" onClick={() => setAccountModalOpen(false)}>Batal</Button>
+            <Button
+              size="sm"
+              disabled={!accountForm.name.trim() || saveAccountMutation.isPending}
+              onClick={() => saveAccountMutation.mutate()}
+            >
+              {saveAccountMutation.isPending ? 'Menyimpan...' : 'Simpan Rekening'}
+            </Button>
+          </div>
         </div>
-      )}
+      </Modal>
 
-      {expModalOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4">
-          <Panel className="w-full max-w-md p-6 space-y-4">
-            <div className="flex items-center justify-between">
-              <h3 className="text-base font-bold">Catat Kas Keluar (Pengeluaran)</h3>
-              <button onClick={() => setExpModalOpen(false)} className="text-xs text-slate-500 cursor-pointer">Tutup</button>
-            </div>
-            <div className="space-y-3 text-xs">
-              <div>
-                <label className="block mb-1 font-medium">Sumber Akun Kas (Aktif)</label>
-                <Select
-                  value={expForm.cashAccountId}
-                  onChange={(e) => setExpForm({ ...expForm, cashAccountId: e.target.value })}
-                >
-                  {activeCashAccounts.map((ca) => (
-                    <option key={ca.id} value={ca.id}>
-                      {ca.name} {ca.account_number ? `(${ca.account_number})` : ''}
-                    </option>
-                  ))}
-                </Select>
-              </div>
-              <div>
-                <label className="block mb-1 font-medium">Kategori</label>
-                <Select
-                  value={expForm.category}
-                  onChange={(e) => setExpForm({ ...expForm, category: e.target.value })}
-                >
-                  <option value="Operasional">Operasional</option>
-                  <option value="Bandwidth / Upstream">Bandwidth / Upstream</option>
-                  <option value="Perangkat & Kabel">Perangkat &amp; Kabel</option>
-                  <option value="Gaji Teknisi / Admin">Gaji Teknisi / Admin</option>
-                  <option value="Listrik & Sewa">Listrik &amp; Sewa</option>
-                </Select>
-              </div>
-              <div>
-                <label className="block mb-1 font-medium">Keterangan Pengeluaran *</label>
-                <Input
-                  value={expForm.description}
-                  onChange={(e) => setExpForm({ ...expForm, description: e.target.value })}
-                  placeholder="Contoh: Pembelian kabel dropcore 1 roll"
-                />
-              </div>
-              <div>
-                <label className="block mb-1 font-medium">Nominal (IDR) *</label>
-                <Input
-                  type="number"
-                  value={expForm.amount}
-                  onChange={(e) => setExpForm({ ...expForm, amount: e.target.value })}
-                />
-              </div>
-              <div>
-                <label className="block mb-1 font-medium">Tanggal</label>
-                <Input
-                  type="date"
-                  value={expForm.expenseDate}
-                  onChange={(e) => setExpForm({ ...expForm, expenseDate: e.target.value })}
-                />
-              </div>
-            </div>
-            <div className="flex justify-end gap-2 pt-2">
-              <Button variant="secondary" size="sm" onClick={() => setExpModalOpen(false)}>Batal</Button>
-              <Button
-                size="sm"
-                disabled={!expForm.description || !expForm.amount || addExpenseMutation.isPending}
-                onClick={() => addExpenseMutation.mutate()}
-              >
-                {addExpenseMutation.isPending ? 'Menyimpan...' : 'Simpan Pengeluaran'}
-              </Button>
-            </div>
-          </Panel>
+      <Modal
+        open={expModalOpen}
+        onClose={() => setExpModalOpen(false)}
+        title="Catat Kas Keluar (Pengeluaran)"
+      >
+        <div className="space-y-3 text-xs">
+          <div>
+            <label className="block mb-1 font-semibold">Sumber Akun Kas (Aktif)</label>
+            <Select
+              value={expForm.cashAccountId}
+              onChange={(e) => setExpForm({ ...expForm, cashAccountId: e.target.value })}
+            >
+              {activeCashAccounts.map((ca) => (
+                <option key={ca.id} value={ca.id}>
+                  {ca.name} {ca.account_number ? `(${ca.account_number})` : ''}
+                </option>
+              ))}
+            </Select>
+          </div>
+          <div>
+            <label className="block mb-1 font-semibold">Kategori</label>
+            <Select
+              value={expForm.category}
+              onChange={(e) => setExpForm({ ...expForm, category: e.target.value })}
+            >
+              <option value="Operasional">Operasional</option>
+              <option value="Bandwidth / Upstream">Bandwidth / Upstream</option>
+              <option value="Perangkat & Kabel">Perangkat &amp; Kabel</option>
+              <option value="Gaji Teknisi / Admin">Gaji Teknisi / Admin</option>
+              <option value="Listrik & Sewa">Listrik &amp; Sewa</option>
+            </Select>
+          </div>
+          <div>
+            <label className="block mb-1 font-semibold">Keterangan Pengeluaran *</label>
+            <Input
+              value={expForm.description}
+              onChange={(e) => setExpForm({ ...expForm, description: e.target.value })}
+              placeholder="Contoh: Pembelian kabel dropcore 1 roll"
+            />
+          </div>
+          <div>
+            <label className="block mb-1 font-semibold">Nominal (IDR) *</label>
+            <Input
+              type="number"
+              value={expForm.amount}
+              onChange={(e) => setExpForm({ ...expForm, amount: e.target.value })}
+            />
+          </div>
+          <div>
+            <label className="block mb-1 font-semibold">Tanggal</label>
+            <Input
+              type="date"
+              value={expForm.expenseDate}
+              onChange={(e) => setExpForm({ ...expForm, expenseDate: e.target.value })}
+            />
+          </div>
+          <div className="flex justify-end gap-2 pt-3 border-t border-[#E9E2F0] dark:border-[#2C2240]">
+            <Button variant="ghost" size="sm" onClick={() => setExpModalOpen(false)}>Batal</Button>
+            <Button
+              size="sm"
+              disabled={!expForm.description || !expForm.amount || addExpenseMutation.isPending}
+              onClick={() => addExpenseMutation.mutate()}
+            >
+              {addExpenseMutation.isPending ? 'Menyimpan...' : 'Simpan Pengeluaran'}
+            </Button>
+          </div>
         </div>
-      )}
+      </Modal>
+
+      <ConfirmDialog
+        open={Boolean(confirmAccountDelete)}
+        onClose={() => setConfirmAccountDelete(null)}
+        onConfirm={() => {
+          if (confirmAccountDelete) deleteOrArchiveAccountMutation.mutate(confirmAccountDelete.id);
+        }}
+        title="Hapus / Arsipkan Rekening"
+        description={
+          ((confirmAccountDelete?.payment_count || 0) + (confirmAccountDelete?.expense_count || 0)) > 0
+            ? `Rekening "${confirmAccountDelete?.name || ''}" memiliki riwayat transaksi sehingga akan diarsipkan (soft-archive) agar histori keuangan tetap aman. Lanjutkan?`
+            : `Hapus permanen rekening "${confirmAccountDelete?.name || ''}"?`
+        }
+        confirmLabel="Ya, Lanjutkan"
+        loading={deleteOrArchiveAccountMutation.isPending}
+      />
     </div>
   );
 }

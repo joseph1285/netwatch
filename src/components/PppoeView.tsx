@@ -1,10 +1,22 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
-import { RefreshCw, Search, ArrowUpRight } from 'lucide-react';
+import { RefreshCw, ArrowUpRight, Router, Users, Wifi, WifiOff } from 'lucide-react';
 import { apiFetch } from '../lib/api';
 import { useAppStore } from '../store/authStore';
 import { formatDateTime } from '../lib/utils';
-import { Button, Input, Panel, Select, StatusText, EmptyState } from './ui';
+import {
+  Button,
+  DataTable,
+  EmptyState,
+  Panel,
+  SearchField,
+  Select,
+  StatCard,
+  StatusText,
+  Tabs,
+  useToast,
+  type DataColumn,
+} from './ui';
 
 interface PppoeRouterRecord {
   id: number;
@@ -53,6 +65,7 @@ export function PppoeView() {
   const queryClient = useQueryClient();
   const setActiveNav = useAppStore((s) => s.setActiveNav);
   const openDeviceDetail = useAppStore((s) => s.openDeviceDetail);
+  const { toast } = useToast();
 
   const [deviceId, setDeviceId] = useState<string>('all');
   const [statusFilter, setStatusFilter] = useState<'all' | 'active' | 'inactive'>('all');
@@ -77,6 +90,10 @@ export function PppoeView() {
       void queryClient.invalidateQueries({ queryKey: ['pppoe'] });
       void queryClient.invalidateQueries({ queryKey: ['overview'] });
       void queryClient.invalidateQueries({ queryKey: ['devices'] });
+      toast('Data sesi & secret PPPoE berhasil disinkronkan.', 'success');
+    },
+    onError: (err: unknown) => {
+      toast(err instanceof Error ? err.message : 'Gagal sinkronisasi PPPoE', 'error');
     },
   });
 
@@ -89,22 +106,86 @@ export function PppoeView() {
       ? ((summary.activeUsers / summary.totalUsers) * 100).toFixed(1)
       : '0.0';
 
+  const userColumns: DataColumn<PppoeUserRecord>[] = useMemo(
+    () => [
+      {
+        key: 'username',
+        header: 'Username',
+        sortValue: (u) => u.username,
+        render: (u) => <span className="font-mono font-semibold">{u.username}</span>,
+      },
+      {
+        key: 'device_name',
+        header: 'Router',
+        sortValue: (u) => u.device_name,
+        render: (u) => <span>{u.device_name}</span>,
+      },
+      {
+        key: 'status',
+        header: 'Status',
+        sortValue: (u) => u.status,
+        render: (u) => (
+          <div className="flex items-center gap-2">
+            <StatusText status={u.status === 'active' ? 'UP' : 'DOWN'} />
+            {Boolean(u.disabled) && (
+              <span className="text-[11px] text-[#D97706]">· Disabled</span>
+            )}
+          </div>
+        ),
+      },
+      {
+        key: 'profile',
+        header: 'Profile',
+        sortValue: (u) => u.profile,
+        render: (u) => <span className="font-mono text-[#766B83]">{u.profile || 'default'}</span>,
+      },
+      {
+        key: 'ip_address',
+        header: 'IP Address',
+        sortValue: (u) => u.ip_address,
+        render: (u) => <span className="font-mono tabular-nums">{u.ip_address || '-'}</span>,
+      },
+      {
+        key: 'caller_id',
+        header: 'Caller-ID (MAC)',
+        sortValue: (u) => u.caller_id,
+        render: (u) => <span className="font-mono text-[#766B83]">{u.caller_id || '-'}</span>,
+      },
+      {
+        key: 'uptime',
+        header: 'Uptime',
+        sortValue: (u) => u.uptime,
+        render: (u) => <span className="font-mono tabular-nums">{u.uptime || '-'}</span>,
+      },
+      {
+        key: 'comment',
+        header: 'Last Logout / Catatan',
+        render: (u) => (
+          <span className="text-[#766B83] truncate max-w-[200px] block">
+            {u.last_logged_out || u.comment || '-'}
+          </span>
+        ),
+      },
+    ],
+    []
+  );
+
   return (
     <div className="space-y-6">
       {/* Header */}
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
-          <h2 className="text-xl font-semibold text-slate-900 dark:text-slate-100">
-            MikroTik PPPoE User Monitoring
-          </h2>
-          <p className="text-xs text-slate-500 dark:text-slate-400">
-            Total configured PPPoE secrets, active PPPoE sessions, and inactive subscribers across MikroTik routers
+          <h1 className="text-xl font-display font-bold text-[#241B32] dark:text-[#F4EFFA]">
+            Monitor PPPoE MikroTik
+          </h1>
+          <p className="text-xs text-[#766B83] dark:text-[#9D8FB5] mt-0.5">
+            Pantau seluruh secret PPPoE, sesi aktif, IP dinamis/statis, dan status koneksi router MikroTik
           </p>
         </div>
 
         <div className="flex items-center gap-2">
           <Button variant="secondary" size="sm" onClick={() => setActiveNav('devices')}>
-            Configure MikroTik Devices
+            Konfigurasi Perangkat
           </Button>
           <Button variant="secondary" size="sm" onClick={() => refetch()} disabled={isFetching}>
             <RefreshCw className={`h-3.5 w-3.5 ${isFetching ? 'animate-spin' : ''}`} />
@@ -114,136 +195,108 @@ export function PppoeView() {
       </div>
 
       {/* KPI Summary Cards */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-        <Panel className="p-4">
-          <div className="text-xs font-medium text-slate-500 dark:text-slate-400">
-            Total User PPPoE
-          </div>
-          <div className="mt-1 font-mono tabular-nums text-2xl font-semibold text-slate-900 dark:text-slate-100">
-            {summary?.totalUsers ?? 0}
-          </div>
-          <div className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-            Across {summary?.totalMikrotikDevices ?? 0} MikroTik device(s)
-          </div>
-        </Panel>
-
-        <Panel className="p-4">
-          <div className="text-xs font-medium text-slate-500 dark:text-slate-400">
-            PPPoE Aktif (Online)
-          </div>
-          <div className="mt-1 font-mono tabular-nums text-2xl font-semibold text-emerald-600 dark:text-emerald-400">
-            {summary?.activeUsers ?? 0}
-          </div>
-          <div className="mt-1 font-mono tabular-nums text-xs text-slate-500 dark:text-slate-400">
-            {activeRatePct}% active session rate
-          </div>
-        </Panel>
-
-        <Panel className="p-4">
-          <div className="text-xs font-medium text-slate-500 dark:text-slate-400">
-            PPPoE Tidak Aktif (Offline)
-          </div>
-          <div className="mt-1 font-mono tabular-nums text-2xl font-semibold text-red-600 dark:text-red-400">
-            {summary?.inactiveUsers ?? 0}
-          </div>
-          <div className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-            Disconnected or disabled secrets
-          </div>
-        </Panel>
-
-        <Panel className="p-4">
-          <div className="text-xs font-medium text-slate-500 dark:text-slate-400">
-            MikroTik Routers
-          </div>
-          <div className="mt-1 font-mono tabular-nums text-2xl font-semibold text-slate-900 dark:text-slate-100">
-            {routers.length}
-          </div>
-          <div className="mt-1 text-xs text-slate-500 dark:text-slate-400">
-            RouterOS API / SNMP monitored
-          </div>
-        </Panel>
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
+        <StatCard
+          title="Total User PPPoE"
+          value={summary?.totalUsers ?? 0}
+          subtitle={`Di ${summary?.totalMikrotikDevices ?? 0} router MikroTik`}
+          icon={<Users className="h-5 w-5" />}
+          tone="purple"
+        />
+        <StatCard
+          title="PPPoE Aktif (Online)"
+          value={summary?.activeUsers ?? 0}
+          subtitle={`${activeRatePct}% rasio sesi online`}
+          icon={<Wifi className="h-5 w-5" />}
+          tone="success"
+        />
+        <StatCard
+          title="PPPoE Offline"
+          value={summary?.inactiveUsers ?? 0}
+          subtitle="Terputus atau disabled"
+          icon={<WifiOff className="h-5 w-5" />}
+          tone={(summary?.inactiveUsers ?? 0) > 0 ? 'danger' : 'neutral'}
+        />
+        <StatCard
+          title="Router MikroTik"
+          value={routers.length}
+          subtitle="RouterOS API / SNMP"
+          icon={<Router className="h-5 w-5" />}
+          tone="pink"
+        />
       </div>
 
-      {/* Per-Router PPPoE Breakdown */}
+      {/* Per-Router Breakdown */}
       <Panel className="overflow-hidden">
-        <div className="p-4 border-b border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-3">
-          <div>
-            <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
-              PPPoE Summary per MikroTik Router
-            </h3>
-            <p className="text-xs text-slate-500 dark:text-slate-400">
-              Use RouterOS API or API-SSL protocol on MikroTik devices to collect complete active and inactive PPPoE secrets
-            </p>
-          </div>
+        <div className="px-5 py-4 border-b border-[#E9E2F0] dark:border-[#2B223D]">
+          <h3 className="text-sm font-semibold">Ringkasan PPPoE per Router MikroTik</h3>
+          <p className="text-xs text-[#766B83] dark:text-[#9D8FB5] mt-0.5">
+            Sinkronisasi ini hanya mengambil status &amp; sesi teknis dari MikroTik tanpa membuat atau menimpa data pelanggan.
+          </p>
         </div>
 
         {routers.length === 0 ? (
           <EmptyState
-            title="No MikroTik routers registered"
-            description="Add a MikroTik Router with RouterOS API or API-SSL credentials in Devices to monitor PPPoE users."
-            action={<Button onClick={() => setActiveNav('devices')}>Add MikroTik Device</Button>}
+            title="Belum ada router MikroTik terdaftar"
+            description="Tambahkan router MikroTik di halaman Monitoring Perangkat untuk memantau pengguna PPPoE."
+            action={<Button size="sm" onClick={() => setActiveNav('devices')}>Tambah MikroTik</Button>}
           />
         ) : (
           <div className="overflow-x-auto">
             <table className="w-full text-left text-xs">
               <thead>
-                <tr className="border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#0F172A] text-slate-500 dark:text-slate-400">
-                  <th className="py-2.5 px-4 font-medium">Router</th>
-                  <th className="py-2.5 px-3 font-medium">Status</th>
-                  <th className="py-2.5 px-3 font-medium">Protocol</th>
-                  <th className="py-2.5 px-3 font-medium text-right">Total PPPoE</th>
-                  <th className="py-2.5 px-3 font-medium text-right">PPPoE Aktif</th>
-                  <th className="py-2.5 px-3 font-medium text-right">PPPoE Tidak Aktif</th>
-                  <th className="py-2.5 px-3 font-medium">Last Seen</th>
-                  <th className="py-2.5 px-4 font-medium text-right">Actions</th>
+                <tr className="border-b border-[#E9E2F0] dark:border-[#2B223D] bg-[#F7F5FA] dark:bg-[#140F20] text-[#766B83]">
+                  <th className="py-3 px-4 font-semibold">Router</th>
+                  <th className="py-3 px-3 font-semibold">Status</th>
+                  <th className="py-3 px-3 font-semibold">Protokol</th>
+                  <th className="py-3 px-3 font-semibold text-right">Total</th>
+                  <th className="py-3 px-3 font-semibold text-right">Aktif</th>
+                  <th className="py-3 px-3 font-semibold text-right">Offline</th>
+                  <th className="py-3 px-3 font-semibold">Terpantau</th>
+                  <th className="py-3 px-4 font-semibold text-right">Aksi</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-slate-100 dark:divide-slate-800/70">
+              <tbody className="divide-y divide-[#F0EBF5] dark:divide-[#241B38]">
                 {routers.map((r) => (
-                  <tr
-                    key={r.id}
-                    className="hover:bg-slate-50 dark:hover:bg-slate-800/40 transition-colors"
-                  >
-                    <td className="py-2.5 px-4">
+                  <tr key={r.id} className="hover:bg-[#FAF7FD] dark:hover:bg-[#201733]">
+                    <td className="py-3 px-4">
                       <button
                         type="button"
                         onClick={() => openDeviceDetail(r.id)}
-                        className="inline-flex items-center gap-1 font-medium text-slate-900 dark:text-slate-100 hover:text-blue-600 dark:hover:text-blue-400 cursor-pointer"
+                        className="inline-flex items-center gap-1 font-semibold text-[#9333EA] dark:text-[#C084FC] hover:underline cursor-pointer"
                       >
                         <span>{r.device_name}</span>
-                        <ArrowUpRight className="h-3 w-3 text-slate-400" />
+                        <ArrowUpRight className="h-3.5 w-3.5" />
                       </button>
-                      <div className="font-mono text-[11px] text-slate-500">{r.management_ip}</div>
+                      <div className="font-mono text-[11px] text-[#766B83]">{r.management_ip}</div>
                     </td>
-                    <td className="py-2.5 px-3">
+                    <td className="py-3 px-3">
                       <StatusText status={r.status} />
                     </td>
-                    <td className="py-2.5 px-3 font-mono text-slate-600 dark:text-slate-300">
+                    <td className="py-3 px-3 font-mono text-[#766B83]">
                       {r.monitoring_protocol}
                       {r.cred_port && r.cred_port > 0 ? `:${r.cred_port}` : ''}
                     </td>
-                    <td className="py-2.5 px-3 text-right font-mono tabular-nums font-semibold">
+                    <td className="py-3 px-3 text-right font-mono tabular-nums font-semibold">
                       {r.pppoe_total ?? 0}
                     </td>
-                    <td className="py-2.5 px-3 text-right font-mono tabular-nums font-semibold text-emerald-600 dark:text-emerald-400">
+                    <td className="py-3 px-3 text-right font-mono tabular-nums font-semibold text-[#16A34A]">
                       {r.pppoe_active ?? 0}
                     </td>
-                    <td className="py-2.5 px-3 text-right font-mono tabular-nums font-semibold text-red-600 dark:text-red-400">
+                    <td className="py-3 px-3 text-right font-mono tabular-nums font-semibold text-[#DC2626]">
                       {r.pppoe_inactive ?? 0}
                     </td>
-                    <td className="py-2.5 px-3 font-mono text-slate-500">
+                    <td className="py-3 px-3 font-mono text-[#766B83]">
                       {formatDateTime(r.last_seen)}
                     </td>
-                    <td className="py-2.5 px-4 text-right">
+                    <td className="py-3 px-4 text-right">
                       <Button
                         variant="secondary"
                         size="sm"
                         onClick={() => syncRouter.mutate(r.id)}
                         disabled={syncRouter.isPending}
                       >
-                        <RefreshCw
-                          className={`h-3 w-3 ${syncRouter.isPending ? 'animate-spin' : ''}`}
-                        />
+                        <RefreshCw className={`h-3 w-3 ${syncRouter.isPending ? 'animate-spin' : ''}`} />
                         Sync PPPoE
                       </Button>
                     </td>
@@ -255,123 +308,47 @@ export function PppoeView() {
         )}
       </Panel>
 
-      {/* PPPoE Users Directory & Session Table */}
-      <Panel className="overflow-hidden">
-        <div className="p-4 border-b border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-3">
-          <div className="flex flex-wrap items-center gap-2">
-            <div className="flex items-center gap-1 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-100 dark:bg-[#0F172A] p-1">
-              {[
-                { key: 'all', label: 'Semua' },
-                { key: 'active', label: 'PPPoE Aktif' },
-                { key: 'inactive', label: 'PPPoE Tidak Aktif' },
-              ].map((tab) => (
-                <button
-                  key={tab.key}
-                  onClick={() => setStatusFilter(tab.key as 'all' | 'active' | 'inactive')}
-                  className={`px-3 py-1 text-xs font-medium rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                    statusFilter === tab.key
-                      ? 'bg-white dark:bg-[#1E293B] text-slate-900 dark:text-slate-100'
-                      : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
-                  }`}
-                >
-                  {tab.label}
-                </button>
+      {/* Filter Toolbar + Paginated PPPoE Directory */}
+      <Panel className="p-3.5 flex flex-wrap items-center justify-between gap-3">
+        <div className="flex flex-wrap items-center gap-2">
+          <Tabs
+            value={statusFilter}
+            onChange={setStatusFilter}
+            items={[
+              { id: 'all', label: 'Semua' },
+              { id: 'active', label: 'PPPoE Aktif' },
+              { id: 'inactive', label: 'PPPoE Offline' },
+            ]}
+          />
+          <div className="w-56">
+            <Select value={deviceId} onChange={(e) => setDeviceId(e.target.value)} className="text-xs">
+              <option value="all">Semua Router MikroTik</option>
+              {routers.map((r) => (
+                <option key={r.id} value={String(r.id)}>
+                  {r.device_name} ({r.management_ip})
+                </option>
               ))}
-            </div>
-
-            <div className="w-52">
-              <Select
-                value={deviceId}
-                onChange={(e) => setDeviceId(e.target.value)}
-                className="py-1.5 text-xs"
-              >
-                <option value="all">All MikroTik Routers</option>
-                {routers.map((r) => (
-                  <option key={r.id} value={String(r.id)}>
-                    {r.device_name} ({r.management_ip})
-                  </option>
-                ))}
-              </Select>
-            </div>
-          </div>
-
-          <div className="relative w-64">
-            <Search className="h-3.5 w-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
-            <Input
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              placeholder="Search username, IP, MAC, profile..."
-              className="pl-8 py-1.5 text-xs"
-            />
+            </Select>
           </div>
         </div>
 
-        {isLoading ? (
-          <div className="py-12 text-center text-xs text-slate-500">Loading PPPoE users...</div>
-        ) : users.length === 0 ? (
-          <EmptyState
-            title="No PPPoE users matched"
-            description="Once a MikroTik router is polled via RouterOS API or API-SSL, configured PPPoE secrets and active sessions appear here."
-          />
-        ) : (
-          <div className="overflow-x-auto">
-            <table className="w-full text-left text-xs">
-              <thead>
-                <tr className="border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#0F172A] text-slate-500 dark:text-slate-400">
-                  <th className="py-2.5 px-4 font-medium">Username</th>
-                  <th className="py-2.5 px-3 font-medium">Router</th>
-                  <th className="py-2.5 px-3 font-medium">Status</th>
-                  <th className="py-2.5 px-3 font-medium">Profile</th>
-                  <th className="py-2.5 px-3 font-medium">IP Address</th>
-                  <th className="py-2.5 px-3 font-medium">Caller-ID (MAC)</th>
-                  <th className="py-2.5 px-3 font-medium">Uptime</th>
-                  <th className="py-2.5 px-4 font-medium">Last Logout / Note</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100 dark:divide-slate-800/70">
-                {users.map((u) => (
-                  <tr
-                    key={u.id}
-                    className="hover:bg-slate-50 dark:hover:bg-slate-800/40 transition-colors"
-                  >
-                    <td className="py-2.5 px-4 font-mono font-medium text-slate-900 dark:text-slate-100">
-                      {u.username}
-                    </td>
-                    <td className="py-2.5 px-3">
-                      <span className="text-slate-700 dark:text-slate-300">{u.device_name}</span>
-                    </td>
-                    <td className="py-2.5 px-3">
-                      <div className="flex items-center gap-2">
-                        <StatusText status={u.status === 'active' ? 'UP' : 'DOWN'} />
-                        {Boolean(u.disabled) && (
-                          <span className="text-[11px] text-amber-600 dark:text-amber-400">
-                            · Disabled
-                          </span>
-                        )}
-                      </div>
-                    </td>
-                    <td className="py-2.5 px-3 font-mono text-slate-600 dark:text-slate-300">
-                      {u.profile || 'default'}
-                    </td>
-                    <td className="py-2.5 px-3 font-mono tabular-nums text-slate-700 dark:text-slate-300">
-                      {u.ip_address || '-'}
-                    </td>
-                    <td className="py-2.5 px-3 font-mono text-slate-500">
-                      {u.caller_id || '-'}
-                    </td>
-                    <td className="py-2.5 px-3 font-mono tabular-nums text-slate-700 dark:text-slate-300">
-                      {u.uptime || '-'}
-                    </td>
-                    <td className="py-2.5 px-4 text-slate-500 dark:text-slate-400 truncate max-w-[220px]">
-                      {u.last_logged_out || u.comment || '-'}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        )}
+        <SearchField
+          value={search}
+          onChange={setSearch}
+          placeholder="Cari username, IP, MAC, profile..."
+          className="w-full sm:w-64"
+        />
       </Panel>
+
+      <DataTable
+        columns={userColumns}
+        data={users}
+        rowKey={(u) => u.id}
+        loading={isLoading}
+        pageSize={25}
+        emptyTitle="Belum ada pengguna PPPoE yang cocok"
+        emptyDescription="Sinkronkan router MikroTik dengan protokol RouterOS API untuk menampilkan daftar PPPoE."
+      />
     </div>
   );
 }

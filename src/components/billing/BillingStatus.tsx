@@ -6,15 +6,24 @@ export function KhalifaLogo({
   businessName = 'Khalifa Network',
   subtitle = 'Billing & ISP System',
   logoUrl = '',
+  variant = 'light',
 }: {
   collapsed?: boolean;
   businessName?: string;
   subtitle?: string;
   logoUrl?: string;
+  variant?: 'light' | 'dark';
 }) {
+  const titleColor =
+    variant === 'dark' ? 'text-white' : 'text-[#241B32] dark:text-[#F4EFFA]';
+  const subColor =
+    variant === 'dark'
+      ? 'text-[#E9D5FF]'
+      : 'text-[#766B83] dark:text-[#A99BC2]';
+
   return (
     <div className="flex items-center gap-2.5 min-w-0">
-      <div className="h-9 w-9 rounded-lg bg-gradient-to-br from-sky-400 to-blue-600 flex items-center justify-center shrink-0 shadow-sm overflow-hidden">
+      <div className="h-9 w-9 rounded-xl bg-gradient-to-br from-[#9333EA] to-[#EC4899] flex items-center justify-center shrink-0 shadow-[0_4px_12px_rgba(147,51,234,0.28)] overflow-hidden">
         {logoUrl && logoUrl.startsWith('data:image/') ? (
           <img src={logoUrl} alt={businessName} className="h-full w-full object-cover bg-white" />
         ) : (
@@ -27,10 +36,10 @@ export function KhalifaLogo({
       </div>
       {!collapsed && (
         <div className="min-w-0 leading-tight">
-          <div className="font-display text-sm font-bold tracking-tight text-white truncate">
+          <div className={cn('font-display text-sm font-bold tracking-tight truncate', titleColor)}>
             {businessName || 'Khalifa Network'}
           </div>
-          <div className="text-[11px] text-sky-300/80 truncate">
+          <div className={cn('text-[11px] truncate', subColor)}>
             {subtitle || 'Billing & ISP System'}
           </div>
         </div>
@@ -42,37 +51,37 @@ export function KhalifaLogo({
 export function BillingStatusBadge({ status }: { status: string }) {
   const s = (status || '').toLowerCase();
   const map: Record<string, { dot: string; text: string; label: string }> = {
-    active: { dot: 'bg-emerald-500', text: 'text-emerald-600 dark:text-emerald-400', label: 'Aktif' },
-    paid: { dot: 'bg-emerald-500', text: 'text-emerald-600 dark:text-emerald-400', label: 'Lunas' },
-    verified: { dot: 'bg-emerald-500', text: 'text-emerald-600 dark:text-emerald-400', label: 'Terverifikasi' },
-    online: { dot: 'bg-emerald-500', text: 'text-emerald-600 dark:text-emerald-400', label: 'Online' },
-    connected: { dot: 'bg-emerald-500', text: 'text-emerald-600 dark:text-emerald-400', label: 'Terhubung' },
-    sent: { dot: 'bg-emerald-500', text: 'text-emerald-600 dark:text-emerald-400', label: 'Terkirim' },
-    success: { dot: 'bg-emerald-500', text: 'text-emerald-600 dark:text-emerald-400', label: 'Berhasil' },
-    partial: { dot: 'bg-amber-500', text: 'text-amber-600 dark:text-amber-400', label: 'Dibayar Sebagian' },
-    pending: { dot: 'bg-amber-500', text: 'text-amber-600 dark:text-amber-400', label: 'Menunggu' },
-    queued: { dot: 'bg-amber-500', text: 'text-amber-600 dark:text-amber-400', label: 'Antrean' },
-    sending: { dot: 'bg-sky-500', text: 'text-sky-600 dark:text-sky-400', label: 'Mengirim' },
-    qr_ready: { dot: 'bg-sky-500', text: 'text-sky-600 dark:text-sky-400', label: 'Siap Scan QR' },
-    reconnecting: { dot: 'bg-amber-500', text: 'text-amber-600 dark:text-amber-400', label: 'Reconnect' },
-    unpaid: { dot: 'bg-orange-500', text: 'text-orange-600 dark:text-orange-400', label: 'Belum Dibayar' },
-    isolated: { dot: 'bg-red-500', text: 'text-red-600 dark:text-red-400', label: 'Terisolir' },
-    overdue: { dot: 'bg-red-500', text: 'text-red-600 dark:text-red-400', label: 'Terlambat' },
-    offline: { dot: 'bg-red-500', text: 'text-red-600 dark:text-red-400', label: 'Offline' },
-    disconnected: { dot: 'bg-slate-400', text: 'text-slate-500 dark:text-slate-400', label: 'Terputus' },
-    failed: { dot: 'bg-red-500', text: 'text-red-600 dark:text-red-400', label: 'Gagal' },
-    rolled_back: { dot: 'bg-amber-500', text: 'text-amber-600 dark:text-amber-400', label: 'Rollback' },
-    cancelled: { dot: 'bg-slate-400', text: 'text-slate-500 dark:text-slate-400', label: 'Dibatalkan' },
-    refunded: { dot: 'bg-purple-500', text: 'text-purple-600 dark:text-purple-400', label: 'Refund' },
-    inactive: { dot: 'bg-slate-400', text: 'text-slate-500 dark:text-slate-400', label: 'Nonaktif' },
-    archived: { dot: 'bg-slate-400', text: 'text-slate-500 dark:text-slate-400', label: 'Diarsipkan' },
-    paused: { dot: 'bg-amber-500', text: 'text-amber-600 dark:text-amber-400', label: 'Dijeda' },
-    matched: { dot: 'bg-emerald-500', text: 'text-emerald-600 dark:text-emerald-400', label: 'Cocok' },
-    unmatched: { dot: 'bg-amber-500', text: 'text-amber-600 dark:text-amber-400', label: 'Belum Terkait' },
-    maintenance: { dot: 'bg-amber-500', text: 'text-amber-600 dark:text-amber-400', label: 'Maintenance' },
-    full: { dot: 'bg-red-500', text: 'text-red-600 dark:text-red-400', label: 'Penuh' },
-    suspended: { dot: 'bg-amber-500', text: 'text-amber-600 dark:text-amber-400', label: 'Ditangguhkan' },
-    unknown: { dot: 'bg-slate-400', text: 'text-slate-500 dark:text-slate-400', label: 'Belum Dicek' },
+    active: { dot: 'bg-[#16A34A]', text: 'text-[#16A34A] dark:text-emerald-400', label: 'Aktif' },
+    paid: { dot: 'bg-[#16A34A]', text: 'text-[#16A34A] dark:text-emerald-400', label: 'Lunas' },
+    verified: { dot: 'bg-[#16A34A]', text: 'text-[#16A34A] dark:text-emerald-400', label: 'Terverifikasi' },
+    online: { dot: 'bg-[#16A34A]', text: 'text-[#16A34A] dark:text-emerald-400', label: 'Online' },
+    connected: { dot: 'bg-[#16A34A]', text: 'text-[#16A34A] dark:text-emerald-400', label: 'Terhubung' },
+    sent: { dot: 'bg-[#16A34A]', text: 'text-[#16A34A] dark:text-emerald-400', label: 'Terkirim' },
+    success: { dot: 'bg-[#16A34A]', text: 'text-[#16A34A] dark:text-emerald-400', label: 'Berhasil' },
+    partial: { dot: 'bg-[#F59E0B]', text: 'text-[#D97706] dark:text-amber-400', label: 'Dibayar Sebagian' },
+    pending: { dot: 'bg-[#F59E0B]', text: 'text-[#D97706] dark:text-amber-400', label: 'Menunggu' },
+    queued: { dot: 'bg-[#F59E0B]', text: 'text-[#D97706] dark:text-amber-400', label: 'Antrean' },
+    sending: { dot: 'bg-[#2563EB]', text: 'text-[#2563EB] dark:text-blue-400', label: 'Mengirim' },
+    qr_ready: { dot: 'bg-[#9333EA]', text: 'text-[#9333EA] dark:text-purple-400', label: 'Siap Scan QR' },
+    reconnecting: { dot: 'bg-[#F59E0B]', text: 'text-[#D97706] dark:text-amber-400', label: 'Reconnect' },
+    unpaid: { dot: 'bg-[#F59E0B]', text: 'text-[#D97706] dark:text-amber-400', label: 'Belum Dibayar' },
+    isolated: { dot: 'bg-[#DC2626]', text: 'text-[#DC2626] dark:text-rose-400', label: 'Terisolir' },
+    overdue: { dot: 'bg-[#DC2626]', text: 'text-[#DC2626] dark:text-rose-400', label: 'Terlambat' },
+    offline: { dot: 'bg-[#DC2626]', text: 'text-[#DC2626] dark:text-rose-400', label: 'Offline' },
+    disconnected: { dot: 'bg-[#766B83]', text: 'text-[#766B83] dark:text-[#9D8FB5]', label: 'Terputus' },
+    failed: { dot: 'bg-[#DC2626]', text: 'text-[#DC2626] dark:text-rose-400', label: 'Gagal' },
+    rolled_back: { dot: 'bg-[#F59E0B]', text: 'text-[#D97706] dark:text-amber-400', label: 'Rollback' },
+    cancelled: { dot: 'bg-[#766B83]', text: 'text-[#766B83] dark:text-[#9D8FB5]', label: 'Dibatalkan' },
+    refunded: { dot: 'bg-[#9333EA]', text: 'text-[#9333EA] dark:text-purple-400', label: 'Refund' },
+    inactive: { dot: 'bg-[#766B83]', text: 'text-[#766B83] dark:text-[#9D8FB5]', label: 'Nonaktif' },
+    archived: { dot: 'bg-[#766B83]', text: 'text-[#766B83] dark:text-[#9D8FB5]', label: 'Diarsipkan' },
+    paused: { dot: 'bg-[#F59E0B]', text: 'text-[#D97706] dark:text-amber-400', label: 'Dijeda' },
+    matched: { dot: 'bg-[#16A34A]', text: 'text-[#16A34A] dark:text-emerald-400', label: 'Cocok' },
+    unmatched: { dot: 'bg-[#F59E0B]', text: 'text-[#D97706] dark:text-amber-400', label: 'Belum Terkait' },
+    maintenance: { dot: 'bg-[#F59E0B]', text: 'text-[#D97706] dark:text-amber-400', label: 'Maintenance' },
+    full: { dot: 'bg-[#DC2626]', text: 'text-[#DC2626] dark:text-rose-400', label: 'Penuh' },
+    suspended: { dot: 'bg-[#F59E0B]', text: 'text-[#D97706] dark:text-amber-400', label: 'Ditangguhkan' },
+    unknown: { dot: 'bg-[#766B83]', text: 'text-[#766B83] dark:text-[#9D8FB5]', label: 'Belum Dicek' },
   };
   const cfg = map[s] || map.unknown;
   return (

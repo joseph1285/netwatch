@@ -5,11 +5,31 @@
   --font-display: "Outfit", ui-sans-serif, system-ui, sans-serif;
   --font-sans: "DM Sans", ui-sans-serif, system-ui, sans-serif;
   --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+
+  --color-primary: #9333EA;
+  --color-primary-dark: #7E22CE;
+  --color-secondary: #EC4899;
+  --color-canvas: #F7F5FA;
+  --color-surface: #FFFFFF;
+  --color-ink: #241B32;
+  --color-ink-muted: #766B83;
+  --color-line: #E9E2F0;
+  --color-success: #16A34A;
+  --color-warning: #F59E0B;
+  --color-danger: #DC2626;
+  --color-info: #2563EB;
 }
 
 @layer base {
   html {
     font-family: var(--font-sans);
+    background-color: #F7F5FA;
+    color: #241B32;
+  }
+
+  html.dark {
+    background-color: #100C18;
+    color: #F4EFFA;
   }
 
   h1, h2, h3, .font-display {
@@ -21,7 +41,7 @@
   }
 }
 
-/* Custom sleek scrollbars for NOC density */
+/* Custom soft purple-tinted scrollbars */
 ::-webkit-scrollbar {
   width: 6px;
   height: 6px;
@@ -32,35 +52,55 @@
 }
 
 ::-webkit-scrollbar-thumb {
-  background: rgba(148, 163, 184, 0.25);
-  border-radius: 3px;
+  background: rgba(147, 51, 234, 0.22);
+  border-radius: 9999px;
 }
 
 ::-webkit-scrollbar-thumb:hover {
-  background: rgba(148, 163, 184, 0.45);
+  background: rgba(147, 51, 234, 0.42);
 }
 
-/* React Flow dark/light overrides */
+/* React Flow controls & minimap theme overrides */
 .react-flow__controls {
-  box-shadow: none !important;
-  border: 1px solid rgba(148, 163, 184, 0.2) !important;
-  border-radius: 8px !important;
+  box-shadow: 0 2px 8px rgba(36, 27, 50, 0.08) !important;
+  border: 1px solid #E9E2F0 !important;
+  border-radius: 12px !important;
   overflow: hidden;
 }
 
+.react-flow__controls-button {
+  background-color: #FFFFFF !important;
+  border-bottom-color: #E9E2F0 !important;
+  color: #241B32 !important;
+  fill: #241B32 !important;
+}
+
+.react-flow__controls-button:hover {
+  background-color: #F7F5FA !important;
+}
+
+.react-flow__minimap {
+  background-color: #FFFFFF !important;
+  border: 1px solid #E9E2F0 !important;
+  border-radius: 12px !important;
+}
+
+.dark .react-flow__controls {
+  border-color: #2B223D !important;
+}
+
 .dark .react-flow__controls-button {
-  background-color: #11192B !important;
-  border-bottom-color: rgba(148, 163, 184, 0.15) !important;
-  color: #CBD5E1 !important;
-  fill: #CBD5E1 !important;
+  background-color: #181226 !important;
+  border-bottom-color: #2B223D !important;
+  color: #E5DDF2 !important;
+  fill: #E5DDF2 !important;
 }
 
 .dark .react-flow__controls-button:hover {
-  background-color: #1E293B !important;
+  background-color: #241B38 !important;
 }
 
 .dark .react-flow__minimap {
-  background-color: #0F172A !important;
-  border: 1px solid rgba(148, 163, 184, 0.2) !important;
-  border-radius: 8px !important;
+  background-color: #181226 !important;
+  border-color: #2B223D !important;
 }

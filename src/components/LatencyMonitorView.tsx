@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import {
   ResponsiveContainer,
@@ -12,11 +12,25 @@ import {
   Tooltip,
   Legend,
 } from 'recharts';
-import { Plus, Trash2, RefreshCw, Activity, Play, Pause, X } from 'lucide-react';
+import { Plus, Trash2, RefreshCw, Activity, Play, Pause, Globe, CheckCircle2, Gauge } from 'lucide-react';
 import { apiFetch } from '../lib/api';
 import { useAppStore, type TimeRange } from '../store/authStore';
 import { formatDateTime, formatTimeShort } from '../lib/utils';
-import { Button, Input, Panel, Select, StatusText, EmptyState } from './ui';
+import {
+  Button,
+  ChartCard,
+  ConfirmDialog,
+  EmptyState,
+  Input,
+  Modal,
+  Panel,
+  SearchField,
+  Select,
+  StatCard,
+  StatusText,
+  Tabs,
+  useToast,
+} from './ui';
 
 export interface LatencyTargetRecord {
   id: number;
@@ -58,12 +72,15 @@ const CATEGORY_LABELS: Record<string, string> = {
 
 export function LatencyMonitorView() {
   const queryClient = useQueryClient();
+  const { toast } = useToast();
   const timeRange = useAppStore((s) => s.timeRange);
   const setTimeRange = useAppStore((s) => s.setTimeRange);
   const theme = useAppStore((s) => s.theme);
 
   const [categoryFilter, setCategoryFilter] = useState<'all' | 'dns' | 'social_media' | 'custom'>('all');
+  const [search, setSearch] = useState('');
   const [showAddModal, setShowAddModal] = useState(false);
+  const [deleteTargetItem, setDeleteTargetItem] = useState<LatencyTargetRecord | null>(null);
 
   const [name, setName] = useState('');
   const [host, setHost] = useState('');
@@ -99,9 +116,10 @@ export function LatencyMonitorView() {
       setName('');
       setHost('');
       setFormError('');
+      toast({ title: 'Target latency ditambahkan', variant: 'success' });
     },
     onError: (err: unknown) => {
-      setFormError(err instanceof Error ? err.message : 'Failed to add latency target');
+      setFormError(err instanceof Error ? err.message : 'Gagal menambah target latency');
     },
   });
 
@@ -111,32 +129,55 @@ export function LatencyMonitorView() {
         method: 'PUT',
         body: JSON.stringify({ enabled }),
       }),
-    onSuccess: () => void queryClient.invalidateQueries({ queryKey: ['latency-targets'] }),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ['latency-targets'] });
+      toast({ title: 'Status probing diperbarui', variant: 'info' });
+    },
   });
 
   const probeOne = useMutation({
     mutationFn: (id: number) => apiFetch(`/api/latency-targets/${id}/probe`, { method: 'POST' }),
-    onSuccess: () => void queryClient.invalidateQueries({ queryKey: ['latency-targets'] }),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ['latency-targets'] });
+      toast({ title: 'Probe target selesai', variant: 'success' });
+    },
   });
 
   const probeAll = useMutation({
     mutationFn: () => apiFetch('/api/latency-targets/probe-all', { method: 'POST' }),
-    onSuccess: () => void queryClient.invalidateQueries({ queryKey: ['latency-targets'] }),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ['latency-targets'] });
+      toast({ title: 'Semua target selesai di-probe', variant: 'success' });
+    },
   });
 
   const deleteTarget = useMutation({
     mutationFn: (id: number) => apiFetch(`/api/latency-targets/${id}`, { method: 'DELETE' }),
-    onSuccess: () => void queryClient.invalidateQueries({ queryKey: ['latency-targets'] }),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ['latency-targets'] });
+      setDeleteTargetItem(null);
+      toast({ title: 'Target latency dihapus', variant: 'success' });
+    },
   });
 
   const seedDefaults = useMutation({
     mutationFn: () => apiFetch('/api/latency-targets/seed-defaults', { method: 'POST' }),
-    onSuccess: () => void queryClient.invalidateQueries({ queryKey: ['latency-targets'] }),
+    onSuccess: () => {
+      void queryClient.invalidateQueries({ queryKey: ['latency-targets'] });
+      toast({ title: 'Target DNS & sosial media default dimuat', variant: 'success' });
+    },
   });
 
-  const targets = data?.targets || [];
-  const dnsTargets = targets.filter((t) => t.category === 'dns' && t.latency_ms !== null);
-  const socialTargets = targets.filter((t) => t.category === 'social_media' && t.latency_ms !== null);
+  const targets = useMemo(() => {
+    const raw = data?.targets || [];
+    const q = search.trim().toLowerCase();
+    if (!q) return raw;
+    return raw.filter((t) => `${t.name} ${t.host} ${t.category}`.toLowerCase().includes(q));
+  }, [data?.targets, search]);
+
+  const allTargets = data?.targets || [];
+  const dnsTargets = allTargets.filter((t) => t.category === 'dns' && t.latency_ms !== null);
+  const socialTargets = allTargets.filter((t) => t.category === 'social_media' && t.latency_ms !== null);
   const dnsAvg =
     dnsTargets.length > 0
       ? Number((dnsTargets.reduce((a, b) => a + (b.latency_ms || 0), 0) / dnsTargets.length).toFixed(1))
@@ -145,15 +186,17 @@ export function LatencyMonitorView() {
     socialTargets.length > 0
       ? Number((socialTargets.reduce((a, b) => a + (b.latency_ms || 0), 0) / socialTargets.length).toFixed(1))
       : null;
-  const reachableCount = targets.filter((t) => t.status === 'UP' || t.status === 'DEGRADED').length;
+  const reachableCount = allTargets.filter((t) => t.status === 'UP' || t.status === 'DEGRADED').length;
 
-  const gridColor = theme === 'dark' ? '#1E293B' : '#E2E8F0';
-  const axisColor = '#64748B';
+  const gridColor = theme === 'dark' ? '#2A213C' : '#EFEAF6';
+  const axisColor = theme === 'dark' ? '#A496BA' : '#766B83';
   const tooltipStyle = {
-    backgroundColor: theme === 'dark' ? '#0F172A' : '#FFFFFF',
-    border: `1px solid ${theme === 'dark' ? '#1E293B' : '#CBD5E1'}`,
-    borderRadius: '6px',
+    backgroundColor: theme === 'dark' ? '#181326' : '#FFFFFF',
+    border: `1px solid ${theme === 'dark' ? '#2C2240' : '#E9E2F0'}`,
+    borderRadius: '12px',
     fontSize: '12px',
+    color: theme === 'dark' ? '#F4EFFA' : '#241B32',
+    boxShadow: '0 10px 25px -5px rgba(36, 27, 50, 0.1)',
   };
 
   const trendData = (data?.series || []).map((p) => ({
@@ -173,27 +216,26 @@ export function LatencyMonitorView() {
 
   return (
     <div className="space-y-6">
-      {/* Header & Controls */}
       <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
-          <h2 className="text-xl font-semibold text-slate-900 dark:text-slate-100">
-            DNS &amp; Social Media Network Latency
+          <h2 className="text-xl font-bold text-[#241B32] dark:text-slate-100">
+            DNS &amp; Social Media Latency
           </h2>
-          <p className="text-xs text-slate-500 dark:text-slate-400">
-            Monitor external DNS resolvers, social media endpoints, and custom IP addresses in real-time
+          <p className="text-xs text-[#766B83] dark:text-slate-400">
+            Pantau latensi DNS resolver eksternal, platform sosial media, dan IP custom secara real-time
           </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          <div className="flex items-center gap-1 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-100 dark:bg-[#0F172A] p-1">
+          <div className="flex items-center gap-1 rounded-xl border border-[#E9E2F0] dark:border-[#2C2240] bg-white dark:bg-[#181326] p-1">
             {(['15m', '1h', '6h', '24h', '7d'] as TimeRange[]).map((r) => (
               <button
                 key={r}
                 onClick={() => setTimeRange(r)}
-                className={`px-2.5 py-1 text-xs font-medium rounded-md cursor-pointer ${
+                className={`px-2.5 py-1 text-xs font-semibold rounded-lg cursor-pointer transition-colors ${
                   timeRange === r
-                    ? 'bg-white dark:bg-[#1E293B] text-slate-900 dark:text-slate-100'
-                    : 'text-slate-500'
+                    ? 'bg-[#F3E8FF] text-[#7E22CE] dark:bg-[#9333EA]/20 dark:text-[#E9D5FF]'
+                    : 'text-[#766B83] hover:text-[#241B32] dark:text-slate-400 dark:hover:text-slate-200'
                 }`}
               >
                 {r}
@@ -207,7 +249,7 @@ export function LatencyMonitorView() {
             disabled={probeAll.isPending}
           >
             <RefreshCw className={`h-3.5 w-3.5 ${probeAll.isPending ? 'animate-spin' : ''}`} />
-            Probe All
+            Probe Semua
           </Button>
           <Button
             variant="secondary"
@@ -226,143 +268,152 @@ export function LatencyMonitorView() {
             }}
           >
             <Plus className="h-3.5 w-3.5" />
-            Add Address / IP
+            Tambah Target
           </Button>
         </div>
       </div>
 
-      {/* Category Filter Tabs */}
-      <div className="flex flex-wrap items-center gap-1 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-100 dark:bg-[#0F172A] p-1 w-fit">
-        {[
-          { id: 'all', label: 'All Targets' },
-          { id: 'dns', label: 'DNS Resolvers' },
-          { id: 'social_media', label: 'Social Media' },
-          { id: 'custom', label: 'Custom Addresses' },
-        ].map((c) => (
-          <button
-            key={c.id}
-            onClick={() => setCategoryFilter(c.id as 'all' | 'dns' | 'social_media' | 'custom')}
-            className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors cursor-pointer whitespace-nowrap ${
-              categoryFilter === c.id
-                ? 'bg-white dark:bg-[#1E293B] text-slate-900 dark:text-slate-100'
-                : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-200'
-            }`}
-          >
-            {c.label}
-          </button>
-        ))}
+      {/* Category & Search Bar */}
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <Tabs
+          value={categoryFilter}
+          onChange={(v) => setCategoryFilter(v as 'all' | 'dns' | 'social_media' | 'custom')}
+          items={[
+            { id: 'all', label: 'Semua Target' },
+            { id: 'dns', label: 'DNS Resolver' },
+            { id: 'social_media', label: 'Sosial Media' },
+            { id: 'custom', label: 'Custom IP/Domain' },
+          ]}
+        />
+        <div className="w-full sm:w-64">
+          <SearchField value={search} onChange={setSearch} placeholder="Cari nama target atau host..." />
+        </div>
       </div>
 
       {/* Summary Strip */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
-        <Panel className="p-4">
-          <div className="text-xs text-slate-500 dark:text-slate-400">Monitored Targets</div>
-          <div className="mt-1 font-mono tabular-nums text-2xl font-semibold">{targets.length}</div>
-        </Panel>
-        <Panel className="p-4">
-          <div className="text-xs text-slate-500 dark:text-slate-400">DNS Avg Latency</div>
-          <div className="mt-1 font-mono tabular-nums text-2xl font-semibold text-blue-600 dark:text-blue-400">
-            {dnsAvg !== null ? `${dnsAvg} ms` : 'N/A'}
-          </div>
-        </Panel>
-        <Panel className="p-4">
-          <div className="text-xs text-slate-500 dark:text-slate-400">Social Media Avg Latency</div>
-          <div className="mt-1 font-mono tabular-nums text-2xl font-semibold text-emerald-600 dark:text-emerald-400">
-            {socialAvg !== null ? `${socialAvg} ms` : 'N/A'}
-          </div>
-        </Panel>
-        <Panel className="p-4">
-          <div className="text-xs text-slate-500 dark:text-slate-400">Reachable Targets</div>
-          <div className="mt-1 font-mono tabular-nums text-2xl font-semibold">
-            {reachableCount} / {targets.length}
-          </div>
-        </Panel>
+        <StatCard
+          label="Total Target"
+          value={allTargets.length}
+          hint="Endpoint aktif dipantau"
+          icon={<Globe className="h-4 w-4" />}
+          accent="purple"
+        />
+        <StatCard
+          label="Rata-rata DNS"
+          value={dnsAvg !== null ? `${dnsAvg} ms` : 'N/A'}
+          hint="Cloudflare, Google & OpenDNS"
+          icon={<Gauge className="h-4 w-4" />}
+          accent="info"
+        />
+        <StatCard
+          label="Rata-rata Sosmed"
+          value={socialAvg !== null ? `${socialAvg} ms` : 'N/A'}
+          hint="WhatsApp, YT, TikTok, IG, FB"
+          icon={<Activity className="h-4 w-4" />}
+          accent="pink"
+        />
+        <StatCard
+          label="Target Terjangkau"
+          value={`${reachableCount} / ${allTargets.length}`}
+          hint="Status UP atau Degraded"
+          icon={<CheckCircle2 className="h-4 w-4" />}
+          accent="success"
+        />
       </div>
 
       {/* Charts */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-        <Panel className="p-4">
-          <div className="flex items-center justify-between mb-3">
-            <h3 className="text-sm font-semibold">DNS vs Social Media Latency Trend</h3>
-            <span className="text-xs text-slate-500">Historical RTT (ms)</span>
-          </div>
-          <div className="h-56">
-            <ResponsiveContainer width="100%" height="100%">
-              <LineChart data={trendData}>
-                <CartesianGrid strokeDasharray="3 3" stroke={gridColor} />
-                <XAxis dataKey="label" stroke={axisColor} fontSize={11} minTickGap={20} />
-                <YAxis stroke={axisColor} fontSize={11} unit=" ms" width={52} />
-                <Tooltip contentStyle={tooltipStyle} />
-                <Legend wrapperStyle={{ fontSize: '12px' }} />
-                <Line
-                  type="monotone"
-                  dataKey="dnsAvgMs"
-                  name="DNS Avg (ms)"
-                  stroke="#3B82F6"
-                  strokeWidth={2}
-                  dot={false}
-                  connectNulls
-                />
-                <Line
-                  type="monotone"
-                  dataKey="socialAvgMs"
-                  name="Social Media Avg (ms)"
-                  stroke="#10B981"
-                  strokeWidth={2}
-                  dot={false}
-                  connectNulls
-                />
-                <Line
-                  type="monotone"
-                  dataKey="customAvgMs"
-                  name="Custom Avg (ms)"
-                  stroke="#F59E0B"
-                  strokeWidth={2}
-                  dot={false}
-                  connectNulls
-                />
-              </LineChart>
-            </ResponsiveContainer>
-          </div>
-        </Panel>
+        <ChartCard
+          title="Tren Latensi DNS vs Sosial Media"
+          subtitle="Histori RTT (ms)"
+          heightClass="h-60"
+        >
+          <ResponsiveContainer width="100%" height="100%">
+            <LineChart data={trendData}>
+              <CartesianGrid strokeDasharray="3 3" stroke={gridColor} vertical={false} />
+              <XAxis dataKey="label" stroke={axisColor} fontSize={11} minTickGap={20} tickLine={false} axisLine={false} />
+              <YAxis stroke={axisColor} fontSize={11} unit=" ms" width={52} tickLine={false} axisLine={false} />
+              <Tooltip contentStyle={tooltipStyle} />
+              <Legend wrapperStyle={{ fontSize: '12px' }} />
+              <Line
+                type="monotone"
+                dataKey="dnsAvgMs"
+                name="DNS Avg (ms)"
+                stroke="#9333EA"
+                strokeWidth={2.4}
+                dot={false}
+                connectNulls
+              />
+              <Line
+                type="monotone"
+                dataKey="socialAvgMs"
+                name="Sosial Media Avg (ms)"
+                stroke="#EC4899"
+                strokeWidth={2.4}
+                dot={false}
+                connectNulls
+              />
+              <Line
+                type="monotone"
+                dataKey="customAvgMs"
+                name="Custom Avg (ms)"
+                stroke="#F59E0B"
+                strokeWidth={2}
+                dot={false}
+                connectNulls
+              />
+            </LineChart>
+          </ResponsiveContainer>
+        </ChartCard>
 
-        <Panel className="p-4">
-          <div className="flex items-center justify-between mb-3">
-            <h3 className="text-sm font-semibold">Live RTT Comparison by Target</h3>
-            <span className="text-xs text-slate-500">Current latency (ms)</span>
-          </div>
-          <div className="h-56">
-            <ResponsiveContainer width="100%" height="100%">
-              <BarChart data={barData}>
-                <CartesianGrid strokeDasharray="3 3" stroke={gridColor} />
-                <XAxis dataKey="name" stroke={axisColor} fontSize={10} interval={0} angle={-18} textAnchor="end" height={50} />
-                <YAxis stroke={axisColor} fontSize={11} unit=" ms" width={52} />
-                <Tooltip
-                  contentStyle={tooltipStyle}
-                  formatter={(v: unknown) => [`${Number(v).toFixed(2)} ms`, 'Latency']}
-                />
-                <Bar dataKey="latencyMs" fill="#0EA5E9" radius={[3, 3, 0, 0]} />
-              </BarChart>
-            </ResponsiveContainer>
-          </div>
-        </Panel>
+        <ChartCard
+          title="Perbandingan RTT Langsung per Target"
+          subtitle="Latensi saat ini (ms)"
+          heightClass="h-60"
+        >
+          <ResponsiveContainer width="100%" height="100%">
+            <BarChart data={barData}>
+              <CartesianGrid strokeDasharray="3 3" stroke={gridColor} vertical={false} />
+              <XAxis
+                dataKey="name"
+                stroke={axisColor}
+                fontSize={10}
+                interval={0}
+                angle={-18}
+                textAnchor="end"
+                height={52}
+                tickLine={false}
+                axisLine={false}
+              />
+              <YAxis stroke={axisColor} fontSize={11} unit=" ms" width={52} tickLine={false} axisLine={false} />
+              <Tooltip
+                contentStyle={tooltipStyle}
+                formatter={(v: unknown) => [`${Number(v).toFixed(2)} ms`, 'Latency']}
+              />
+              <Bar dataKey="latencyMs" fill="#9333EA" radius={[6, 6, 0, 0]} />
+            </BarChart>
+          </ResponsiveContainer>
+        </ChartCard>
       </div>
 
       {/* Targets Table */}
       <Panel className="overflow-hidden">
         {isLoading ? (
-          <div className="p-8 text-center text-sm text-slate-500">Probing latency targets...</div>
+          <div className="p-8 text-center text-sm text-[#766B83] dark:text-slate-400">
+            Memeriksa target latensi...
+          </div>
         ) : targets.length === 0 ? (
           <EmptyState
-            title="No latency targets in this category"
-            description="Add a DNS server IP, social media domain, or custom endpoint to begin latency tracking."
+            title="Belum ada target latensi"
+            description="Tambahkan IP DNS, domain sosial media, atau endpoint custom untuk memulai pemantauan RTT."
             action={
               <div className="flex flex-wrap items-center justify-center gap-2">
                 <Button variant="secondary" size="sm" onClick={() => seedDefaults.mutate()} disabled={seedDefaults.isPending}>
                   Isi Target Default (DNS &amp; Sosmed)
                 </Button>
                 <Button size="sm" onClick={() => setShowAddModal(true)}>
-                  Add Address / IP
+                  Tambah Target
                 </Button>
               </div>
             }
@@ -371,42 +422,42 @@ export function LatencyMonitorView() {
           <div className="overflow-x-auto">
             <table className="w-full text-left text-xs">
               <thead>
-                <tr className="border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-[#0F172A] text-slate-500">
-                  <th className="py-2.5 px-4 font-medium">Target</th>
-                  <th className="py-2.5 px-3 font-medium">Address / IP</th>
-                  <th className="py-2.5 px-3 font-medium">Category</th>
-                  <th className="py-2.5 px-3 font-medium">Status</th>
-                  <th className="py-2.5 px-3 font-medium text-right">Current RTT</th>
-                  <th className="py-2.5 px-3 font-medium text-right">Min / Avg / Max</th>
-                  <th className="py-2.5 px-3 font-medium text-right">Loss / Avail</th>
-                  <th className="py-2.5 px-3 font-medium">Method</th>
-                  <th className="py-2.5 px-4 font-medium text-right">Actions</th>
+                <tr className="border-b border-[#E9E2F0] dark:border-[#2C2240] bg-[#FAF8FD] dark:bg-[#1E1730] text-[#766B83] dark:text-slate-400">
+                  <th className="py-3 px-4 font-semibold">Target</th>
+                  <th className="py-3 px-3 font-semibold">Alamat / IP</th>
+                  <th className="py-3 px-3 font-semibold">Kategori</th>
+                  <th className="py-3 px-3 font-semibold">Status</th>
+                  <th className="py-3 px-3 font-semibold text-right">RTT Saat Ini</th>
+                  <th className="py-3 px-3 font-semibold text-right">Min / Avg / Max</th>
+                  <th className="py-3 px-3 font-semibold text-right">Loss / Avail</th>
+                  <th className="py-3 px-3 font-semibold">Metode</th>
+                  <th className="py-3 px-4 font-semibold text-right">Aksi</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-slate-100 dark:divide-slate-800/70">
+              <tbody className="divide-y divide-[#F1ECF7] dark:divide-[#2C2240]/70">
                 {targets.map((t) => (
-                  <tr key={t.id} className="hover:bg-slate-50 dark:hover:bg-slate-800/35">
-                    <td className="py-2.5 px-4 font-medium">
+                  <tr key={t.id} className="hover:bg-[#FAF8FD] dark:hover:bg-[#1F1833]/60 transition-colors">
+                    <td className="py-2.5 px-4 font-medium text-[#241B32] dark:text-slate-100">
                       <div>{t.name}</div>
                       {t.last_checked && (
-                        <div className="text-[11px] text-slate-400 font-mono">
+                        <div className="text-[11px] text-[#766B83] dark:text-slate-400 font-mono">
                           {formatDateTime(t.last_checked)}
                         </div>
                       )}
                     </td>
-                    <td className="py-2.5 px-3 font-mono text-slate-800 dark:text-slate-200">
+                    <td className="py-2.5 px-3 font-mono text-[#241B32] dark:text-slate-200">
                       {t.host}:{t.port}
                     </td>
-                    <td className="py-2.5 px-3 text-slate-600 dark:text-slate-300">
+                    <td className="py-2.5 px-3 text-[#766B83] dark:text-slate-300">
                       {CATEGORY_LABELS[t.category] || t.category}
                     </td>
                     <td className="py-2.5 px-3">
                       <StatusText status={t.enabled ? t.status : 'UNKNOWN'} />
                     </td>
-                    <td className="py-2.5 px-3 text-right font-mono tabular-nums font-semibold">
+                    <td className="py-2.5 px-3 text-right font-mono tabular-nums font-semibold text-[#241B32] dark:text-slate-100">
                       {t.latency_ms !== null ? `${t.latency_ms.toFixed(1)} ms` : 'N/A'}
                     </td>
-                    <td className="py-2.5 px-3 text-right font-mono tabular-nums text-slate-500">
+                    <td className="py-2.5 px-3 text-right font-mono tabular-nums text-[#766B83] dark:text-slate-400">
                       {t.range_min_ms !== null ? t.range_min_ms.toFixed(1) : 'N/A'} /{' '}
                       {t.avg_latency_ms !== null ? t.avg_latency_ms.toFixed(1) : 'N/A'} /{' '}
                       {t.range_max_ms !== null ? t.range_max_ms.toFixed(1) : 'N/A'} ms
@@ -414,29 +465,29 @@ export function LatencyMonitorView() {
                     <td className="py-2.5 px-3 text-right font-mono tabular-nums">
                       {t.packet_loss}% · {t.availability_pct}%
                     </td>
-                    <td className="py-2.5 px-3 font-mono text-[11px] text-slate-500">
+                    <td className="py-2.5 px-3 font-mono text-[11px] text-[#766B83] dark:text-slate-400">
                       {t.last_method || t.probe_method}
                     </td>
                     <td className="py-2.5 px-4 text-right">
                       <div className="inline-flex items-center gap-1">
                         <button
-                          title="Probe Now"
+                          title="Probe Sekarang"
                           onClick={() => probeOne.mutate(t.id)}
-                          className="p-1.5 rounded hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300 cursor-pointer"
+                          className="p-1.5 rounded-lg hover:bg-[#F3E8FF] dark:hover:bg-[#9333EA]/20 text-[#7E22CE] dark:text-[#E9D5FF] cursor-pointer"
                         >
                           <Activity className="h-3.5 w-3.5" />
                         </button>
                         <button
-                          title={t.enabled ? 'Pause Probing' : 'Resume Probing'}
+                          title={t.enabled ? 'Jeda Probing' : 'Lanjutkan Probing'}
                           onClick={() => toggleTarget.mutate({ id: t.id, enabled: !t.enabled })}
-                          className="p-1.5 rounded hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300 cursor-pointer"
+                          className="p-1.5 rounded-lg hover:bg-[#FAF8FD] dark:hover:bg-[#221A36] text-[#766B83] dark:text-slate-300 cursor-pointer"
                         >
                           {t.enabled ? <Pause className="h-3.5 w-3.5" /> : <Play className="h-3.5 w-3.5" />}
                         </button>
                         <button
-                          title="Remove Address / IP"
-                          onClick={() => deleteTarget.mutate(t.id)}
-                          className="p-1.5 rounded hover:bg-red-100 dark:hover:bg-red-900/40 text-red-600 dark:text-red-400 cursor-pointer"
+                          title="Hapus Target"
+                          onClick={() => setDeleteTargetItem(t)}
+                          className="p-1.5 rounded-lg hover:bg-[#FEE2E2] dark:hover:bg-[#DC2626]/20 text-[#DC2626] dark:text-rose-400 cursor-pointer"
                         >
                           <Trash2 className="h-3.5 w-3.5" />
                         </button>
@@ -451,133 +502,153 @@ export function LatencyMonitorView() {
       </Panel>
 
       {/* Add Address / IP Modal */}
-      {showAddModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4">
-          <Panel className="w-full max-w-md p-6 space-y-4">
-            <div className="flex items-center justify-between border-b border-slate-200 dark:border-slate-800 pb-3">
-              <h3 className="text-base font-semibold">Add Latency Target (Address / IP)</h3>
-              <button onClick={() => setShowAddModal(false)} className="cursor-pointer">
-                <X className="h-4 w-4" />
-              </button>
+      <Modal
+        open={showAddModal}
+        onClose={() => setShowAddModal(false)}
+        title="Tambah Target Latensi"
+        subtitle="Tambahkan IP resolver DNS, domain sosial media, atau endpoint custom"
+      >
+        <div className="space-y-4">
+          {formError && (
+            <div className="rounded-xl border border-rose-200 dark:border-rose-900 bg-rose-50 dark:bg-rose-950/40 px-3 py-2 text-xs text-[#DC2626] dark:text-rose-300">
+              {formError}
             </div>
+          )}
 
-            {formError && (
-              <div className="rounded border border-red-300 dark:border-red-900 bg-red-50 dark:bg-red-950/40 px-3 py-2 text-xs text-red-700 dark:text-red-300">
-                {formError}
-              </div>
-            )}
-
-            <div className="space-y-2">
-              <div className="text-[11px] font-medium text-slate-500 dark:text-slate-400">
-                Preset Cepat (DNS &amp; Sosial Media)
-              </div>
-              <div className="flex flex-wrap gap-1.5">
-                {[
-                  { n: 'Cloudflare DNS', h: '1.1.1.1', c: 'dns' as const, p: '53' },
-                  { n: 'Google DNS', h: '8.8.8.8', c: 'dns' as const, p: '53' },
-                  { n: 'OpenDNS', h: '208.67.222.222', c: 'dns' as const, p: '53' },
-                  { n: 'Facebook', h: 'facebook.com', c: 'social_media' as const, p: '443' },
-                  { n: 'WhatsApp', h: 'web.whatsapp.com', c: 'social_media' as const, p: '443' },
-                  { n: 'YouTube', h: 'youtube.com', c: 'social_media' as const, p: '443' },
-                  { n: 'TikTok', h: 'tiktok.com', c: 'social_media' as const, p: '443' },
-                  { n: 'Instagram', h: 'instagram.com', c: 'social_media' as const, p: '443' },
-                ].map((preset) => (
-                  <button
-                    key={preset.h}
-                    type="button"
-                    onClick={() => {
-                      setName(preset.n);
-                      setHost(preset.h);
-                      setCategory(preset.c);
-                      setPort(preset.p);
-                      setFormError('');
-                    }}
-                    className="px-2 py-1 text-[11px] rounded border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-800/70 hover:border-sky-500 text-slate-700 dark:text-slate-200 cursor-pointer"
-                  >
-                    {preset.n}
-                  </button>
-                ))}
-              </div>
+          <div className="space-y-2">
+            <div className="text-[11px] font-semibold text-[#766B83] dark:text-slate-400">
+              Preset Cepat (DNS &amp; Sosial Media)
             </div>
+            <div className="flex flex-wrap gap-1.5">
+              {[
+                { n: 'Cloudflare DNS', h: '1.1.1.1', c: 'dns' as const, p: '53' },
+                { n: 'Google DNS', h: '8.8.8.8', c: 'dns' as const, p: '53' },
+                { n: 'OpenDNS', h: '208.67.222.222', c: 'dns' as const, p: '53' },
+                { n: 'Facebook', h: 'facebook.com', c: 'social_media' as const, p: '443' },
+                { n: 'WhatsApp', h: 'web.whatsapp.com', c: 'social_media' as const, p: '443' },
+                { n: 'YouTube', h: 'youtube.com', c: 'social_media' as const, p: '443' },
+                { n: 'TikTok', h: 'tiktok.com', c: 'social_media' as const, p: '443' },
+                { n: 'Instagram', h: 'instagram.com', c: 'social_media' as const, p: '443' },
+              ].map((preset) => (
+                <button
+                  key={preset.h}
+                  type="button"
+                  onClick={() => {
+                    setName(preset.n);
+                    setHost(preset.h);
+                    setCategory(preset.c);
+                    setPort(preset.p);
+                    setFormError('');
+                  }}
+                  className="px-2.5 py-1 text-[11px] font-medium rounded-lg border border-[#E9E2F0] dark:border-[#2C2240] bg-[#FAF8FD] dark:bg-[#1E1730] hover:border-[#9333EA] hover:text-[#7E22CE] text-[#241B32] dark:text-slate-200 cursor-pointer transition-colors"
+                >
+                  {preset.n}
+                </button>
+              ))}
+            </div>
+          </div>
 
-            <div className="space-y-3">
+          <div className="space-y-3">
+            <div>
+              <label className="block text-xs font-semibold mb-1 text-[#241B32] dark:text-slate-200">
+                Nama Target *
+              </label>
+              <Input
+                value={name}
+                onChange={(e) => setName(e.target.value)}
+                placeholder="Contoh: Cloudflare DNS atau Facebook"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-semibold mb-1 text-[#241B32] dark:text-slate-200">
+                Alamat IP atau Domain *
+              </label>
+              <Input
+                value={host}
+                onChange={(e) => setHost(e.target.value)}
+                placeholder="Contoh: 1.1.1.1 atau facebook.com"
+              />
+            </div>
+            <div className="grid grid-cols-2 gap-3">
               <div>
-                <label className="block text-xs font-medium mb-1">Target Name *</label>
+                <label className="block text-xs font-semibold mb-1 text-[#241B32] dark:text-slate-200">
+                  Kategori
+                </label>
+                <Select
+                  value={category}
+                  onChange={(e) =>
+                    handleCategoryPick(e.target.value as 'dns' | 'social_media' | 'custom')
+                  }
+                >
+                  <option value="dns">DNS Resolver</option>
+                  <option value="social_media">Social Media</option>
+                  <option value="custom">Custom Endpoint</option>
+                </Select>
+              </div>
+              <div>
+                <label className="block text-xs font-semibold mb-1 text-[#241B32] dark:text-slate-200">
+                  Metode Probe
+                </label>
+                <Select
+                  value={probeMethod}
+                  onChange={(e) => setProbeMethod(e.target.value as 'auto' | 'icmp' | 'tcp')}
+                >
+                  <option value="auto">Auto (ICMP + TCP Fallback)</option>
+                  <option value="icmp">ICMP Ping Saja</option>
+                  <option value="tcp">TCP Handshake RTT</option>
+                </Select>
+              </div>
+            </div>
+            <div className="grid grid-cols-2 gap-3">
+              <div>
+                <label className="block text-xs font-semibold mb-1 text-[#241B32] dark:text-slate-200">
+                  Port TCP Fallback
+                </label>
                 <Input
-                  value={name}
-                  onChange={(e) => setName(e.target.value)}
-                  placeholder="e.g. Cloudflare DNS or Facebook"
+                  type="number"
+                  value={port}
+                  onChange={(e) => setPort(e.target.value)}
+                  placeholder="53 atau 443"
                 />
               </div>
               <div>
-                <label className="block text-xs font-medium mb-1">IP Address or Domain *</label>
+                <label className="block text-xs font-semibold mb-1 text-[#241B32] dark:text-slate-200">
+                  Interval Cek (detik)
+                </label>
                 <Input
-                  value={host}
-                  onChange={(e) => setHost(e.target.value)}
-                  placeholder="e.g. 1.1.1.1 or facebook.com"
+                  type="number"
+                  value={intervalSec}
+                  onChange={(e) => setIntervalSec(e.target.value)}
                 />
               </div>
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="block text-xs font-medium mb-1">Category</label>
-                  <Select
-                    value={category}
-                    onChange={(e) =>
-                      handleCategoryPick(e.target.value as 'dns' | 'social_media' | 'custom')
-                    }
-                  >
-                    <option value="dns">DNS Resolver</option>
-                    <option value="social_media">Social Media</option>
-                    <option value="custom">Custom Endpoint</option>
-                  </Select>
-                </div>
-                <div>
-                  <label className="block text-xs font-medium mb-1">Probe Method</label>
-                  <Select
-                    value={probeMethod}
-                    onChange={(e) => setProbeMethod(e.target.value as 'auto' | 'icmp' | 'tcp')}
-                  >
-                    <option value="auto">Auto (ICMP + TCP Fallback)</option>
-                    <option value="icmp">ICMP Ping Only</option>
-                    <option value="tcp">TCP Handshake RTT</option>
-                  </Select>
-                </div>
-              </div>
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="block text-xs font-medium mb-1">TCP Fallback Port</label>
-                  <Input
-                    type="number"
-                    value={port}
-                    onChange={(e) => setPort(e.target.value)}
-                    placeholder="53 or 443"
-                  />
-                </div>
-                <div>
-                  <label className="block text-xs font-medium mb-1">Check Interval (sec)</label>
-                  <Input
-                    type="number"
-                    value={intervalSec}
-                    onChange={(e) => setIntervalSec(e.target.value)}
-                  />
-                </div>
-              </div>
             </div>
+          </div>
 
-            <div className="flex justify-end gap-2 pt-2 border-t border-slate-200 dark:border-slate-800">
-              <Button variant="ghost" onClick={() => setShowAddModal(false)}>
-                Cancel
-              </Button>
-              <Button
-                onClick={() => addTarget.mutate()}
-                disabled={addTarget.isPending || !name.trim() || !host.trim()}
-              >
-                {addTarget.isPending ? 'Probing & Saving...' : 'Add & Probe Target'}
-              </Button>
-            </div>
-          </Panel>
+          <div className="flex justify-end gap-2 pt-3 border-t border-[#E9E2F0] dark:border-[#2C2240]">
+            <Button variant="ghost" onClick={() => setShowAddModal(false)}>
+              Batal
+            </Button>
+            <Button
+              onClick={() => addTarget.mutate()}
+              disabled={addTarget.isPending || !name.trim() || !host.trim()}
+            >
+              {addTarget.isPending ? 'Memeriksa & Menyimpan...' : 'Simpan & Probe Target'}
+            </Button>
+          </div>
         </div>
-      )}
+      </Modal>
+
+      <ConfirmDialog
+        open={Boolean(deleteTargetItem)}
+        onClose={() => setDeleteTargetItem(null)}
+        onConfirm={() => {
+          if (deleteTargetItem) deleteTarget.mutate(deleteTargetItem.id);
+        }}
+        title="Hapus Target Latensi"
+        description={`Yakin ingin menghapus target "${deleteTargetItem?.name || ''}" (${deleteTargetItem?.host || ''}) dari daftar pemantauan?`}
+        confirmLabel="Hapus Target"
+        loading={deleteTarget.isPending}
+      />
     </div>
   );
 }

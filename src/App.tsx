@@ -37,6 +37,8 @@ import {
   MapPin,
   Wifi,
   ExternalLink,
+  MoreHorizontal,
+  UserCircle2,
 } from 'lucide-react';
 import { useAppStore, type NavSection } from './store/authStore';
 import { apiFetch } from './lib/api';
@@ -62,6 +64,7 @@ import { FiberMapView } from './components/billing/FiberMapView';
 import { GenieAcsView } from './components/billing/GenieAcsView';
 import { CustomerPortalView } from './components/portal/CustomerPortalView';
 import { useBranding } from './lib/useBranding';
+import { Dropdown, ToastProvider } from './components/ui';
 
 const queryClient = new QueryClient({
   defaultOptions: {
@@ -91,13 +94,13 @@ const KHALIFA_BILLING_MENUS: BillingMenuItem[] = [
   {
     key: 'dashboard-utama',
     id: 'billing-dashboard-utama',
-    label: 'Dashboard Utama',
+    label: 'Ringkasan Billing',
     icon: LayoutDashboard,
   },
   {
     key: 'dashboard-billing',
     id: 'billing-dashboard-billing',
-    label: 'Dashboard Billing',
+    label: 'Statistik Tagihan',
     icon: BarChart3,
   },
   {
@@ -131,7 +134,7 @@ const KHALIFA_BILLING_MENUS: BillingMenuItem[] = [
   {
     key: 'kirim-wa',
     id: 'billing-wa-bulk',
-    label: 'Kirim WA Tagihan',
+    label: 'WhatsApp & Tagihan',
     icon: MessageSquare,
   },
   {
@@ -169,8 +172,8 @@ const NOC_NAV_ITEMS: Array<{
   label: string;
   icon: React.ComponentType<{ className?: string }>;
 }> = [
-  { id: 'dashboard', label: 'NOC Dashboard', icon: Activity },
-  { id: 'devices', label: 'Perangkat & Server', icon: Server },
+  { id: 'dashboard', label: 'Network Overview', icon: Activity },
+  { id: 'devices', label: 'Monitoring Perangkat', icon: Server },
   { id: 'pppoe', label: 'Monitor PPPoE', icon: Users },
   { id: 'latency', label: 'Latensi DNS & Sosmed', icon: Globe },
   { id: 'topology', label: 'Topologi Jaringan', icon: Network },
@@ -179,18 +182,18 @@ const NOC_NAV_ITEMS: Array<{
 ];
 
 const NAV_BREADCRUMBS: Record<NavSection, { group: string; label: string }> = {
-  'billing-dashboard-utama': { group: 'Khalifa Billing', label: 'Dashboard Utama' },
-  'billing-dashboard-billing': { group: 'Khalifa Billing', label: 'Dashboard Billing' },
+  'billing-dashboard-utama': { group: 'Billing & ISP', label: 'Ringkasan Billing' },
+  'billing-dashboard-billing': { group: 'Billing & ISP', label: 'Statistik Tagihan' },
   'billing-customers': { group: 'Pelanggan & Paket', label: 'Daftar Pelanggan' },
   'billing-customer-add': { group: 'Pelanggan & Paket', label: 'Tambah Pelanggan' },
   'billing-packages': { group: 'Pelanggan & Paket', label: 'Manajemen Paket' },
   'billing-fiber-odc': { group: 'Pelanggan & Paket', label: 'ODC & ODP Fiber' },
   'billing-fiber-map': { group: 'Pelanggan & Paket', label: 'Peta Jaringan Satelit' },
   'billing-genieacs': { group: 'Pelanggan & Paket', label: 'GenieACS / ONT' },
-  'billing-invoices': { group: 'Khalifa Billing', label: 'Invoice' },
+  'billing-invoices': { group: 'Billing & ISP', label: 'Invoice' },
   'billing-payments': { group: 'Pembayaran & Keuangan', label: 'Pembayaran' },
   'billing-finance': { group: 'Pembayaran & Keuangan', label: 'Keuangan & Laporan' },
-  'billing-wa-bulk': { group: 'Khalifa Billing', label: 'Kirim WA Tagihan' },
+  'billing-wa-bulk': { group: 'Billing & ISP', label: 'WhatsApp & Tagihan' },
   'billing-set-branding': { group: 'Pengaturan', label: 'Profil Bisnis & Logo' },
   'billing-set-whatsapp': { group: 'Pengaturan', label: 'Pengaturan WhatsApp' },
   'billing-set-mikrotik': { group: 'Pengaturan', label: 'Pengaturan MikroTik' },
@@ -199,10 +202,10 @@ const NAV_BREADCRUMBS: Record<NavSection, { group: string; label: string }> = {
   'billing-set-system': { group: 'Pengaturan', label: 'Sistem & RBAC' },
   'billing-set-backup': { group: 'Pengaturan', label: 'Backup & Restore' },
   'billing-set-update': { group: 'Pengaturan', label: 'Update Aplikasi' },
-  'billing-hapus-data': { group: 'Khalifa Billing', label: 'Hapus Data' },
-  'billing-setting-bill': { group: 'Khalifa Billing', label: 'Setting Bill' },
-  dashboard: { group: 'NetWatch NOC', label: 'NOC Dashboard' },
-  devices: { group: 'NetWatch NOC', label: 'Perangkat & Server' },
+  'billing-hapus-data': { group: 'Billing & ISP', label: 'Hapus Data' },
+  'billing-setting-bill': { group: 'Billing & ISP', label: 'Setting Bill' },
+  dashboard: { group: 'NetWatch NOC', label: 'Network Overview' },
+  devices: { group: 'NetWatch NOC', label: 'Monitoring Perangkat' },
   pppoe: { group: 'NetWatch NOC', label: 'Monitor PPPoE' },
   latency: { group: 'NetWatch NOC', label: 'Latensi DNS & Sosmed' },
   topology: { group: 'NetWatch NOC', label: 'Topologi Jaringan' },
@@ -229,7 +232,7 @@ function NetWatchWorkspace() {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [openGroups, setOpenGroups] = useState<Record<string, boolean>>({
     noc: true,
-    billingRoot: false,
+    billingRoot: true,
     'pelanggan-paket': false,
     'pembayaran-keuangan': false,
     pengaturan: false,
@@ -282,19 +285,18 @@ function NetWatchWorkspace() {
     if (activeNav === 'billing-invoices' && selectedInvoiceId !== null) {
       return { group: 'Invoice', label: 'Detail Invoice' };
     }
-    const base = NAV_BREADCRUMBS[activeNav] || { group: 'NetWatch NOC', label: 'NOC Dashboard' };
-    if (base.group === 'Khalifa Billing') {
+    const base = NAV_BREADCRUMBS[activeNav] || { group: 'NetWatch NOC', label: 'Network Overview' };
+    if (base.group === 'Billing & ISP') {
       return { group: branding.billing_title, label: base.label };
     }
     return base;
   })();
 
   const renderSidebarNav = (collapsed: boolean) => (
-    <div className="flex-1 overflow-y-auto px-2.5 py-3 space-y-1">
-      {/* Primary Section: NetWatch NOC Monitoring */}
+    <div className="flex-1 overflow-y-auto px-3 py-3 space-y-1">
       {!collapsed && (
-        <div className="px-2.5 pb-1 text-[10px] font-semibold uppercase tracking-wider text-sky-300/70">
-          NetWatch NOC (Utama)
+        <div className="px-2.5 pb-1 text-[10px] font-semibold uppercase tracking-wider text-[#766B83] dark:text-[#9D8FB5]">
+          Monitoring NOC
         </div>
       )}
 
@@ -309,18 +311,22 @@ function NetWatchWorkspace() {
             onClick={() => selectRoute(item.id)}
             className={`w-full flex items-center ${
               collapsed ? 'justify-center px-2' : 'justify-between px-3'
-            } py-2 rounded-md text-[13px] font-medium transition-colors cursor-pointer ${
+            } py-2 rounded-xl text-[13px] font-medium transition-colors cursor-pointer ${
               active
-                ? 'bg-sky-500/20 text-white border border-sky-400/30'
-                : 'text-slate-300 hover:bg-[#142343] hover:text-white'
+                ? 'bg-[#F3E8FF] dark:bg-[#9333EA]/20 text-[#7E22CE] dark:text-[#E9D5FF]'
+                : 'text-[#766B83] dark:text-[#B5A8C9] hover:bg-[#F7F5FA] dark:hover:bg-[#241B38] hover:text-[#241B32] dark:hover:text-white'
             }`}
           >
             <span className="flex items-center gap-2.5 min-w-0">
-              <Icon className="h-4 w-4 shrink-0" />
+              <Icon
+                className={`h-4 w-4 shrink-0 ${
+                  active ? 'text-[#9333EA] dark:text-[#C084FC]' : 'text-[#766B83] dark:text-[#9D8FB5]'
+                }`}
+              />
               {!collapsed && <span className="truncate">{item.label}</span>}
             </span>
             {!collapsed && item.id === 'alerts' && activeAlerts.length > 0 && (
-              <span className="font-mono tabular-nums text-[11px] font-semibold text-rose-400">
+              <span className="font-mono tabular-nums text-[11px] font-semibold px-1.5 py-0.5 rounded-full bg-rose-100 text-[#DC2626] dark:bg-rose-500/20 dark:text-rose-300">
                 {activeAlerts.length}
               </span>
             )}
@@ -328,35 +334,35 @@ function NetWatchWorkspace() {
         );
       })}
 
-      {/* Second Page / Section: Editable Billing System */}
-      <div className="pt-3 mt-3 border-t border-[#172542] space-y-1">
+      {/* ISP Billing & Customer Management */}
+      <div className="pt-3 mt-3 border-t border-[#E9E2F0] dark:border-[#2B223D] space-y-1">
         <button
           type="button"
           title={branding.billing_title}
           onClick={() => {
             if (collapsed) {
-              selectRoute('billing-dashboard-utama');
+              selectRoute('billing-customers');
             } else {
               toggleGroup('billingRoot');
             }
           }}
           className={`w-full flex items-center ${
             collapsed ? 'justify-center px-2' : 'justify-between px-3'
-          } py-2 rounded-md text-[13px] font-medium transition-colors cursor-pointer ${
+          } py-2 rounded-xl text-[13px] font-medium transition-colors cursor-pointer ${
             isBillingRoute
-              ? 'bg-sky-500/15 text-sky-200'
-              : 'text-slate-300 hover:bg-[#142343] hover:text-white'
+              ? 'bg-[#FCE7F3]/70 dark:bg-[#EC4899]/15 text-[#7E22CE] dark:text-[#F9A8D4]'
+              : 'text-[#766B83] dark:text-[#B5A8C9] hover:bg-[#F7F5FA] dark:hover:bg-[#241B38] hover:text-[#241B32] dark:hover:text-white'
           }`}
         >
           <span className="flex items-center gap-2.5 min-w-0">
-            <Receipt className="h-4 w-4 shrink-0 text-sky-400" />
-            {!collapsed && <span className="truncate">{branding.billing_title}</span>}
+            <Receipt className="h-4 w-4 shrink-0 text-[#EC4899]" />
+            {!collapsed && <span className="truncate font-semibold">{branding.billing_title}</span>}
           </span>
           {!collapsed &&
             (openGroups.billingRoot || isBillingRoute ? (
-              <ChevronDown className="h-3.5 w-3.5 text-slate-400" />
+              <ChevronDown className="h-3.5 w-3.5 text-[#766B83]" />
             ) : (
-              <ChevronRight className="h-3.5 w-3.5 text-slate-400" />
+              <ChevronRight className="h-3.5 w-3.5 text-[#766B83]" />
             ))}
         </button>
 
@@ -376,16 +382,20 @@ function NetWatchWorkspace() {
                       key={item.key}
                       type="button"
                       onClick={() => selectRoute(item.id!)}
-                      className={`w-full flex items-center justify-between px-3 py-1.5 rounded-md text-xs font-medium transition-colors cursor-pointer ${
+                      className={`w-full flex items-center justify-between px-3 py-1.5 rounded-xl text-xs font-medium transition-colors cursor-pointer ${
                         directActive
-                          ? 'bg-sky-500/20 text-white border border-sky-400/30'
+                          ? 'bg-[#F3E8FF] dark:bg-[#9333EA]/20 text-[#7E22CE] dark:text-[#E9D5FF]'
                           : item.key === 'hapus-data'
-                            ? 'text-rose-300/90 hover:bg-rose-950/50 hover:text-rose-200'
-                            : 'text-slate-300/90 hover:bg-[#142343] hover:text-white'
+                            ? 'text-[#DC2626] dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40'
+                            : 'text-[#766B83] dark:text-[#B5A8C9] hover:bg-[#F7F5FA] dark:hover:bg-[#241B38] hover:text-[#241B32] dark:hover:text-white'
                       }`}
                     >
                       <span className="flex items-center gap-2.5 min-w-0">
-                        <Icon className="h-3.5 w-3.5 shrink-0" />
+                        <Icon
+                          className={`h-3.5 w-3.5 shrink-0 ${
+                            directActive ? 'text-[#9333EA] dark:text-[#C084FC]' : ''
+                          }`}
+                        />
                         <span className="truncate">{item.label}</span>
                       </span>
                     </button>
@@ -397,10 +407,10 @@ function NetWatchWorkspace() {
                     <button
                       type="button"
                       onClick={() => toggleGroup(item.key)}
-                      className={`w-full flex items-center justify-between px-3 py-1.5 rounded-md text-xs font-medium transition-colors cursor-pointer ${
+                      className={`w-full flex items-center justify-between px-3 py-1.5 rounded-xl text-xs font-medium transition-colors cursor-pointer ${
                         childActive
-                          ? 'bg-sky-500/15 text-sky-200'
-                          : 'text-slate-300/90 hover:bg-[#142343] hover:text-white'
+                          ? 'text-[#7E22CE] dark:text-[#E9D5FF] bg-[#F3E8FF]/60 dark:bg-[#9333EA]/10'
+                          : 'text-[#766B83] dark:text-[#B5A8C9] hover:bg-[#F7F5FA] dark:hover:bg-[#241B38] hover:text-[#241B32] dark:hover:text-white'
                       }`}
                     >
                       <span className="flex items-center gap-2.5 min-w-0">
@@ -408,14 +418,14 @@ function NetWatchWorkspace() {
                         <span className="truncate">{item.label}</span>
                       </span>
                       {isOpen ? (
-                        <ChevronDown className="h-3.5 w-3.5 shrink-0 text-slate-400" />
+                        <ChevronDown className="h-3.5 w-3.5 shrink-0 text-[#766B83]" />
                       ) : (
-                        <ChevronRight className="h-3.5 w-3.5 shrink-0 text-slate-400" />
+                        <ChevronRight className="h-3.5 w-3.5 shrink-0 text-[#766B83]" />
                       )}
                     </button>
 
                     {isOpen && item.children && (
-                      <div className="ml-4 pl-2.5 border-l border-[#1E325C] space-y-0.5 py-0.5">
+                      <div className="ml-4 pl-2.5 border-l border-[#E9E2F0] dark:border-[#2B223D] space-y-0.5 py-0.5">
                         {item.children.map((sub) => {
                           const SubIcon = sub.icon;
                           const subActive = activeNav === sub.id;
@@ -424,13 +434,17 @@ function NetWatchWorkspace() {
                               key={sub.id}
                               type="button"
                               onClick={() => selectRoute(sub.id)}
-                              className={`w-full flex items-center gap-2 px-2.5 py-1.5 rounded-md text-xs font-medium transition-colors cursor-pointer ${
+                              className={`w-full flex items-center gap-2 px-2.5 py-1.5 rounded-xl text-xs font-medium transition-colors cursor-pointer ${
                                 subActive
-                                  ? 'bg-sky-500/20 text-white'
-                                  : 'text-slate-300/80 hover:bg-[#142343] hover:text-white'
+                                  ? 'bg-[#F3E8FF] dark:bg-[#9333EA]/20 text-[#7E22CE] dark:text-[#E9D5FF]'
+                                  : 'text-[#766B83] dark:text-[#B5A8C9] hover:bg-[#F7F5FA] dark:hover:bg-[#241B38] hover:text-[#241B32] dark:hover:text-white'
                               }`}
                             >
-                              <SubIcon className="h-3.5 w-3.5 shrink-0" />
+                              <SubIcon
+                                className={`h-3.5 w-3.5 shrink-0 ${
+                                  subActive ? 'text-[#9333EA] dark:text-[#C084FC]' : ''
+                                }`}
+                              />
                               <span className="truncate">{sub.label}</span>
                             </button>
                           );
@@ -448,14 +462,14 @@ function NetWatchWorkspace() {
   );
 
   return (
-    <div className="min-h-screen flex bg-slate-50 dark:bg-[#0B111E] text-slate-900 dark:text-slate-100">
-      {/* Desktop Dark-Navy Sidebar */}
+    <div className="min-h-screen flex bg-[#F7F5FA] dark:bg-[#100C18] text-[#241B32] dark:text-[#F4EFFA]">
+      {/* Desktop Soft Sidebar */}
       <aside
-        className={`hidden lg:flex lg:flex-col shrink-0 bg-[#0B152A] text-slate-200 border-r border-[#172542] transition-all duration-200 ${
-          sidebarCollapsed ? 'lg:w-[72px]' : 'lg:w-64'
+        className={`hidden lg:flex lg:flex-col shrink-0 bg-white dark:bg-[#181226] border-r border-[#E9E2F0] dark:border-[#2B223D] transition-all duration-200 ${
+          sidebarCollapsed ? 'lg:w-[76px]' : 'lg:w-64'
         }`}
       >
-        <div className="h-14 px-3.5 flex items-center justify-between border-b border-[#172542]">
+        <div className="h-14 px-3.5 flex items-center justify-between border-b border-[#E9E2F0] dark:border-[#2B223D]">
           {isBillingRoute ? (
             <KhalifaLogo
               collapsed={sidebarCollapsed}
@@ -465,7 +479,7 @@ function NetWatchWorkspace() {
             />
           ) : (
             <div className="flex items-center gap-2.5 min-w-0">
-              <div className="h-9 w-9 rounded-lg bg-gradient-to-br from-sky-400 to-blue-600 flex items-center justify-center shrink-0 shadow-sm overflow-hidden">
+              <div className="h-9 w-9 rounded-xl bg-gradient-to-br from-[#9333EA] to-[#EC4899] flex items-center justify-center shrink-0 shadow-[0_4px_12px_rgba(147,51,234,0.28)] overflow-hidden">
                 {branding.isp_logo_data_url ? (
                   <img src={branding.isp_logo_data_url} alt={branding.isp_name} className="h-full w-full object-cover bg-white" />
                 ) : (
@@ -474,10 +488,10 @@ function NetWatchWorkspace() {
               </div>
               {!sidebarCollapsed && (
                 <div className="min-w-0 leading-tight">
-                  <div className="font-display text-sm font-bold tracking-tight text-white truncate">
+                  <div className="font-display text-sm font-bold tracking-tight text-[#241B32] dark:text-white truncate">
                     NetWatch NOC
                   </div>
-                  <div className="text-[11px] text-sky-300/80 truncate">
+                  <div className="text-[11px] text-[#766B83] dark:text-[#A99BC2] truncate">
                     {branding.isp_name}
                   </div>
                 </div>
@@ -487,7 +501,7 @@ function NetWatchWorkspace() {
           <button
             type="button"
             onClick={toggleSidebar}
-            className="p-1.5 rounded-md text-slate-400 hover:text-white hover:bg-[#142343] cursor-pointer shrink-0"
+            className="p-1.5 rounded-xl text-[#766B83] hover:text-[#7E22CE] hover:bg-[#F3E8FF] dark:hover:bg-[#241B38] dark:hover:text-white cursor-pointer shrink-0 transition-colors"
             title={sidebarCollapsed ? 'Perluas Sidebar' : 'Kecilkan Sidebar'}
             aria-label={sidebarCollapsed ? 'Perluas Sidebar' : 'Kecilkan Sidebar'}
           >
@@ -501,52 +515,47 @@ function NetWatchWorkspace() {
 
         {renderSidebarNav(sidebarCollapsed)}
 
-        <div className="p-3.5 border-t border-[#172542] space-y-2 text-xs">
+        <div className="p-3 border-t border-[#E9E2F0] dark:border-[#2B223D] space-y-2 text-xs">
           <a
             href="/portal"
             target="_blank"
             rel="noreferrer"
             title="Buka Portal Pelanggan (/portal)"
-            className={`flex items-center ${sidebarCollapsed ? 'justify-center' : 'justify-between'} px-2 py-1.5 rounded-md bg-[#142343] hover:bg-[#1B2F59] text-sky-300 transition-colors`}
+            className={`flex items-center ${sidebarCollapsed ? 'justify-center' : 'justify-between'} px-3 py-2 rounded-xl bg-[#F3E8FF]/80 hover:bg-[#F3E8FF] dark:bg-[#9333EA]/15 dark:hover:bg-[#9333EA]/25 text-[#7E22CE] dark:text-[#D8B4FE] transition-colors font-medium`}
           >
             {sidebarCollapsed ? (
               <ExternalLink className="h-3.5 w-3.5 shrink-0" />
             ) : (
               <>
-                <span className="truncate font-medium">Portal Pelanggan</span>
+                <span className="truncate">Portal Pelanggan</span>
                 <ExternalLink className="h-3.5 w-3.5 shrink-0" />
               </>
             )}
           </a>
           <div
-            className={`flex items-center ${sidebarCollapsed ? 'justify-center' : 'gap-2'}`}
-            title={wsConnected ? 'WebSocket Real-time Aktif' : 'Menghubungkan ulang WebSocket...'}
+            className={`flex items-center ${sidebarCollapsed ? 'justify-center' : 'gap-2 px-1'}`}
+            title={wsConnected ? 'Real-time WebSocket Terhubung' : 'Menghubungkan ulang WebSocket...'}
           >
             <span
               className={`h-2 w-2 rounded-full shrink-0 ${
-                wsConnected ? 'bg-emerald-400' : 'bg-amber-400'
+                wsConnected ? 'bg-[#16A34A]' : 'bg-[#F59E0B]'
               }`}
             />
             {!sidebarCollapsed && (
-              <span className="text-slate-300 truncate">
-                {wsConnected ? 'Real-time Terhubung' : 'Menghubungkan...'}
+              <span className="text-[#766B83] dark:text-[#B5A8C9] truncate">
+                {wsConnected ? 'Sistem Terhubung' : 'Menghubungkan...'}
               </span>
             )}
           </div>
-          {!sidebarCollapsed && (
-            <div className="text-slate-400 truncate">
-              {user.username} · {user.roles[0] || 'admin'}
-            </div>
-          )}
         </div>
       </aside>
 
-      {/* Mobile / Tablet Drawer */}
+      {/* Mobile / Tablet Slide-over Drawer */}
       {mobileMenuOpen && (
         <div className="fixed inset-0 z-50 lg:hidden flex">
-          <div className="fixed inset-0 bg-black/60" onClick={() => setMobileMenuOpen(false)} />
-          <aside className="relative w-72 bg-[#0B152A] text-slate-200 border-r border-[#172542] h-full flex flex-col justify-between z-10">
-            <div className="h-14 px-4 flex items-center justify-between border-b border-[#172542]">
+          <div className="fixed inset-0 bg-[#181226]/55 backdrop-blur-[2px]" onClick={() => setMobileMenuOpen(false)} />
+          <aside className="relative w-72 max-w-[85vw] bg-white dark:bg-[#181226] text-[#241B32] dark:text-[#F4EFFA] border-r border-[#E9E2F0] dark:border-[#2B223D] h-full flex flex-col justify-between z-10 shadow-2xl">
+            <div className="h-14 px-4 flex items-center justify-between border-b border-[#E9E2F0] dark:border-[#2B223D]">
               <KhalifaLogo
                 businessName={branding.isp_name}
                 subtitle={branding.billing_title}
@@ -555,15 +564,22 @@ function NetWatchWorkspace() {
               <button
                 type="button"
                 onClick={() => setMobileMenuOpen(false)}
-                className="p-1.5 rounded-md text-slate-300 hover:bg-[#142343]"
+                className="p-1.5 rounded-xl text-[#766B83] hover:bg-[#F7F5FA] dark:hover:bg-[#241B38] cursor-pointer"
                 aria-label="Tutup Menu"
               >
                 <X className="h-5 w-5" />
               </button>
             </div>
             {renderSidebarNav(false)}
-            <div className="p-4 border-t border-[#172542] text-xs text-slate-400">
-              {user.username} · {user.roles[0] || 'admin'}
+            <div className="p-4 border-t border-[#E9E2F0] dark:border-[#2B223D] flex items-center justify-between text-xs text-[#766B83]">
+              <span className="truncate">{user.fullName || user.username}</span>
+              <button
+                type="button"
+                onClick={handleLogout}
+                className="inline-flex items-center gap-1 text-[#DC2626] font-medium cursor-pointer"
+              >
+                <LogOut className="h-3.5 w-3.5" /> Keluar
+              </button>
             </div>
           </aside>
         </div>
@@ -571,36 +587,36 @@ function NetWatchWorkspace() {
 
       {/* Main Content */}
       <div className="flex-1 flex flex-col min-w-0">
-        <header className="h-14 px-4 sm:px-6 border-b border-slate-200 dark:border-slate-800/90 bg-white dark:bg-[#0F172A] flex items-center justify-between gap-4 shrink-0">
+        <header className="h-14 px-4 sm:px-6 border-b border-[#E9E2F0] dark:border-[#2B223D] bg-white/90 dark:bg-[#181226]/90 backdrop-blur-md flex items-center justify-between gap-3 shrink-0 sticky top-0 z-30">
           <div className="flex items-center gap-3 min-w-0">
             <button
               type="button"
               onClick={() => setMobileMenuOpen(true)}
-              className="lg:hidden p-1.5 rounded-md hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+              className="lg:hidden p-1.5 rounded-xl hover:bg-[#F7F5FA] dark:hover:bg-[#241B38] text-[#241B32] dark:text-white cursor-pointer"
               aria-label="Buka Navigasi"
             >
               <Menu className="h-5 w-5" />
             </button>
             <div className="flex items-center gap-2 text-sm min-w-0 truncate">
-              <span className="text-slate-400 dark:text-slate-500 whitespace-nowrap">
+              <span className="text-[#766B83] dark:text-[#9D8FB5] whitespace-nowrap hidden sm:inline">
                 {breadcrumb.group}
               </span>
-              <span className="text-slate-400 dark:text-slate-600">/</span>
-              <span className="font-semibold text-slate-800 dark:text-slate-100 truncate">
+              <span className="text-[#E9E2F0] dark:text-[#34294B] hidden sm:inline">/</span>
+              <span className="font-semibold text-[#241B32] dark:text-[#F4EFFA] truncate">
                 {breadcrumb.label}
               </span>
             </div>
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
-            <div className="hidden sm:inline-flex items-center rounded-md border border-slate-200 dark:border-slate-700 bg-slate-100 dark:bg-[#0B152A] p-0.5 text-xs">
+            <div className="hidden md:inline-flex items-center rounded-xl border border-[#E9E2F0] dark:border-[#2B223D] bg-[#F7F5FA] dark:bg-[#120D1D] p-1 text-xs">
               <button
                 type="button"
                 onClick={() => selectRoute('dashboard')}
-                className={`px-2.5 py-1 rounded font-medium whitespace-nowrap transition-colors cursor-pointer ${
+                className={`px-3 py-1 rounded-lg font-medium whitespace-nowrap transition-all cursor-pointer ${
                   !isBillingRoute
-                    ? 'bg-white dark:bg-sky-600 text-slate-900 dark:text-white shadow-xs'
-                    : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
+                    ? 'bg-white dark:bg-[#9333EA] text-[#7E22CE] dark:text-white shadow-xs'
+                    : 'text-[#766B83] dark:text-[#B5A8C9] hover:text-[#241B32] dark:hover:text-white'
                 }`}
               >
                 NetWatch NOC
@@ -608,35 +624,90 @@ function NetWatchWorkspace() {
               <button
                 type="button"
                 onClick={() => selectRoute('billing-dashboard-utama')}
-                className={`px-2.5 py-1 rounded font-medium whitespace-nowrap transition-colors cursor-pointer ${
+                className={`px-3 py-1 rounded-lg font-medium whitespace-nowrap transition-all cursor-pointer ${
                   isBillingRoute
-                    ? 'bg-white dark:bg-sky-600 text-slate-900 dark:text-white shadow-xs'
-                    : 'text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white'
+                    ? 'bg-white dark:bg-[#9333EA] text-[#7E22CE] dark:text-white shadow-xs'
+                    : 'text-[#766B83] dark:text-[#B5A8C9] hover:text-[#241B32] dark:hover:text-white'
                 }`}
               >
                 {branding.billing_title}
               </button>
             </div>
+
+            <button
+              type="button"
+              onClick={() => selectRoute('alerts')}
+              className="relative p-2 rounded-xl border border-[#E9E2F0] dark:border-[#2B223D] bg-white dark:bg-[#181226] hover:bg-[#F7F5FA] dark:hover:bg-[#241B38] text-[#766B83] dark:text-[#B5A8C9] cursor-pointer transition-colors"
+              title="Notifikasi & Alert Jaringan"
+            >
+              <Bell className="h-4 w-4" />
+              {activeAlerts.length > 0 && (
+                <span className="absolute -top-1 -right-1 min-w-[18px] h-[18px] px-1 rounded-full bg-[#EC4899] text-white text-[10px] font-mono font-bold flex items-center justify-center shadow-xs">
+                  {activeAlerts.length > 99 ? '99+' : activeAlerts.length}
+                </span>
+              )}
+            </button>
+
             <button
               type="button"
               onClick={toggleTheme}
-              className="p-2 rounded-md border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-600 dark:text-slate-300 cursor-pointer"
+              className="p-2 rounded-xl border border-[#E9E2F0] dark:border-[#2B223D] bg-white dark:bg-[#181226] hover:bg-[#F7F5FA] dark:hover:bg-[#241B38] text-[#766B83] dark:text-[#B5A8C9] cursor-pointer transition-colors"
               title="Ganti Tema Terang / Gelap"
             >
-              {theme === 'dark' ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
+              {theme === 'dark' ? <Sun className="h-4 w-4 text-amber-400" /> : <Moon className="h-4 w-4" />}
             </button>
-            <button
-              type="button"
-              onClick={handleLogout}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md border border-slate-200 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-medium text-slate-700 dark:text-slate-200 whitespace-nowrap cursor-pointer"
+
+            <Dropdown
+              trigger={
+                <span className="inline-flex items-center gap-2 px-2.5 py-1.5 rounded-xl border border-[#E9E2F0] dark:border-[#2B223D] bg-white dark:bg-[#181226] hover:bg-[#F7F5FA] dark:hover:bg-[#241B38] text-xs font-medium text-[#241B32] dark:text-[#F4EFFA]">
+                  <span className="h-5 w-5 rounded-lg bg-gradient-to-br from-[#9333EA] to-[#EC4899] text-white flex items-center justify-center text-[10px] font-bold shrink-0">
+                    {(user.fullName || user.username || 'A').slice(0, 1).toUpperCase()}
+                  </span>
+                  <span className="hidden sm:inline max-w-[110px] truncate">
+                    {user.fullName || user.username}
+                  </span>
+                </span>
+              }
             >
-              <LogOut className="h-3.5 w-3.5" />
-              Keluar
-            </button>
+              {(close) => (
+                <div className="p-1 text-xs space-y-1">
+                  <div className="px-2.5 py-2 border-b border-[#E9E2F0] dark:border-[#2B223D]">
+                    <div className="font-semibold text-[#241B32] dark:text-white truncate">
+                      {user.fullName || user.username}
+                    </div>
+                    <div className="text-[11px] text-[#766B83] dark:text-[#9D8FB5] truncate">
+                      {user.username} · {user.roles[0] || 'admin'}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      close();
+                      selectRoute('billing-set-branding');
+                    }}
+                    className="w-full flex items-center gap-2 px-2.5 py-2 rounded-xl hover:bg-[#F7F5FA] dark:hover:bg-[#241B38] text-left cursor-pointer"
+                  >
+                    <UserCircle2 className="h-3.5 w-3.5 text-[#9333EA]" />
+                    <span>Profil Bisnis &amp; Pengaturan</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      close();
+                      void handleLogout();
+                    }}
+                    className="w-full flex items-center gap-2 px-2.5 py-2 rounded-xl hover:bg-rose-50 dark:hover:bg-rose-950/30 text-[#DC2626] dark:text-rose-400 text-left font-medium cursor-pointer"
+                  >
+                    <LogOut className="h-3.5 w-3.5" />
+                    <span>Keluar</span>
+                  </button>
+                </div>
+              )}
+            </Dropdown>
           </div>
         </header>
 
-        <main className="flex-1 p-4 sm:p-6 max-w-[1600px] w-full mx-auto">
+        <main className="flex-1 p-4 sm:p-6 pb-24 lg:pb-6 max-w-[1600px] w-full mx-auto">
           {/* Khalifa Billing Pages */}
           {activeNav === 'billing-dashboard-utama' && <BillingDashboardsView mode="utama" />}
           {activeNav === 'billing-dashboard-billing' && <BillingDashboardsView mode="billing" />}
@@ -676,7 +747,7 @@ function NetWatchWorkspace() {
           {activeNav === 'admin' && <AdminView />}
         </main>
 
-        <footer className="px-4 sm:px-6 py-3 border-t border-slate-200 dark:border-slate-800/80 bg-white/70 dark:bg-[#0F172A]/80 text-xs text-slate-500 dark:text-slate-400 flex flex-wrap items-center justify-between gap-2">
+        <footer className="hidden lg:flex px-6 py-3 border-t border-[#E9E2F0] dark:border-[#2B223D] bg-white/75 dark:bg-[#181226]/75 text-xs text-[#766B83] dark:text-[#9D8FB5] flex-wrap items-center justify-between gap-2">
           <span>{branding.footer_text || `${branding.isp_name} · ${branding.billing_title}`}</span>
           <span className="flex flex-wrap items-center gap-3 text-[11px]">
             {branding.isp_phone && <span>WA: {branding.isp_phone}</span>}
@@ -685,6 +756,55 @@ function NetWatchWorkspace() {
           </span>
         </footer>
       </div>
+
+      {/* Mobile Bottom Navigation Bar */}
+      <nav
+        aria-label="Navigasi Mobile"
+        className="lg:hidden fixed bottom-0 inset-x-0 z-40 h-16 bg-white/95 dark:bg-[#181226]/95 backdrop-blur-md border-t border-[#E9E2F0] dark:border-[#2B223D] grid grid-cols-5 px-1"
+      >
+        {[
+          { id: 'dashboard' as NavSection, label: 'Overview', icon: Activity },
+          { id: 'devices' as NavSection, label: 'Monitoring', icon: Server },
+          { id: 'billing-customers' as NavSection, label: 'Pelanggan', icon: Users },
+          { id: 'billing-finance' as NavSection, label: 'Keuangan', icon: Wallet },
+        ].map((item) => {
+          const Icon = item.icon;
+          const active = activeNav === item.id;
+          return (
+            <button
+              key={item.id}
+              type="button"
+              onClick={() => selectRoute(item.id)}
+              className={`flex flex-col items-center justify-center gap-1 text-[10px] font-medium cursor-pointer transition-colors ${
+                active
+                  ? 'text-[#9333EA] dark:text-[#D8B4FE]'
+                  : 'text-[#766B83] dark:text-[#9D8FB5]'
+              }`}
+            >
+              <div
+                className={`px-3 py-1 rounded-full ${
+                  active ? 'bg-[#F3E8FF] dark:bg-[#9333EA]/20' : ''
+                }`}
+              >
+                <Icon className="h-4 w-4" />
+              </div>
+              <span className="truncate max-w-[64px]">{item.label}</span>
+            </button>
+          );
+        })}
+        <button
+          type="button"
+          onClick={() => setMobileMenuOpen(true)}
+          className={`flex flex-col items-center justify-center gap-1 text-[10px] font-medium cursor-pointer transition-colors ${
+            mobileMenuOpen ? 'text-[#9333EA]' : 'text-[#766B83] dark:text-[#9D8FB5]'
+          }`}
+        >
+          <div className="px-3 py-1 rounded-full">
+            <MoreHorizontal className="h-4 w-4" />
+          </div>
+          <span>Lainnya</span>
+        </button>
+      </nav>
     </div>
   );
 }
@@ -695,12 +815,18 @@ export default function App() {
     (window.location.pathname === '/portal' || window.location.pathname.startsWith('/portal/'));
 
   if (isPortalPath) {
-    return <CustomerPortalView />;
+    return (
+      <ToastProvider>
+        <CustomerPortalView />
+      </ToastProvider>
+    );
   }
 
   return (
     <QueryClientProvider client={queryClient}>
-      <NetWatchWorkspace />
+      <ToastProvider>
+        <NetWatchWorkspace />
+      </ToastProvider>
     </QueryClientProvider>
   );
 }

@@ -59,57 +59,63 @@ export function AuthScreen() {
   };
 
   return (
-    <div className="min-h-screen flex items-center justify-center bg-slate-50 dark:bg-[#0B111E] px-4 py-10">
-      <div className="w-full max-w-md space-y-6">
-        <div className="flex flex-col items-center text-center space-y-2">
-          <div className="inline-flex items-center justify-center rounded-xl bg-[#0B152A] px-4 py-2.5 border border-[#1E335A]">
+    <div className="min-h-screen relative flex items-center justify-center bg-[#F7F5FA] dark:bg-[#100C18] px-4 py-10 overflow-hidden">
+      {/* Subtle Purple & Pink Soft Ambient Wash */}
+      <div
+        aria-hidden="true"
+        className="pointer-events-none absolute -top-24 left-1/2 -translate-x-1/2 h-80 w-[640px] rounded-full bg-gradient-to-r from-[#9333EA]/15 via-[#EC4899]/12 to-[#9333EA]/15 blur-3xl"
+      />
+
+      <div className="w-full max-w-md space-y-6 relative z-10">
+        <div className="flex flex-col items-center text-center space-y-2.5">
+          <div className="inline-flex items-center justify-center rounded-2xl bg-white dark:bg-[#181226] px-4 py-3 border border-[#E9E2F0] dark:border-[#2B223D] shadow-[0_4px_16px_rgba(147,51,234,0.08)]">
             <KhalifaLogo
               businessName={branding.isp_name}
               subtitle={branding.billing_title}
               logoUrl={branding.isp_logo_data_url}
             />
           </div>
-          <p className="text-xs text-slate-500 dark:text-slate-400">
-            {branding.billing_title} &amp; NetWatch Enterprise NOC
+          <p className="text-xs text-[#766B83] dark:text-[#9D8FB5]">
+            {branding.billing_title} &amp; NetWatch Enterprise ISP Management
           </p>
         </div>
 
-        <Panel className="p-6 sm:p-8 space-y-5">
+        <Panel className="p-6 sm:p-8 space-y-5 shadow-[0_8px_30px_rgba(36,27,50,0.06)]">
           {isLoading ? (
-            <div className="py-8 text-center text-sm text-slate-500 dark:text-slate-400">
+            <div className="py-8 text-center text-sm text-[#766B83] dark:text-[#9D8FB5]">
               Memeriksa konfigurasi keamanan lokal...
             </div>
           ) : (
             <form onSubmit={handleSubmit} className="space-y-4">
               <div className="space-y-1">
-                <div className="flex items-center gap-2 text-sm font-semibold text-slate-900 dark:text-slate-100">
+                <div className="flex items-center gap-2 text-sm font-semibold text-[#241B32] dark:text-[#F4EFFA]">
                   {needsSetup ? (
                     <>
-                      <ShieldCheck className="h-4 w-4 text-emerald-500" />
+                      <ShieldCheck className="h-4 w-4 text-[#16A34A]" />
                       <span>Pengaturan Awal Super Administrator</span>
                     </>
                   ) : (
                     <>
-                      <Lock className="h-4 w-4 text-sky-500" />
+                      <Lock className="h-4 w-4 text-[#9333EA]" />
                       <span>Masuk ke Sistem Billing &amp; NOC</span>
                     </>
                   )}
                 </div>
-                <p className="text-xs text-slate-500 dark:text-slate-400">
+                <p className="text-xs text-[#766B83] dark:text-[#9D8FB5]">
                   {needsSetup
-                    ? 'Buat akun Super Admin pertama untuk mengelola Khalifa Billing & NetWatch.'
+                    ? 'Buat akun Super Admin pertama untuk mengelola operasional ISP & NetWatch.'
                     : 'Masukkan username atau email dan password akun operasional Anda.'}
                 </p>
               </div>
 
               {error && (
-                <div className="rounded-md border border-red-300 dark:border-red-900/60 bg-red-50 dark:bg-red-950/40 px-3 py-2 text-xs text-red-700 dark:text-red-300">
+                <div className="rounded-xl border border-rose-200 dark:border-rose-900/60 bg-rose-50 dark:bg-rose-950/40 px-3.5 py-2.5 text-xs text-[#DC2626] dark:text-rose-300">
                   {error}
                 </div>
               )}
 
               <div className="space-y-1.5">
-                <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+                <label className="block text-xs font-medium text-[#241B32] dark:text-[#E5DDF2]">
                   {needsSetup ? 'Username Admin' : 'Username atau Email'}
                 </label>
                 <Input
@@ -124,7 +130,7 @@ export function AuthScreen() {
               {needsSetup && (
                 <>
                   <div className="space-y-1.5">
-                    <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+                    <label className="block text-xs font-medium text-[#241B32] dark:text-[#E5DDF2]">
                       Alamat Email
                     </label>
                     <Input
@@ -135,7 +141,7 @@ export function AuthScreen() {
                     />
                   </div>
                   <div className="space-y-1.5">
-                    <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+                    <label className="block text-xs font-medium text-[#241B32] dark:text-[#E5DDF2]">
                       Nama Lengkap
                     </label>
                     <Input
@@ -148,7 +154,7 @@ export function AuthScreen() {
               )}
 
               <div className="space-y-1.5">
-                <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+                <label className="block text-xs font-medium text-[#241B32] dark:text-[#E5DDF2]">
                   Password
                 </label>
                 <Input
@@ -164,7 +170,7 @@ export function AuthScreen() {
 
               {needsSetup && (
                 <div className="space-y-1.5">
-                  <label className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+                  <label className="block text-xs font-medium text-[#241B32] dark:text-[#E5DDF2]">
                     Konfirmasi Password
                   </label>
                   <Input
@@ -190,7 +196,7 @@ export function AuthScreen() {
           )}
         </Panel>
 
-        <p className="text-center text-xs text-slate-500 dark:text-slate-500">
+        <p className="text-center text-xs text-[#766B83] dark:text-[#9D8FB5]">
           {branding.footer_text || `On-premise server · Enkripsi kredensial AES-256-GCM · ${branding.isp_name}`}
         </p>
       </div>
