@@ -2,6 +2,7 @@ import { Router } from 'express';
 import { db } from '../db/index.ts';
 import { requireAuth, requirePermission, writeAuditLog, type AuthenticatedRequest } from '../middleware/auth.ts';
 import {
+  enqueuePaymentConfirmationWhatsapp,
   recordAndVerifyPayment,
   refreshCustomerPaymentStatus,
   tryAutoUnisolateCustomer,
@@ -345,9 +346,13 @@ router.post('/billing/payments/:id/verify', requirePermission('payments:write'),
     await refreshCustomerPaymentStatus(py.customer_id);
   });
 
+  const waReceipt = await enqueuePaymentConfirmationWhatsapp({
+    paymentId: id,
+    actor: req.auth?.username || 'admin',
+  });
   const unisolir = await tryAutoUnisolateCustomer(py.customer_id, req.auth?.username || 'admin', 'auto');
   await writeAuditLog(req, 'VERIFY_PAYMENT', 'payment', id, `Verifikasi pembayaran ${py.payment_number}`);
-  res.json({ ok: true, unisolir });
+  res.json({ ok: true, unisolir, waReceipt });
 });
 
 router.post('/billing/payments/:id/:action', requirePermission('payments:write'), async (req: AuthenticatedRequest, res) => {

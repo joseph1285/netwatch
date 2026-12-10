@@ -5,6 +5,7 @@ import { apiFetch } from '../../lib/api';
 import { useAppStore } from '../../store/authStore';
 import { Button, ConfirmDialog, EmptyState, Input, Modal, Panel, Select, StatCard, Tabs, useToast } from '../ui';
 import { BillingStatusBadge } from './BillingStatus';
+import { isValidCoordinatePair, MapCoordinatePickerModal } from '../MapCoordinatePickerModal';
 
 interface OdcItem {
   id: number;
@@ -96,6 +97,7 @@ export function FiberInfraView() {
     description: '',
     status: 'active',
   });
+  const [mapPickerTarget, setMapPickerTarget] = useState<'odc' | 'odp' | null>(null);
 
   const { data: odcs = [] } = useQuery({
     queryKey: ['fiber-odcs', includeArchived],
@@ -114,10 +116,17 @@ export function FiberInfraView() {
   });
 
   const saveOdcMutation = useMutation({
-    mutationFn: () =>
-      odcForm.id
+    mutationFn: async () => {
+      const hasLat = odcForm.latitude.trim() !== '';
+      const hasLng = odcForm.longitude.trim() !== '';
+      if (hasLat || hasLng) {
+        const check = isValidCoordinatePair(odcForm.latitude, odcForm.longitude);
+        if (!check.valid) throw new Error(check.error || 'Koordinat ODC tidak valid');
+      }
+      return odcForm.id
         ? apiFetch(`/api/billing/fiber/odcs/${odcForm.id}`, { method: 'PUT', body: JSON.stringify(odcForm) })
-        : apiFetch('/api/billing/fiber/odcs', { method: 'POST', body: JSON.stringify(odcForm) }),
+        : apiFetch('/api/billing/fiber/odcs', { method: 'POST', body: JSON.stringify(odcForm) });
+    },
     onSuccess: () => {
       setOdcModal(false);
       setErrorMsg('');
@@ -129,10 +138,17 @@ export function FiberInfraView() {
   });
 
   const saveOdpMutation = useMutation({
-    mutationFn: () =>
-      odpForm.id
+    mutationFn: async () => {
+      const hasLat = odpForm.latitude.trim() !== '';
+      const hasLng = odpForm.longitude.trim() !== '';
+      if (hasLat || hasLng) {
+        const check = isValidCoordinatePair(odpForm.latitude, odpForm.longitude);
+        if (!check.valid) throw new Error(check.error || 'Koordinat ODP tidak valid');
+      }
+      return odpForm.id
         ? apiFetch(`/api/billing/fiber/odps/${odpForm.id}`, { method: 'PUT', body: JSON.stringify(odpForm) })
-        : apiFetch('/api/billing/fiber/odps', { method: 'POST', body: JSON.stringify(odpForm) }),
+        : apiFetch('/api/billing/fiber/odps', { method: 'POST', body: JSON.stringify(odpForm) });
+    },
     onSuccess: () => {
       setOdpModal(false);
       setErrorMsg('');
@@ -151,6 +167,13 @@ export function FiberInfraView() {
       toast({ title: res.message || 'ODC diperbarui', variant: 'info' });
       void queryClient.invalidateQueries({ queryKey: ['fiber-odcs'] });
     },
+    onError: (err) => {
+      toast({
+        title: 'Gagal menghapus / mengarsipkan ODC',
+        description: err instanceof Error ? err.message : 'Terjadi kesalahan server',
+        variant: 'error',
+      });
+    },
   });
 
   const deleteOdpMutation = useMutation({
@@ -159,6 +182,13 @@ export function FiberInfraView() {
       setConfirmDelete(null);
       toast({ title: res.message || 'ODP diperbarui', variant: 'info' });
       void queryClient.invalidateQueries({ queryKey: ['fiber-odps'] });
+    },
+    onError: (err) => {
+      toast({
+        title: 'Gagal menghapus / mengarsipkan ODP',
+        description: err instanceof Error ? err.message : 'Terjadi kesalahan server',
+        variant: 'error',
+      });
     },
   });
 
@@ -374,9 +404,17 @@ export function FiberInfraView() {
                                   variant="ghost"
                                   size="sm"
                                   onClick={async () => {
-                                    await apiFetch(`/api/billing/fiber/odps/${o.id}/restore`, { method: 'POST' });
-                                    void queryClient.invalidateQueries({ queryKey: ['fiber-odps'] });
-                                    toast({ title: 'ODP dipulihkan', variant: 'success' });
+                                    try {
+                                      await apiFetch(`/api/billing/fiber/odps/${o.id}/restore`, { method: 'POST' });
+                                      void queryClient.invalidateQueries({ queryKey: ['fiber-odps'] });
+                                      toast({ title: 'ODP dipulihkan', variant: 'success' });
+                                    } catch (err) {
+                                      toast({
+                                        title: 'Gagal memulihkan ODP',
+                                        description: err instanceof Error ? err.message : 'Terjadi kesalahan server',
+                                        variant: 'error',
+                                      });
+                                    }
                                   }}
                                   title="Pulihkan ODP"
                                 >
@@ -472,9 +510,17 @@ export function FiberInfraView() {
                               variant="ghost"
                               size="sm"
                               onClick={async () => {
-                                await apiFetch(`/api/billing/fiber/odcs/${o.id}/restore`, { method: 'POST' });
-                                void queryClient.invalidateQueries({ queryKey: ['fiber-odcs'] });
-                                toast({ title: 'ODC dipulihkan', variant: 'success' });
+                                try {
+                                  await apiFetch(`/api/billing/fiber/odcs/${o.id}/restore`, { method: 'POST' });
+                                  void queryClient.invalidateQueries({ queryKey: ['fiber-odcs'] });
+                                  toast({ title: 'ODC dipulihkan', variant: 'success' });
+                                } catch (err) {
+                                  toast({
+                                    title: 'Gagal memulihkan ODC',
+                                    description: err instanceof Error ? err.message : 'Terjadi kesalahan server',
+                                    variant: 'error',
+                                  });
+                                }
                               }}
                             >
                               <ArchiveRestore className="h-3.5 w-3.5 text-[#16A34A]" />
@@ -571,6 +617,13 @@ export function FiberInfraView() {
           <div><label className="block mb-1 font-semibold">Kapasitas Splitter</label><Input type="number" min={1} value={odcForm.splitter_capacity} onChange={(e) => setOdcForm({ ...odcForm, splitter_capacity: Number(e.target.value) })} /></div>
           <div><label className="block mb-1 font-semibold">Latitude</label><Input value={odcForm.latitude} onChange={(e) => setOdcForm({ ...odcForm, latitude: e.target.value })} placeholder="-6.348054" /></div>
           <div><label className="block mb-1 font-semibold">Longitude</label><Input value={odcForm.longitude} onChange={(e) => setOdcForm({ ...odcForm, longitude: e.target.value })} placeholder="106.275961" /></div>
+          <div className="sm:col-span-2 flex items-center justify-between gap-2 rounded-xl border border-[#E9E2F0] dark:border-[#2C2240] bg-[#FAF8FD] dark:bg-[#1E1730] px-3 py-2">
+            <span className="text-[11px] text-[#766B83] dark:text-slate-400">Pilih titik ODC di peta interaktif</span>
+            <Button type="button" variant="secondary" size="sm" onClick={() => setMapPickerTarget('odc')}>
+              <MapPin className="h-3.5 w-3.5 text-[#9333EA]" />
+              Cari Lokasi di Maps
+            </Button>
+          </div>
           <div className="sm:col-span-2"><label className="block mb-1 font-semibold">Alamat Lokasi</label><Input value={odcForm.address} onChange={(e) => setOdcForm({ ...odcForm, address: e.target.value })} /></div>
           <div>
             <label className="block mb-1 font-semibold">Status</label>
@@ -612,6 +665,13 @@ export function FiberInfraView() {
           <div><label className="block mb-1 font-semibold">Nama ODP *</label><Input value={odpForm.name} onChange={(e) => setOdpForm({ ...odpForm, name: e.target.value })} placeholder="ODP Tiang 04" /></div>
           <div><label className="block mb-1 font-semibold">Latitude</label><Input value={odpForm.latitude} onChange={(e) => setOdpForm({ ...odpForm, latitude: e.target.value })} /></div>
           <div><label className="block mb-1 font-semibold">Longitude</label><Input value={odpForm.longitude} onChange={(e) => setOdpForm({ ...odpForm, longitude: e.target.value })} /></div>
+          <div className="sm:col-span-2 flex items-center justify-between gap-2 rounded-xl border border-[#E9E2F0] dark:border-[#2C2240] bg-[#FAF8FD] dark:bg-[#1E1730] px-3 py-2">
+            <span className="text-[11px] text-[#766B83] dark:text-slate-400">Pilih titik ODP di peta interaktif</span>
+            <Button type="button" variant="secondary" size="sm" onClick={() => setMapPickerTarget('odp')}>
+              <MapPin className="h-3.5 w-3.5 text-[#9333EA]" />
+              Cari Lokasi di Maps
+            </Button>
+          </div>
           <div><label className="block mb-1 font-semibold">Wilayah / Area</label><Input value={odpForm.area} onChange={(e) => setOdpForm({ ...odpForm, area: e.target.value })} /></div>
           <div>
             <label className="block mb-1 font-semibold">Status</label>
@@ -645,6 +705,26 @@ export function FiberInfraView() {
         description={`Yakin ingin menghapus atau mengarsipkan ${confirmDelete?.code || ''}?`}
         confirmLabel="Ya, Lanjutkan"
         loading={deleteOdpMutation.isPending || deleteOdcMutation.isPending}
+      />
+
+      <MapCoordinatePickerModal
+        open={mapPickerTarget !== null}
+        onClose={() => setMapPickerTarget(null)}
+        title={mapPickerTarget === 'odc' ? 'Cari Lokasi ODC di Maps' : 'Cari Lokasi ODP di Maps'}
+        initialLat={mapPickerTarget === 'odc' ? odcForm.latitude : odpForm.latitude}
+        initialLng={mapPickerTarget === 'odc' ? odcForm.longitude : odpForm.longitude}
+        initialQuery={
+          mapPickerTarget === 'odc'
+            ? odcForm.address || odcForm.area || odcForm.name
+            : odpForm.address || odpForm.area || odpForm.name
+        }
+        onConfirm={({ lat, lng }) => {
+          if (mapPickerTarget === 'odc') {
+            setOdcForm((prev) => ({ ...prev, latitude: lat, longitude: lng }));
+          } else if (mapPickerTarget === 'odp') {
+            setOdpForm((prev) => ({ ...prev, latitude: lat, longitude: lng }));
+          }
+        }}
       />
     </div>
   );

@@ -64,7 +64,7 @@ import { FiberMapView } from './components/billing/FiberMapView';
 import { GenieAcsView } from './components/billing/GenieAcsView';
 import { CustomerPortalView } from './components/portal/CustomerPortalView';
 import { useBranding } from './lib/useBranding';
-import { Dropdown, ToastProvider } from './components/ui';
+import { Dropdown, ErrorBoundary, ToastProvider } from './components/ui';
 
 const queryClient = new QueryClient({
   defaultOptions: {
@@ -708,43 +708,45 @@ function NetWatchWorkspace() {
         </header>
 
         <main className="flex-1 p-4 sm:p-6 pb-24 lg:pb-6 max-w-[1600px] w-full mx-auto">
-          {/* Khalifa Billing Pages */}
-          {activeNav === 'billing-dashboard-utama' && <BillingDashboardsView mode="utama" />}
-          {activeNav === 'billing-dashboard-billing' && <BillingDashboardsView mode="billing" />}
-          {activeNav === 'billing-customers' && <CustomersPackagesView mode="customers" />}
-          {activeNav === 'billing-customer-add' && <CustomersPackagesView mode="add-customer" />}
-          {activeNav === 'billing-packages' && <CustomersPackagesView mode="packages" />}
-          {activeNav === 'billing-fiber-odc' && <FiberInfraView />}
-          {activeNav === 'billing-fiber-map' && <FiberMapView />}
-          {activeNav === 'billing-genieacs' && <GenieAcsView />}
-          {activeNav === 'billing-invoices' && <InvoicesView />}
-          {activeNav === 'billing-payments' && <PaymentsFinanceView mode="payments" />}
-          {activeNav === 'billing-finance' && <PaymentsFinanceView mode="finance" />}
-          {activeNav === 'billing-wa-bulk' && <WhatsappBulkView />}
-          {activeNav === 'billing-set-branding' && <BillingSettingsSuiteView section="branding" />}
-          {activeNav === 'billing-set-whatsapp' && <BillingSettingsSuiteView section="whatsapp" />}
-          {activeNav === 'billing-set-mikrotik' && <BillingSettingsSuiteView section="mikrotik" />}
-          {activeNav === 'billing-set-radius' && <BillingSettingsSuiteView section="radius" />}
-          {activeNav === 'billing-set-isolir' && <BillingSettingsSuiteView section="isolir" />}
-          {activeNav === 'billing-set-system' && <BillingSettingsSuiteView section="system" />}
-          {activeNav === 'billing-set-backup' && <BillingSettingsSuiteView section="backup" />}
-          {activeNav === 'billing-set-update' && <BillingSettingsSuiteView section="update" />}
-          {activeNav === 'billing-hapus-data' && <BillingSettingsSuiteView section="hapus-data" />}
-          {activeNav === 'billing-setting-bill' && <BillingSettingsSuiteView section="setting-bill" />}
+          <ErrorBoundary resetKey={`${activeNav}:${selectedDeviceId ?? ''}:${selectedCustomerId ?? ''}:${selectedInvoiceId ?? ''}`}>
+            {/* Khalifa Billing Pages */}
+            {activeNav === 'billing-dashboard-utama' && <BillingDashboardsView mode="utama" />}
+            {activeNav === 'billing-dashboard-billing' && <BillingDashboardsView mode="billing" />}
+            {activeNav === 'billing-customers' && <CustomersPackagesView mode="customers" />}
+            {activeNav === 'billing-customer-add' && <CustomersPackagesView mode="add-customer" />}
+            {activeNav === 'billing-packages' && <CustomersPackagesView mode="packages" />}
+            {activeNav === 'billing-fiber-odc' && <FiberInfraView />}
+            {activeNav === 'billing-fiber-map' && <FiberMapView />}
+            {activeNav === 'billing-genieacs' && <GenieAcsView />}
+            {activeNav === 'billing-invoices' && <InvoicesView />}
+            {activeNav === 'billing-payments' && <PaymentsFinanceView mode="payments" />}
+            {activeNav === 'billing-finance' && <PaymentsFinanceView mode="finance" />}
+            {activeNav === 'billing-wa-bulk' && <WhatsappBulkView />}
+            {activeNav === 'billing-set-branding' && <BillingSettingsSuiteView section="branding" />}
+            {activeNav === 'billing-set-whatsapp' && <BillingSettingsSuiteView section="whatsapp" />}
+            {activeNav === 'billing-set-mikrotik' && <BillingSettingsSuiteView section="mikrotik" />}
+            {activeNav === 'billing-set-radius' && <BillingSettingsSuiteView section="radius" />}
+            {activeNav === 'billing-set-isolir' && <BillingSettingsSuiteView section="isolir" />}
+            {activeNav === 'billing-set-system' && <BillingSettingsSuiteView section="system" />}
+            {activeNav === 'billing-set-backup' && <BillingSettingsSuiteView section="backup" />}
+            {activeNav === 'billing-set-update' && <BillingSettingsSuiteView section="update" />}
+            {activeNav === 'billing-hapus-data' && <BillingSettingsSuiteView section="hapus-data" />}
+            {activeNav === 'billing-setting-bill' && <BillingSettingsSuiteView section="setting-bill" />}
 
-          {/* NetWatch NOC Monitoring Pages */}
-          {activeNav === 'dashboard' && <DashboardView />}
-          {activeNav === 'devices' &&
-            (selectedDeviceId !== null ? (
-              <DeviceDetailView deviceId={selectedDeviceId} />
-            ) : (
-              <DevicesView />
-            ))}
-          {activeNav === 'latency' && <LatencyMonitorView />}
-          {activeNav === 'pppoe' && <PppoeView />}
-          {activeNav === 'topology' && <TopologyView />}
-          {activeNav === 'alerts' && <AlertsView />}
-          {activeNav === 'admin' && <AdminView />}
+            {/* NetWatch NOC Monitoring Pages */}
+            {activeNav === 'dashboard' && <DashboardView />}
+            {activeNav === 'devices' &&
+              (selectedDeviceId !== null ? (
+                <DeviceDetailView deviceId={selectedDeviceId} />
+              ) : (
+                <DevicesView />
+              ))}
+            {activeNav === 'latency' && <LatencyMonitorView />}
+            {activeNav === 'pppoe' && <PppoeView />}
+            {activeNav === 'topology' && <TopologyView />}
+            {activeNav === 'alerts' && <AlertsView />}
+            {activeNav === 'admin' && <AdminView />}
+          </ErrorBoundary>
         </main>
 
         <footer className="hidden lg:flex px-6 py-3 border-t border-[#E9E2F0] dark:border-[#2B223D] bg-white/75 dark:bg-[#181226]/75 text-xs text-[#766B83] dark:text-[#9D8FB5] flex-wrap items-center justify-between gap-2">
@@ -817,7 +819,9 @@ export default function App() {
   if (isPortalPath) {
     return (
       <ToastProvider>
-        <CustomerPortalView />
+        <ErrorBoundary title="Terjadi Kesalahan di Portal Pelanggan">
+          <CustomerPortalView />
+        </ErrorBoundary>
       </ToastProvider>
     );
   }
@@ -825,7 +829,9 @@ export default function App() {
   return (
     <QueryClientProvider client={queryClient}>
       <ToastProvider>
-        <NetWatchWorkspace />
+        <ErrorBoundary title="Terjadi Kesalahan Aplikasi">
+          <NetWatchWorkspace />
+        </ErrorBoundary>
       </ToastProvider>
     </QueryClientProvider>
   );

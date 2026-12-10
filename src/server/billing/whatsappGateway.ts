@@ -452,6 +452,9 @@ export async function initWhatsAppAutoRestore(): Promise<void> {
 export async function dispatchViaAdapter(params: {
   phone: string;
   message: string;
+  metaTemplateName?: string;
+  metaTemplateLanguage?: string;
+  metaTemplateParams?: string[];
 }): Promise<WaSendResult> {
   const phone = normalizeWhatsappPhone(params.phone);
   if (!phone || phone.length < 9) {
@@ -460,7 +463,7 @@ export async function dispatchViaAdapter(params: {
 
   const session = await getWhatsAppSessionInfo();
 
-  // 1. WhatsApp Business Cloud API Adapter
+  // 1. WhatsApp Business Cloud API Adapter (Official Meta Graph API)
   if (session.provider === 'cloud_api') {
     const phoneIdRow = await db.queryOne<{ value: string }>(
       "SELECT value FROM system_settings WHERE key = 'wa_cloud_phone_id'"
@@ -477,6 +480,41 @@ export async function dispatchViaAdapter(params: {
       };
     }
 
+    const templateName = params.metaTemplateName?.trim() || '';
+    const templateLang = params.metaTemplateLanguage?.trim() || 'id';
+    const templateParams = Array.isArray(params.metaTemplateParams)
+      ? params.metaTemplateParams.map((p) => String(p ?? ''))
+      : [];
+
+    const payloadBody = templateName
+      ? {
+          messaging_product: 'whatsapp',
+          to: phone,
+          type: 'template',
+          template: {
+            name: templateName,
+            language: { code: templateLang },
+            components:
+              templateParams.length > 0
+                ? [
+                    {
+                      type: 'body',
+                      parameters: templateParams.map((textVal) => ({
+                        type: 'text',
+                        text: textVal,
+                      })),
+                    },
+                  ]
+                : [],
+          },
+        }
+      : {
+          messaging_product: 'whatsapp',
+          to: phone,
+          type: 'text',
+          text: { body: params.message },
+        };
+
     try {
       const resp = await fetch(`https://graph.facebook.com/v20.0/${encodeURIComponent(phoneId)}/messages`, {
         method: 'POST',
@@ -484,12 +522,7 @@ export async function dispatchViaAdapter(params: {
           Authorization: `Bearer ${token}`,
           'Content-Type': 'application/json',
         },
-        body: JSON.stringify({
-          messaging_product: 'whatsapp',
-          to: phone,
-          type: 'text',
-          text: { body: params.message },
-        }),
+        body: JSON.stringify(payloadBody),
       });
       const json = (await resp.json().catch(() => ({}))) as {
         messages?: Array<{ id?: string }>;
@@ -562,6 +595,7 @@ export async function dispatchViaAdapter(params: {
 export async function enqueueWhatsAppMessage(params: {
   customerId?: number | null;
   invoiceId?: number | null;
+  paymentId?: number | null;
   campaignId?: string;
   batchId?: string;
   idempotencyKey?: string;
@@ -574,6 +608,11 @@ export async function enqueueWhatsAppMessage(params: {
   delayMs?: number;
   preventDuplicateToday?: boolean;
   respectCooldown?: boolean;
+  respectOptIn?: boolean;
+  maxAttempts?: number;
+  metaTemplateName?: string;
+  metaTemplateLanguage?: string;
+  metaTemplateParams?: string[];
 }): Promise<{ queued: boolean; messageId?: number; skippedReason?: string }> {
   const phone = normalizeWhatsappPhone(params.phone);
   if (!phone) {
@@ -587,11 +626,51 @@ export async function enqueueWhatsAppMessage(params: {
       [idemKey]
     );
     if (idemExisting) {
-      return { queued: false, skippedReason: 'Idempotency key sudah tercatat' };
+      return { queued: false, messageId: idemExisting.id, skippedReason: 'Idempotency key sudah tercatat' };
     }
   }
 
   const dedupHash = buildDedupHash(phone, params.templateKey, params.messageBody);
+
+  // Enforce WhatsApp opt-in consent when customerId is provided
+  if (params.customerId && params.respectOptIn !== false) {
+    const custOpt = await db.queryOne<{ whatsapp_opt_in: number }>(
+      'SELECT COALESCE(whatsapp_opt_in, 1) as whatsapp_opt_in FROM customers WHERE id = $1',
+      [params.customerId]
+    );
+    if (custOpt && Number(custOpt.whatsapp_opt_in) === 0) {
+      const skipMsg = await db.run(
+        `INSERT INTO whatsapp_messages (
+          customer_id, invoice_id, payment_id, campaign_id, batch_id, idempotency_key,
+          recipient_phone, recipient_name, template_key, message_body, attachment_type,
+          status, error_message, dedup_hash, max_attempts, meta_template_name, cancelled_at
+        ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, 'cancelled', $12, $13, $14, $15, CURRENT_TIMESTAMP)`,
+        [
+          params.customerId ?? null,
+          params.invoiceId ?? null,
+          params.paymentId ?? null,
+          params.campaignId || '',
+          params.batchId || params.campaignId || '',
+          idemKey,
+          phone,
+          params.recipientName,
+          params.templateKey,
+          params.messageBody,
+          params.attachmentType || 'none',
+          'Dilewati: Pelanggan opt-out notifikasi WhatsApp',
+          dedupHash,
+          Math.max(1, Number(params.maxAttempts ?? 3)),
+          params.metaTemplateName || '',
+        ]
+      );
+      return {
+        queued: false,
+        messageId: skipMsg.lastInsertId,
+        skippedReason: 'Pelanggan opt-out dari notifikasi WhatsApp',
+      };
+    }
+  }
+
   if (params.preventDuplicateToday !== false) {
     const dup = await db.queryOne<{ id: number }>(
       `SELECT id FROM whatsapp_messages
@@ -625,15 +704,17 @@ export async function enqueueWhatsAppMessage(params: {
   }
 
   const effectiveDelay = Math.max(rateCfg.delay_per_message_ms, Number(params.delayMs || rateCfg.delay_per_message_ms));
+  const maxAttempts = Math.max(1, Number(params.maxAttempts ?? rateCfg.max_retries ?? 3));
   const msgRes = await db.run(
     `INSERT INTO whatsapp_messages (
-      customer_id, invoice_id, campaign_id, batch_id, idempotency_key,
+      customer_id, invoice_id, payment_id, campaign_id, batch_id, idempotency_key,
       recipient_phone, recipient_name, template_key, message_body, attachment_type,
-      status, dedup_hash, scheduled_at
-    ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, 'queued', $11, $12)`,
+      status, dedup_hash, scheduled_at, max_attempts, meta_template_name
+    ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, 'queued', $12, $13, $14, $15)`,
     [
       params.customerId ?? null,
       params.invoiceId ?? null,
+      params.paymentId ?? null,
       params.campaignId || '',
       params.batchId || params.campaignId || '',
       idemKey,
@@ -644,6 +725,8 @@ export async function enqueueWhatsAppMessage(params: {
       params.attachmentType || 'none',
       dedupHash,
       params.scheduledAt || null,
+      maxAttempts,
+      params.metaTemplateName || '',
     ]
   );
 
@@ -651,7 +734,12 @@ export async function enqueueWhatsAppMessage(params: {
     `INSERT INTO notification_queue (job_type, payload_json, status, delay_ms, batch_id, scheduled_at)
      VALUES ('whatsapp_send', $1, 'pending', $2, $3, $4)`,
     [
-      JSON.stringify({ messageId: msgRes.lastInsertId }),
+      JSON.stringify({
+        messageId: msgRes.lastInsertId,
+        metaTemplateName: params.metaTemplateName || '',
+        metaTemplateLanguage: params.metaTemplateLanguage || 'id',
+        metaTemplateParams: params.metaTemplateParams || [],
+      }),
       effectiveDelay,
       params.batchId || params.campaignId || '',
       params.scheduledAt || null,

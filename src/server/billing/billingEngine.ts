@@ -649,6 +649,170 @@ export async function isolateCustomerNow(params: {
   return { ok: execOk, details: execDetails, rolledBack };
 }
 
+function formatPaymentMethodLabel(method: string): string {
+  switch (method) {
+    case 'cash':
+      return 'Tunai';
+    case 'bank_transfer':
+      return 'Transfer Bank';
+    case 'qris':
+      return 'QRIS';
+    case 'va':
+      return 'Virtual Account';
+    default:
+      return 'Manual';
+  }
+}
+
+export async function enqueuePaymentConfirmationWhatsapp(params: {
+  paymentId: number;
+  actor?: string;
+}): Promise<{ queued: boolean; skippedReason?: string }> {
+  try {
+    const py = await db.queryOne<{
+      id: number;
+      payment_number: string;
+      customer_id: number;
+      payment_method: string;
+      amount: number;
+      total_paid: number;
+      paid_at: string;
+      status: string;
+      full_name: string;
+      whatsapp_number: string;
+      whatsapp_opt_in: number;
+      package_name: string | null;
+    }>(
+      `SELECT py.id, py.payment_number, py.customer_id, py.payment_method, py.amount, py.total_paid, py.paid_at, py.status,
+              c.full_name, c.whatsapp_number, COALESCE(c.whatsapp_opt_in, 1) as whatsapp_opt_in,
+              p.name as package_name
+       FROM payments py
+       JOIN customers c ON c.id = py.customer_id
+       LEFT JOIN customer_services cs ON cs.customer_id = c.id AND cs.is_active = 1
+       LEFT JOIN packages p ON p.id = cs.package_id
+       WHERE py.id = $1 AND py.is_deleted = 0`,
+      [params.paymentId]
+    );
+
+    if (!py) {
+      return { queued: false, skippedReason: 'Data pembayaran tidak ditemukan' };
+    }
+    if (py.status !== 'verified') {
+      return { queued: false, skippedReason: 'Pembayaran belum berstatus terverifikasi' };
+    }
+    if (!py.whatsapp_number?.trim()) {
+      return { queued: false, skippedReason: 'Nomor WhatsApp pelanggan kosong' };
+    }
+
+    const allocs = await db.query<{
+      invoice_id: number;
+      invoice_number: string;
+      billing_period: string;
+      remaining_amount: number;
+    }>(
+      `SELECT i.id as invoice_id, i.invoice_number, i.billing_period, i.remaining_amount
+       FROM payment_allocations pa
+       JOIN invoices i ON i.id = pa.invoice_id
+       WHERE pa.payment_id = $1
+       ORDER BY i.id ASC`,
+      [py.id]
+    );
+
+    const unpaidRow = await db.queryOne<{ total_remaining: number }>(
+      `SELECT COALESCE(SUM(remaining_amount), 0) as total_remaining
+       FROM invoices
+       WHERE customer_id = $1 AND is_deleted = 0 AND status IN ('unpaid', 'partial', 'overdue')`,
+      [py.customer_id]
+    );
+
+    const settings = await getBillingSettings();
+    const sysRows = await db.query<{ key: string; value: string }>(
+      `SELECT key, value FROM system_settings WHERE key IN ('wa_cloud_payment_template_name', 'wa_cloud_template_language')`
+    );
+    const sysMap = new Map(sysRows.map((r) => [r.key, r.value]));
+    const metaTemplateName = (sysMap.get('wa_cloud_payment_template_name') || '').trim();
+    const metaTemplateLanguage = (sysMap.get('wa_cloud_template_language') || 'id').trim() || 'id';
+
+    const tpl = await db.queryOne<{ content: string }>(
+      "SELECT content FROM whatsapp_templates WHERE template_key = 'payment'"
+    );
+
+    const invoiceNumberStr = allocs.length > 0 ? allocs.map((a) => a.invoice_number).join(', ') : py.payment_number;
+    const periodeStr =
+      allocs.length > 0
+        ? formatPeriodeLabel(allocs[0].billing_period)
+        : formatPeriodeLabel((py.paid_at || new Date().toISOString().slice(0, 10)).slice(0, 7));
+    const packageName = py.package_name || 'Layanan Internet';
+    const nominalStr = formatRupiahServer(py.total_paid);
+    const tanggalStr = formatTanggalIndonesiaServer(py.paid_at);
+    const metodeStr = formatPaymentMethodLabel(py.payment_method);
+    const remainingTotal =
+      allocs.length > 0
+        ? allocs.reduce((acc, a) => acc + Number(a.remaining_amount || 0), 0)
+        : Number(unpaidRow?.total_remaining || 0);
+    const sisaStr = formatRupiahServer(remainingTotal);
+    const businessName = settings.isp_name || 'Khalifa Network';
+    const businessContact = settings.isp_phone || settings.isp_email || '-';
+
+    const defaultTemplate = `Yth. {{nama_pelanggan}},
+
+Terima kasih, pembayaran layanan internet {{nama_bisnis}} Anda telah kami terima dan terverifikasi.
+
+Nomor Invoice: {{nomor_invoice}}
+Paket Layanan: {{nama_paket}}
+Periode: {{periode}}
+Nominal Bayar: {{jumlah_pembayaran}}
+Tanggal Bayar: {{tanggal_bayar}}
+Metode Bayar: {{metode_bayar}}
+Sisa Tagihan: {{sisa_tagihan}}
+Status: LUNAS
+
+Layanan Anda tetap aktif. Hubungi {{kontak_bisnis}} jika membutuhkan bantuan.`;
+
+    const msgBody = renderWaTemplate(tpl?.content || defaultTemplate, {
+      nama_pelanggan: py.full_name,
+      nomor_invoice: invoiceNumberStr,
+      nama_paket: packageName,
+      periode: periodeStr,
+      jumlah_pembayaran: nominalStr,
+      tanggal_bayar: tanggalStr,
+      metode_bayar: metodeStr,
+      sisa_tagihan: sisaStr,
+      nama_bisnis: businessName,
+      kontak_bisnis: businessContact,
+    });
+
+    const enq = await enqueueWhatsAppMessage({
+      customerId: py.customer_id,
+      invoiceId: allocs[0]?.invoice_id ?? null,
+      paymentId: py.id,
+      idempotencyKey: `payment_receipt:${py.id}`,
+      phone: py.whatsapp_number,
+      recipientName: py.full_name,
+      templateKey: 'payment',
+      messageBody: msgBody,
+      attachmentType: 'receipt_pdf',
+      preventDuplicateToday: false,
+      respectCooldown: false,
+      respectOptIn: true,
+      maxAttempts: 3,
+      metaTemplateName,
+      metaTemplateLanguage,
+      metaTemplateParams: metaTemplateName
+        ? [py.full_name, invoiceNumberStr, packageName, nominalStr, tanggalStr, metodeStr]
+        : [],
+    });
+
+    return { queued: enq.queued, skippedReason: enq.skippedReason };
+  } catch (err) {
+    console.warn('[WA Payment Confirmation] Gagal antrekan konfirmasi WA (transaksi pembayaran tetap aman):', err);
+    return {
+      queued: false,
+      skippedReason: err instanceof Error ? err.message : 'Gagal antrekan konfirmasi WhatsApp',
+    };
+  }
+}
+
 export async function recordAndVerifyPayment(params: {
   customerId: number;
   invoiceIds?: number[];
@@ -668,6 +832,7 @@ export async function recordAndVerifyPayment(params: {
   paymentNumber: string;
   allocatedInvoices: Array<{ invoiceId: number; invoiceNumber: string; allocated: number; remaining: number }>;
   unisolirResult: { unisolated: boolean; reason: string } | null;
+  waReceipt?: { queued: boolean; skippedReason?: string } | null;
   duplicate?: boolean;
 }> {
   const idemKey = params.idempotencyKey?.trim() || null;
@@ -789,47 +954,26 @@ export async function recordAndVerifyPayment(params: {
   });
 
   let unisolirResult: { unisolated: boolean; reason: string } | null = null;
+  let waReceiptResult: { queued: boolean; skippedReason?: string } | null = null;
   if (status === 'verified') {
-    const cust = await db.queryOne<{ full_name: string; whatsapp_number: string }>(
-      'SELECT full_name, whatsapp_number FROM customers WHERE id = $1',
-      [params.customerId]
-    );
-    if (cust?.whatsapp_number && txResult.allocatedInvoices.length > 0) {
-      const firstInv = txResult.allocatedInvoices[0];
-      const tpl = await db.queryOne<{ content: string }>(
-        "SELECT content FROM whatsapp_templates WHERE template_key = 'payment'"
-      );
-      if (tpl?.content) {
-        const msg = renderWaTemplate(tpl.content, {
-          nama_pelanggan: cust.full_name,
-          nomor_invoice: txResult.allocatedInvoices.map((i) => i.invoiceNumber).join(', '),
-          periode: formatPeriodeLabel(firstInv.period),
-          jumlah_pembayaran: formatRupiahServer(totalPaid),
-          sisa_tagihan: formatRupiahServer(
-            txResult.allocatedInvoices.reduce((acc, i) => acc + i.remaining, 0)
-          ),
-        });
-        await enqueueWhatsAppMessage({
-          customerId: params.customerId,
-          invoiceId: firstInv.invoiceId,
-          phone: cust.whatsapp_number,
-          recipientName: cust.full_name,
-          templateKey: 'payment',
-          messageBody: msg,
-          attachmentType: 'receipt_pdf',
-        });
-      }
-    }
-
+    waReceiptResult = await enqueuePaymentConfirmationWhatsapp({
+      paymentId: txResult.paymentId,
+      actor: params.actor,
+    });
     unisolirResult = await tryAutoUnisolateCustomer(params.customerId, params.actor, 'auto');
   }
 
-  emitBillingUpdate('billing:updated', { type: 'payment_recorded', paymentId: txResult.paymentId });
+  emitBillingUpdate('billing:updated', {
+    type: 'payment_recorded',
+    paymentId: txResult.paymentId,
+    waReceiptQueued: waReceiptResult?.queued ?? false,
+  });
   return {
     paymentId: txResult.paymentId,
     paymentNumber: payNum,
     allocatedInvoices: txResult.allocatedInvoices.map(({ period: _p, ...rest }) => rest),
     unisolirResult,
+    waReceipt: waReceiptResult,
   };
 }
 
@@ -1053,7 +1197,12 @@ async function processWhatsAppQueueTick(): Promise<void> {
     );
     if (!job) return;
 
-    const payload = JSON.parse(job.payload_json) as { messageId: number };
+    const payload = JSON.parse(job.payload_json) as {
+      messageId: number;
+      metaTemplateName?: string;
+      metaTemplateLanguage?: string;
+      metaTemplateParams?: string[];
+    };
     const msg = await db.queryOne<{
       id: number;
       recipient_phone: string;
@@ -1061,9 +1210,12 @@ async function processWhatsAppQueueTick(): Promise<void> {
       template_key: string;
       status: string;
       retry_count: number;
-    }>('SELECT id, recipient_phone, message_body, template_key, status, retry_count FROM whatsapp_messages WHERE id = $1', [
-      payload.messageId,
-    ]);
+      max_attempts: number | null;
+      meta_template_name: string | null;
+    }>(
+      'SELECT id, recipient_phone, message_body, template_key, status, retry_count, max_attempts, meta_template_name FROM whatsapp_messages WHERE id = $1',
+      [payload.messageId]
+    );
 
     if (!msg || msg.status === 'cancelled') {
       await db.run(
@@ -1073,8 +1225,9 @@ async function processWhatsAppQueueTick(): Promise<void> {
       return;
     }
 
-    // Allow portal OTP & direct manual tests outside bulk operational window
-    const bypassWindow = msg.template_key === 'portal_otp' || msg.template_key === 'manual';
+    // Allow transactional payment receipts, portal OTP & manual sends outside bulk promo window
+    const bypassWindow =
+      msg.template_key === 'portal_otp' || msg.template_key === 'manual' || msg.template_key === 'payment';
     if (!inSendWindow && !bypassWindow) {
       return;
     }
@@ -1088,6 +1241,9 @@ async function processWhatsAppQueueTick(): Promise<void> {
     const sendRes = await dispatchViaAdapter({
       phone: msg.recipient_phone,
       message: msg.message_body,
+      metaTemplateName: payload.metaTemplateName || msg.meta_template_name || undefined,
+      metaTemplateLanguage: payload.metaTemplateLanguage || 'id',
+      metaTemplateParams: Array.isArray(payload.metaTemplateParams) ? payload.metaTemplateParams : undefined,
     });
 
     if (sendRes.ok) {
@@ -1104,12 +1260,13 @@ async function processWhatsAppQueueTick(): Promise<void> {
       );
     } else {
       const nextAttempts = Number(job.attempts || 0) + 1;
+      const effectiveMaxRetries = Math.max(0, Number(msg.max_attempts ?? rateCfg.max_retries ?? 3));
       const errText = sendRes.error || 'Gagal mengirim pesan';
-      if (nextAttempts <= rateCfg.max_retries) {
+      if (nextAttempts <= effectiveMaxRetries) {
         const nextRetryIso = new Date(Date.now() + rateCfg.retry_delay_sec * 1000).toISOString();
         await db.run(
           `UPDATE whatsapp_messages SET status = 'queued', error_message = $1, retry_count = $2, next_retry_at = $3 WHERE id = $4`,
-          [`Menunggu retry (${nextAttempts}/${rateCfg.max_retries}): ${errText}`, nextAttempts, nextRetryIso, msg.id]
+          [`Menunggu retry (${nextAttempts}/${effectiveMaxRetries}): ${errText}`, nextAttempts, nextRetryIso, msg.id]
         );
         await db.run(
           `UPDATE notification_queue SET status = 'pending', attempts = $1, last_error = $2, scheduled_at = $3, updated_at = CURRENT_TIMESTAMP WHERE id = $4`,

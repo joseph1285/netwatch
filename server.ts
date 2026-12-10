@@ -25,6 +25,7 @@ import systemUpdateRoutes from './src/server/routes/systemUpdate.ts';
 import fiberRoutes, { fiberTileProxyRouter } from './src/server/routes/fiber.ts';
 import genieacsRoutes from './src/server/routes/genieacs.ts';
 import portalRoutes from './src/server/routes/portal.ts';
+import dashboardWidgetsRoutes from './src/server/routes/dashboardWidgets.ts';
 import { startBillingWorkers } from './src/server/billing/billingEngine.ts';
 import { initWhatsAppAutoRestore } from './src/server/billing/whatsappGateway.ts';
 
@@ -114,6 +115,7 @@ async function bootstrap(): Promise<void> {
   app.use('/api', wrapRouterAsync(systemUpdateRoutes));
   app.use('/api', wrapRouterAsync(fiberRoutes));
   app.use('/api', wrapRouterAsync(genieacsRoutes));
+  app.use('/api', wrapRouterAsync(dashboardWidgetsRoutes));
 
   // Ensure unmatched /api/* and async route errors always return JSON instead of HTML
   app.use('/api', (_req, res) => {

@@ -524,6 +524,16 @@ export function initBillingSqliteTables(sqliteDb: DatabaseSync): void {
       used_at TEXT,
       created_at TEXT NOT NULL DEFAULT (datetime('now'))
     );
+
+    CREATE TABLE IF NOT EXISTS dashboard_widget_preferences (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      dashboard_key TEXT NOT NULL,
+      config_json TEXT NOT NULL DEFAULT '[]',
+      updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+      UNIQUE(user_id, dashboard_key)
+    );
+    CREATE INDEX IF NOT EXISTS idx_dashboard_widgets_user ON dashboard_widget_preferences(user_id, dashboard_key);
   `);
 
   const ensureCol = (table: string, col: string, def: string) => {
@@ -547,11 +557,17 @@ export function initBillingSqliteTables(sqliteDb: DatabaseSync): void {
   ensureCol('customers', 'portal_pin_hash', "TEXT NOT NULL DEFAULT ''");
   ensureCol('customers', 'portal_failed_attempts', 'INTEGER NOT NULL DEFAULT 0');
   ensureCol('customers', 'portal_locked_until', 'TEXT');
+  ensureCol('customers', 'whatsapp_opt_in', 'INTEGER NOT NULL DEFAULT 1');
+  ensureCol('customers', 'whatsapp_opted_out_at', 'TEXT');
   ensureCol('whatsapp_messages', 'batch_id', "TEXT NOT NULL DEFAULT ''");
   ensureCol('whatsapp_messages', 'idempotency_key', 'TEXT');
   ensureCol('whatsapp_messages', 'next_retry_at', 'TEXT');
   ensureCol('whatsapp_messages', 'cancelled_at', 'TEXT');
+  ensureCol('whatsapp_messages', 'payment_id', 'INTEGER REFERENCES payments(id) ON DELETE SET NULL');
+  ensureCol('whatsapp_messages', 'max_attempts', 'INTEGER NOT NULL DEFAULT 3');
+  ensureCol('whatsapp_messages', 'meta_template_name', "TEXT NOT NULL DEFAULT ''");
   sqliteDb.exec('CREATE INDEX IF NOT EXISTS idx_wa_messages_idempotency ON whatsapp_messages(idempotency_key);');
+  sqliteDb.exec('CREATE INDEX IF NOT EXISTS idx_wa_messages_payment ON whatsapp_messages(payment_id);');
 
   // GenieACS enhanced config, device telemetry, ODC/ODP mapping & activity history
   ensureCol('genieacs_config', 'auth_method', "TEXT NOT NULL DEFAULT 'none'");
@@ -776,16 +792,20 @@ Jika sudah membayar, abaikan pesan ini atau hubungi admin Khalifa Network.`,
     [
       'payment',
       'Notifikasi Konfirmasi Pembayaran',
-      `Halo {{nama_pelanggan}},
+      `Yth. {{nama_pelanggan}},
 
-Pembayaran internet Anda telah berhasil kami terima.
+Terima kasih, pembayaran layanan internet {{nama_bisnis}} Anda telah kami terima dan terverifikasi.
 
-Nomor invoice: {{nomor_invoice}}
+Nomor Invoice: {{nomor_invoice}}
+Paket Layanan: {{nama_paket}}
 Periode: {{periode}}
-Jumlah pembayaran: {{jumlah_pembayaran}}
-Sisa tagihan: {{sisa_tagihan}}
+Nominal Bayar: {{jumlah_pembayaran}}
+Tanggal Bayar: {{tanggal_bayar}}
+Metode Bayar: {{metode_bayar}}
+Sisa Tagihan: {{sisa_tagihan}}
+Status: LUNAS
 
-Terima kasih atas pembayaran Anda.`,
+Layanan Anda tetap aktif. Hubungi {{kontak_bisnis}} jika membutuhkan bantuan.`,
     ],
     [
       'unisolir',
@@ -816,12 +836,31 @@ Terima kasih atas pengertian Anda.`,
     ],
   ];
 
+  const LEGACY_PAYMENT_TPL = `Halo {{nama_pelanggan}},
+
+Pembayaran internet Anda telah berhasil kami terima.
+
+Nomor invoice: {{nomor_invoice}}
+Periode: {{periode}}
+Jumlah pembayaran: {{jumlah_pembayaran}}
+Sisa tagihan: {{sisa_tagihan}}
+
+Terima kasih atas pembayaran Anda.`;
+
   for (const [key, title, content] of templates) {
-    const exists = await db.queryOne('SELECT id FROM whatsapp_templates WHERE template_key = $1', [key]);
+    const exists = await db.queryOne<{ id: number; content: string }>(
+      'SELECT id, content FROM whatsapp_templates WHERE template_key = $1',
+      [key]
+    );
     if (!exists) {
       await db.run(
         'INSERT INTO whatsapp_templates (template_key, title, content) VALUES ($1, $2, $3)',
         [key, title, content]
+      );
+    } else if (key === 'payment' && exists.content.trim() === LEGACY_PAYMENT_TPL.trim()) {
+      await db.run(
+        'UPDATE whatsapp_templates SET content = $1, updated_at = CURRENT_TIMESTAMP WHERE id = $2',
+        [content, exists.id]
       );
     }
   }
@@ -835,6 +874,8 @@ Terima kasih atas pengertian Anda.`,
     ['radius_nas_identifier', 'khalifa-nas', 'NAS Identifier FreeRADIUS'],
     ['wa_cloud_phone_id', '', 'WhatsApp Business Cloud API Phone Number ID'],
     ['wa_cloud_token_enc', '', 'Encrypted WhatsApp Business Cloud API Access Token'],
+    ['wa_cloud_payment_template_name', '', 'Nama Template Resmi Meta Cloud API untuk konfirmasi pembayaran (opsional)'],
+    ['wa_cloud_template_language', 'id', 'Kode bahasa template Meta Cloud API (contoh: id / en_US)'],
     ['wa_baileys_bridge_url', '', 'Opsional HTTP bridge eksternal Baileys'],
     ['app_update_repo_url', process.env.APP_UPDATE_REPO_URL || 'https://github.com/joseph1285/netwatch.git', 'Git repository URL untuk update aplikasi'],
     ['app_update_branch', process.env.APP_UPDATE_BRANCH || 'main', 'Git branch untuk update aplikasi'],

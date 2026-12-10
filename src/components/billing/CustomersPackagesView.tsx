@@ -10,6 +10,7 @@ import {
   EyeOff,
   KeyRound,
   Lock,
+  MapPin,
   Plus,
   ShieldAlert,
   Trash2,
@@ -38,6 +39,7 @@ import {
 } from '../ui';
 import { BillingStatusBadge } from './BillingStatus';
 import { useBranding } from '../../lib/useBranding';
+import { isValidCoordinatePair, MapCoordinatePickerModal } from '../MapCoordinatePickerModal';
 
 interface PackageItem {
   id: number;
@@ -96,6 +98,8 @@ interface CustomerRow {
   package_price: number | null;
   router_name: string | null;
   total_unpaid: number;
+  whatsapp_opt_in?: number | boolean;
+  whatsapp_opted_out_at?: string | null;
 }
 
 interface RouterRow {
@@ -212,6 +216,13 @@ export function CustomersPackagesView({
       void queryClient.invalidateQueries({ queryKey: ['billing-packages'] });
       void queryClient.invalidateQueries({ queryKey: ['billing-packages-view'] });
     },
+    onError: (err) => {
+      toast({
+        title: 'Gagal menyimpan paket internet',
+        description: err instanceof Error ? err.message : 'Terjadi kesalahan server',
+        variant: 'error',
+      });
+    },
   });
 
   const deleteOrArchivePkgMutation = useMutation({
@@ -225,6 +236,13 @@ export function CustomersPackagesView({
       void queryClient.invalidateQueries({ queryKey: ['billing-packages'] });
       void queryClient.invalidateQueries({ queryKey: ['billing-packages-view'] });
     },
+    onError: (err) => {
+      toast({
+        title: 'Gagal menghapus / mengarsipkan paket',
+        description: err instanceof Error ? err.message : 'Terjadi kesalahan server',
+        variant: 'error',
+      });
+    },
   });
 
   const restorePkgMutation = useMutation({
@@ -233,6 +251,13 @@ export function CustomersPackagesView({
       toast({ title: 'Paket internet diaktifkan kembali dari arsip', variant: 'success' });
       void queryClient.invalidateQueries({ queryKey: ['billing-packages'] });
       void queryClient.invalidateQueries({ queryKey: ['billing-packages-view'] });
+    },
+    onError: (err) => {
+      toast({
+        title: 'Gagal memulihkan paket',
+        description: err instanceof Error ? err.message : 'Terjadi kesalahan server',
+        variant: 'error',
+      });
     },
   });
 
@@ -301,19 +326,29 @@ export function CustomersPackagesView({
     ip_address: '',
     price_override: '',
     package_change_reason: '',
+    whatsapp_opt_in: true,
   };
   const [custForm, setCustForm] = useState(emptyCustomerForm);
   const [formError, setFormError] = useState('');
+  const [mapPickerOpen, setMapPickerOpen] = useState(false);
 
   const saveCustomerMutation = useMutation({
-    mutationFn: () => {
+    mutationFn: async () => {
+      const hasLat = custForm.latitude.trim() !== '';
+      const hasLng = custForm.longitude.trim() !== '';
+      if (hasLat || hasLng) {
+        const check = isValidCoordinatePair(custForm.latitude, custForm.longitude);
+        if (!check.valid) {
+          throw new Error(check.error || 'Koordinat Latitude/Longitude tidak valid');
+        }
+      }
       const payload = {
         ...custForm,
         package_id: custForm.package_id ? Number(custForm.package_id) : null,
         router_id: custForm.router_id ? Number(custForm.router_id) : null,
         odp_id: custForm.odp_id ? Number(custForm.odp_id) : null,
-        latitude: custForm.latitude === '' ? null : Number(custForm.latitude),
-        longitude: custForm.longitude === '' ? null : Number(custForm.longitude),
+        latitude: !hasLat ? null : Number(custForm.latitude),
+        longitude: !hasLng ? null : Number(custForm.longitude),
         price_override: custForm.price_override === '' ? null : Number(custForm.price_override),
       };
       return custForm.id
@@ -352,6 +387,13 @@ export function CustomersPackagesView({
       void queryClient.invalidateQueries({ queryKey: ['billing-dashboard'] });
       void queryClient.invalidateQueries({ queryKey: ['billing-dashboard-cust-kpi'] });
     },
+    onError: (err) => {
+      toast({
+        title: 'Gagal menghapus pelanggan',
+        description: err instanceof Error ? err.message : 'Terjadi kesalahan server',
+        variant: 'error',
+      });
+    },
   });
 
   const isolirActionMutation = useMutation({
@@ -369,6 +411,36 @@ export function CustomersPackagesView({
       void queryClient.invalidateQueries({ queryKey: ['billing-customer-detail'] });
       void queryClient.invalidateQueries({ queryKey: ['billing-dashboard'] });
       void queryClient.invalidateQueries({ queryKey: ['billing-dashboard-cust-kpi'] });
+    },
+    onError: (err) => {
+      toast({
+        title: 'Gagal mengubah status isolir pelanggan',
+        description: err instanceof Error ? err.message : 'Terjadi kesalahan server',
+        variant: 'error',
+      });
+    },
+  });
+
+  const toggleWhatsappOptInMutation = useMutation({
+    mutationFn: ({ id, whatsapp_opt_in }: { id: number; whatsapp_opt_in: boolean }) =>
+      apiFetch<{ ok: boolean; whatsapp_opt_in: boolean }>(`/api/billing/customers/${id}/whatsapp-opt-in`, {
+        method: 'PATCH',
+        body: JSON.stringify({ whatsapp_opt_in }),
+      }),
+    onSuccess: (res) => {
+      toast({
+        title: res.whatsapp_opt_in ? 'Notifikasi WhatsApp diaktifkan' : 'Pelanggan opt-out notifikasi WhatsApp',
+        variant: res.whatsapp_opt_in ? 'success' : 'info',
+      });
+      void queryClient.invalidateQueries({ queryKey: ['billing-customer-detail'] });
+      void queryClient.invalidateQueries({ queryKey: ['billing-customers'] });
+    },
+    onError: (err) => {
+      toast({
+        title: 'Gagal mengubah preferensi WhatsApp',
+        description: err instanceof Error ? err.message : 'Terjadi kesalahan server',
+        variant: 'error',
+      });
     },
   });
 
@@ -458,62 +530,78 @@ export function CustomersPackagesView({
       setRevealedPassword(null);
       return;
     }
-    const res = await apiFetch<{ password: string }>(`/api/billing/customers/${id}/reveal-password`, {
-      method: 'POST',
-    });
-    setRevealedPassword(res.password || '(kosong)');
+    try {
+      const res = await apiFetch<{ password: string }>(`/api/billing/customers/${id}/reveal-password`, {
+        method: 'POST',
+      });
+      setRevealedPassword(res.password || '(kosong)');
+    } catch (err) {
+      toast({
+        title: 'Gagal menampilkan password PPPoE',
+        description: err instanceof Error ? err.message : 'Terjadi kesalahan server',
+        variant: 'error',
+      });
+    }
   };
 
   const handleExportCustomers = async (format: 'xlsx-all' | 'xlsx-filtered' | 'csv') => {
-    if (format === 'csv') {
-      const rows = await apiFetch<Record<string, unknown>[]>('/api/billing/customers/export');
-      const formatted = rows.map((r) => ({
-        'ID Pelanggan': r.customer_code,
-        'Nama Lengkap': r.full_name,
-        Wilayah: r.area,
-        WhatsApp: r.whatsapp_number,
-        Alamat: r.address,
-        Paket: r.package_name,
-        Harga: r.package_price,
-        'Username PPPoE': r.pppoe_username,
-        'IP Address': r.ip_address,
-        'MAC Address': r.mac_address,
-        'Tgl Pasang': r.installation_date,
-        'Tgl Jatuh Tempo': r.due_day,
-        Status: r.status,
-        Pembayaran: r.payment_status,
-      }));
-      exportRowsToCsv('pelanggan-khalifa-network.csv', formatted);
-      toast({ title: 'CSV pelanggan diunduh', variant: 'success' });
-      return;
-    }
+    try {
+      if (format === 'csv') {
+        const rows = await apiFetch<Record<string, unknown>[]>('/api/billing/customers/export');
+        const formatted = rows.map((r) => ({
+          'ID Pelanggan': r.customer_code,
+          'Nama Lengkap': r.full_name,
+          Wilayah: r.area,
+          WhatsApp: r.whatsapp_number,
+          Alamat: r.address,
+          Paket: r.package_name,
+          Harga: r.package_price,
+          'Username PPPoE': r.pppoe_username,
+          'IP Address': r.ip_address,
+          'MAC Address': r.mac_address,
+          'Tgl Pasang': r.installation_date,
+          'Tgl Jatuh Tempo': r.due_day,
+          Status: r.status,
+          Pembayaran: r.payment_status,
+        }));
+        exportRowsToCsv('pelanggan-khalifa-network.csv', formatted);
+        toast({ title: 'CSV pelanggan diunduh', variant: 'success' });
+        return;
+      }
 
-    const qs = new URLSearchParams({
-      scope: format === 'xlsx-filtered' ? 'filtered' : 'all',
-    });
-    if (format === 'xlsx-filtered') {
-      if (search) qs.set('search', search);
-      if (filterArea && filterArea !== 'all') qs.set('area', filterArea);
-      if (filterPkg) qs.set('packageId', filterPkg);
-      if (filterPayment && filterPayment !== 'all') qs.set('paymentStatus', filterPayment);
-      if (filterConn && filterConn !== 'all') qs.set('connectionStatus', filterConn);
-    }
+      const qs = new URLSearchParams({
+        scope: format === 'xlsx-filtered' ? 'filtered' : 'all',
+      });
+      if (format === 'xlsx-filtered') {
+        if (search) qs.set('search', search);
+        if (filterArea && filterArea !== 'all') qs.set('area', filterArea);
+        if (filterPkg) qs.set('packageId', filterPkg);
+        if (filterPayment && filterPayment !== 'all') qs.set('paymentStatus', filterPayment);
+        if (filterConn && filterConn !== 'all') qs.set('connectionStatus', filterConn);
+      }
 
-    const token = useAppStore.getState().token;
-    const resp = await fetch(`/api/billing/customers/export-xlsx?${qs.toString()}`, {
-      headers: token ? { Authorization: `Bearer ${token}` } : {},
-    });
-    if (!resp.ok) {
-      throw new Error('Gagal mengunduh file Excel (.xlsx)');
+      const token = useAppStore.getState().token;
+      const resp = await fetch(`/api/billing/customers/export-xlsx?${qs.toString()}`, {
+        headers: token ? { Authorization: `Bearer ${token}` } : {},
+      });
+      if (!resp.ok) {
+        throw new Error('Gagal mengunduh file Excel (.xlsx)');
+      }
+      const blob = await resp.blob();
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `daftar-pelanggan-${new Date().toISOString().slice(0, 10)}.xlsx`;
+      a.click();
+      URL.revokeObjectURL(url);
+      toast({ title: 'File Excel (.xlsx) diunduh', variant: 'success' });
+    } catch (err) {
+      toast({
+        title: 'Gagal mengekspor data pelanggan',
+        description: err instanceof Error ? err.message : 'Terjadi kesalahan saat ekspor',
+        variant: 'error',
+      });
     }
-    const blob = await resp.blob();
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `daftar-pelanggan-${new Date().toISOString().slice(0, 10)}.xlsx`;
-    a.click();
-    URL.revokeObjectURL(url);
-    toast({ title: 'File Excel (.xlsx) diunduh', variant: 'success' });
   };
 
   const handleImportFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -997,6 +1085,15 @@ export function CustomersPackagesView({
                 placeholder="106.275961"
               />
             </div>
+            <div className="md:col-span-2 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[#E9E2F0] dark:border-[#2C2240] bg-[#FAF8FD] dark:bg-[#1E1730] px-3.5 py-2.5">
+              <div className="text-[11px] text-[#766B83] dark:text-slate-400">
+                Cari alamat di peta atau geser pin marker untuk mengisi Latitude &amp; Longitude otomatis.
+              </div>
+              <Button type="button" variant="secondary" size="sm" onClick={() => setMapPickerOpen(true)}>
+                <MapPin className="h-3.5 w-3.5 text-[#9333EA]" />
+                Cari Lokasi di Maps
+              </Button>
+            </div>
             <div>
               <label className="block mb-1 font-semibold">Koordinat (Opsional Lat, Lng)</label>
               <Input
@@ -1181,6 +1278,15 @@ export function CustomersPackagesView({
                 />
                 <span>Pelanggan Gratis / Khusus (Tidak ditagih otomatis)</span>
               </label>
+              <label className="inline-flex items-center gap-2 cursor-pointer">
+                <input
+                  type="checkbox"
+                  className="accent-[#9333EA]"
+                  checked={custForm.whatsapp_opt_in}
+                  onChange={(e) => setCustForm({ ...custForm, whatsapp_opt_in: e.target.checked })}
+                />
+                <span>Izinkan notifikasi WhatsApp otomatis (tagihan, kwitansi &amp; pengingat)</span>
+              </label>
             </div>
           </div>
 
@@ -1194,6 +1300,23 @@ export function CustomersPackagesView({
             </Button>
           </div>
         </Panel>
+
+        <MapCoordinatePickerModal
+          open={mapPickerOpen}
+          onClose={() => setMapPickerOpen(false)}
+          title="Cari Lokasi Pemasangan Pelanggan di Maps"
+          initialLat={custForm.latitude}
+          initialLng={custForm.longitude}
+          initialQuery={custForm.address || custForm.area}
+          onConfirm={({ lat, lng }) =>
+            setCustForm((prev) => ({
+              ...prev,
+              latitude: lat,
+              longitude: lng,
+              coordinates: `${lat}, ${lng}`,
+            }))
+          }
+        />
       </div>
     );
   }
@@ -1282,6 +1405,7 @@ export function CustomersPackagesView({
                       ip_address: cust.ip_address || '',
                       price_override: cust.price_override !== null ? String(cust.price_override) : '',
                       package_change_reason: '',
+                      whatsapp_opt_in: cust.whatsapp_opt_in !== 0 && cust.whatsapp_opt_in !== false,
                     });
                     setEditingCustomerId(cust.id);
                   }}
@@ -1305,6 +1429,33 @@ export function CustomersPackagesView({
                 <div><span className="text-[#766B83] dark:text-slate-400">Status Pembayaran:</span> <BillingStatusBadge status={cust.payment_status} /></div>
                 <div><span className="text-[#766B83] dark:text-slate-400">Status Koneksi:</span> <BillingStatusBadge status={cust.connection_status} /></div>
                 <div><span className="text-[#766B83] dark:text-slate-400">WhatsApp:</span> <span className="font-mono">{cust.whatsapp_number || '-'}</span></div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="text-[#766B83] dark:text-slate-400">Notifikasi WhatsApp:</span>
+                  {cust.whatsapp_opt_in === 0 || cust.whatsapp_opt_in === false ? (
+                    <span className="inline-flex items-center gap-1 rounded-md bg-rose-50 dark:bg-rose-950/40 text-[#DC2626] dark:text-rose-300 px-2 py-0.5 font-semibold">
+                      Opt-Out (Nonaktif)
+                    </span>
+                  ) : (
+                    <span className="inline-flex items-center gap-1 rounded-md bg-emerald-50 dark:bg-emerald-950/40 text-[#16A34A] dark:text-emerald-300 px-2 py-0.5 font-semibold">
+                      Opt-In Aktif
+                    </span>
+                  )}
+                  {canWriteCustomers && (
+                    <button
+                      type="button"
+                      disabled={toggleWhatsappOptInMutation.isPending}
+                      onClick={() =>
+                        toggleWhatsappOptInMutation.mutate({
+                          id: cust.id,
+                          whatsapp_opt_in: cust.whatsapp_opt_in === 0 || cust.whatsapp_opt_in === false,
+                        })
+                      }
+                      className="text-[#9333EA] dark:text-[#C084FC] hover:underline font-semibold cursor-pointer disabled:opacity-50"
+                    >
+                      {cust.whatsapp_opt_in === 0 || cust.whatsapp_opt_in === false ? 'Aktifkan Opt-In' : 'Set Opt-Out'}
+                    </button>
+                  )}
+                </div>
                 <div><span className="text-[#766B83] dark:text-slate-400">Alamat:</span> {cust.address || '-'}</div>
                 <div><span className="text-[#766B83] dark:text-slate-400">ODP / Port:</span> <span className="font-mono">{cust.odp_code ? `${cust.odp_code} (${cust.ont_port || '-'})` : '-'}</span></div>
                 <div><span className="text-[#766B83] dark:text-slate-400">Koordinat:</span> <span className="font-mono">{cust.latitude && cust.longitude ? `${cust.latitude}, ${cust.longitude}` : cust.coordinates || '-'}</span></div>

@@ -211,7 +211,13 @@ export function BillingSettingsSuiteView({ section }: { section: SettingsSection
           baileys_installed: boolean;
           has_saved_creds?: boolean;
         };
-        config: { wa_cloud_phone_id: string; wa_baileys_bridge_url: string; has_cloud_token: boolean };
+        config: {
+          wa_cloud_phone_id: string;
+          wa_baileys_bridge_url: string;
+          has_cloud_token: boolean;
+          wa_cloud_payment_template_name?: string;
+          wa_cloud_template_language?: string;
+        };
       }>('/api/billing/whatsapp/session'),
     enabled: section === 'whatsapp',
     refetchInterval: section === 'whatsapp' ? 3500 : false,
@@ -230,6 +236,8 @@ export function BillingSettingsSuiteView({ section }: { section: SettingsSection
     auto_reconnect: true,
     wa_cloud_phone_id: '',
     wa_cloud_token: '',
+    wa_cloud_payment_template_name: '',
+    wa_cloud_template_language: 'id',
     wa_baileys_bridge_url: '',
   });
   useEffect(() => {
@@ -241,6 +249,8 @@ export function BillingSettingsSuiteView({ section }: { section: SettingsSection
         phone_number: waData.session.phone_number,
         auto_reconnect: waData.session.auto_reconnect,
         wa_cloud_phone_id: waData.config.wa_cloud_phone_id,
+        wa_cloud_payment_template_name: waData.config.wa_cloud_payment_template_name || '',
+        wa_cloud_template_language: waData.config.wa_cloud_template_language || 'id',
         wa_baileys_bridge_url: waData.config.wa_baileys_bridge_url,
       }));
     }
@@ -595,6 +605,27 @@ export function BillingSettingsSuiteView({ section }: { section: SettingsSection
                   <div>
                     <label className="block mb-1 font-medium">Access Token Cloud API {waData?.config.has_cloud_token ? '(Sudah tersimpan terenkripsi)' : ''}</label>
                     <Input type="password" value={waForm.wa_cloud_token} onChange={(e) => setWaForm({ ...waForm, wa_cloud_token: e.target.value })} placeholder="Bearer token..." />
+                  </div>
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                      <label className="block mb-1 font-medium">Nama Template Pembayaran Meta Cloud API (Opsional)</label>
+                      <Input
+                        value={waForm.wa_cloud_payment_template_name}
+                        onChange={(e) => setWaForm({ ...waForm, wa_cloud_payment_template_name: e.target.value })}
+                        placeholder="misal: konfirmasi_pembayaran_isp"
+                      />
+                    </div>
+                    <div>
+                      <label className="block mb-1 font-medium">Kode Bahasa Template</label>
+                      <Input
+                        value={waForm.wa_cloud_template_language}
+                        onChange={(e) => setWaForm({ ...waForm, wa_cloud_template_language: e.target.value })}
+                        placeholder="id"
+                      />
+                    </div>
+                  </div>
+                  <div className="text-[11px] text-[#766B83] dark:text-slate-400">
+                    Jika nama template Meta diisi, sistem mengirim konfirmasi pembayaran via <span className="font-mono">type: template</span> (Utility) dengan 6 parameter: nama pelanggan, no. invoice, paket, nominal, tanggal, metode bayar.
                   </div>
                 </>
               )}

@@ -204,6 +204,16 @@ class NetWatchDatabase {
         const enhSql = fs.readFileSync(enhMigrationPath, 'utf8');
         await this.pgPool.query(enhSql);
       }
+      const genieMigrationPath = path.resolve(process.cwd(), 'db/migrations/004_genieacs_complete.sql');
+      if (fs.existsSync(genieMigrationPath)) {
+        const genieSql = fs.readFileSync(genieMigrationPath, 'utf8');
+        await this.pgPool.query(genieSql);
+      }
+      const widgetWaMigrationPath = path.resolve(process.cwd(), 'db/migrations/005_widgets_and_wa_compliance.sql');
+      if (fs.existsSync(widgetWaMigrationPath)) {
+        const widgetWaSql = fs.readFileSync(widgetWaMigrationPath, 'utf8');
+        await this.pgPool.query(widgetWaSql);
+      }
     } else if (this.sqliteDb) {
       this.sqliteDb.exec(`
         CREATE TABLE IF NOT EXISTS users (

@@ -123,6 +123,13 @@ export function InvoicesView() {
       void queryClient.invalidateQueries({ queryKey: ['billing-invoices'] });
       void queryClient.invalidateQueries({ queryKey: ['billing-dashboard'] });
     },
+    onError: (err) => {
+      toast({
+        title: 'Gagal membuat invoice',
+        description: err instanceof Error ? err.message : 'Terjadi kesalahan server',
+        variant: 'error',
+      });
+    },
   });
 
   const cancelMutation = useMutation({
@@ -133,6 +140,13 @@ export function InvoicesView() {
       void queryClient.invalidateQueries({ queryKey: ['billing-invoices'] });
       void queryClient.invalidateQueries({ queryKey: ['billing-invoice-detail'] });
       void queryClient.invalidateQueries({ queryKey: ['billing-dashboard'] });
+    },
+    onError: (err) => {
+      toast({
+        title: 'Gagal membatalkan invoice',
+        description: err instanceof Error ? err.message : 'Terjadi kesalahan server',
+        variant: 'error',
+      });
     },
   });
 
@@ -158,23 +172,38 @@ export function InvoicesView() {
         variant: res.queued ? 'success' : 'warning',
       });
     },
+    onError: (err) => {
+      toast({
+        title: 'Gagal mengirim notifikasi WhatsApp',
+        description: err instanceof Error ? err.message : 'Terjadi kesalahan server',
+        variant: 'error',
+      });
+    },
   });
 
   const handleDownloadPdfById = async (id: number) => {
-    const data = await apiFetch<{
-      invoice: InvoiceRow;
-      items: Array<{ description: string; qty: number; unit_price: number; total_price: number }>;
-      company: { isp_name: string; isp_address: string; isp_phone: string; isp_email: string; isp_logo_data_url?: string };
-    }>(`/api/billing/invoices/${id}`);
-    generateInvoicePdf({
-      invoice: {
-        ...data.invoice,
-        customer_address: data.invoice.customer_address || '-',
-        customer_area: data.invoice.customer_area || '-',
-      },
-      items: data.items,
-      company: data.company,
-    });
+    try {
+      const data = await apiFetch<{
+        invoice: InvoiceRow;
+        items: Array<{ description: string; qty: number; unit_price: number; total_price: number }>;
+        company: { isp_name: string; isp_address: string; isp_phone: string; isp_email: string; isp_logo_data_url?: string };
+      }>(`/api/billing/invoices/${id}`);
+      generateInvoicePdf({
+        invoice: {
+          ...data.invoice,
+          customer_address: data.invoice.customer_address || '-',
+          customer_area: data.invoice.customer_area || '-',
+        },
+        items: data.items,
+        company: data.company,
+      });
+    } catch (err) {
+      toast({
+        title: 'Gagal mengunduh PDF invoice',
+        description: err instanceof Error ? err.message : 'Data invoice gagal diambil',
+        variant: 'error',
+      });
+    }
   };
 
   if (selectedInvoiceId !== null) {

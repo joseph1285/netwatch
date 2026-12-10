@@ -19,7 +19,7 @@ router.use(requireAuth);
 router.get('/billing/whatsapp/session', requirePermission('whatsapp:send'), async (_req, res) => {
   const session = await getWhatsAppSessionInfo();
   const sysRows = await db.query<{ key: string; value: string }>(
-    `SELECT key, value FROM system_settings WHERE key IN ('wa_cloud_phone_id', 'wa_baileys_bridge_url', 'wa_cloud_token_enc')`
+    `SELECT key, value FROM system_settings WHERE key IN ('wa_cloud_phone_id', 'wa_baileys_bridge_url', 'wa_cloud_token_enc', 'wa_cloud_payment_template_name', 'wa_cloud_template_language')`
   );
   const map = new Map(sysRows.map((r) => [r.key, r.value]));
   res.json({
@@ -28,6 +28,8 @@ router.get('/billing/whatsapp/session', requirePermission('whatsapp:send'), asyn
       wa_cloud_phone_id: map.get('wa_cloud_phone_id') || '',
       wa_baileys_bridge_url: map.get('wa_baileys_bridge_url') || '',
       has_cloud_token: Boolean(map.get('wa_cloud_token_enc')),
+      wa_cloud_payment_template_name: map.get('wa_cloud_payment_template_name') || '',
+      wa_cloud_template_language: map.get('wa_cloud_template_language') || 'id',
     },
   });
 });
@@ -60,6 +62,18 @@ router.put('/billing/whatsapp/session', requirePermission('settings:manage'), as
     await db.run(
       `UPDATE system_settings SET value = $1, updated_at = CURRENT_TIMESTAMP WHERE key = 'wa_baileys_bridge_url'`,
       [String(b.wa_baileys_bridge_url || '').trim()]
+    );
+  }
+  if (b.wa_cloud_payment_template_name !== undefined) {
+    await db.run(
+      `UPDATE system_settings SET value = $1, updated_at = CURRENT_TIMESTAMP WHERE key = 'wa_cloud_payment_template_name'`,
+      [String(b.wa_cloud_payment_template_name || '').trim()]
+    );
+  }
+  if (b.wa_cloud_template_language !== undefined) {
+    await db.run(
+      `UPDATE system_settings SET value = $1, updated_at = CURRENT_TIMESTAMP WHERE key = 'wa_cloud_template_language'`,
+      [String(b.wa_cloud_template_language || 'id').trim() || 'id']
     );
   }
   if (b.wa_cloud_token && String(b.wa_cloud_token).trim()) {
@@ -264,7 +278,7 @@ async function queryCustomersForWaFilter(b: {
 }) {
   const todayStr = new Date().toISOString().slice(0, 10);
   const soonStr = new Date(Date.now() + 5 * 86400000).toISOString().slice(0, 10);
-  const where: string[] = ['c.is_deleted = 0', "c.whatsapp_number != ''"];
+  const where: string[] = ['c.is_deleted = 0', "c.whatsapp_number != ''", 'COALESCE(c.whatsapp_opt_in, 1) = 1'];
   const params: unknown[] = [];
 
   if (Array.isArray(b.customerIds) && b.customerIds.length > 0) {

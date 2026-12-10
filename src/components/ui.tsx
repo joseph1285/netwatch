@@ -196,18 +196,24 @@ export type StatTone = 'purple' | 'pink' | 'success' | 'warning' | 'danger' | 'i
 
 export function StatCard({
   title,
+  label,
   value,
   subtitle,
+  hint,
   icon,
-  tone = 'purple',
+  tone,
+  accent,
   onClick,
   className,
 }: {
-  title: string;
+  title?: React.ReactNode;
+  label?: React.ReactNode;
   value: React.ReactNode;
   subtitle?: React.ReactNode;
+  hint?: React.ReactNode;
   icon?: React.ReactNode;
   tone?: StatTone;
+  accent?: StatTone | string;
   onClick?: () => void;
   className?: string;
 }) {
@@ -220,19 +226,28 @@ export function StatCard({
     info: 'bg-blue-50 text-[#2563EB] dark:bg-blue-500/15 dark:text-blue-400',
     neutral: 'bg-[#F7F5FA] text-[#766B83] dark:bg-[#241B38] dark:text-[#B5A8C9]',
   };
+  const resolvedTone = (
+    accent && accent in toneClasses
+      ? accent
+      : tone && tone in toneClasses
+        ? tone
+        : 'purple'
+  ) as StatTone;
+  const resolvedTitle = title ?? label ?? '';
+  const resolvedSubtitle = subtitle ?? hint;
 
   const inner = (
     <div className="flex items-start justify-between gap-3">
       <div className="min-w-0 flex-1">
         <div className="text-xs font-medium text-[#766B83] dark:text-[#B5A8C9] truncate">
-          {title}
+          {resolvedTitle}
         </div>
         <div className="mt-1.5 text-xl sm:text-2xl font-display font-bold tracking-tight text-[#241B32] dark:text-[#F4EFFA] tabular-nums truncate">
           {value}
         </div>
-        {subtitle && (
+        {resolvedSubtitle && (
           <div className="mt-1 text-[11px] text-[#766B83] dark:text-[#9D8FB5] truncate">
-            {subtitle}
+            {resolvedSubtitle}
           </div>
         )}
       </div>
@@ -240,7 +255,7 @@ export function StatCard({
         <div
           className={cn(
             'h-10 w-10 rounded-xl flex items-center justify-center shrink-0',
-            toneClasses[tone]
+            toneClasses[resolvedTone]
           )}
         >
           {icon}
@@ -274,6 +289,7 @@ export function ChartCard({
   loading = false,
   error,
   onRetry,
+  heightClass,
   children,
   className,
 }: {
@@ -283,6 +299,7 @@ export function ChartCard({
   loading?: boolean;
   error?: string | null;
   onRetry?: () => void;
+  heightClass?: string;
   children: React.ReactNode;
   className?: string;
 }) {
@@ -303,7 +320,7 @@ export function ChartCard({
       ) : error ? (
         <ErrorState message={error} onRetry={onRetry} />
       ) : (
-        <div className="flex-1 min-w-0">{children}</div>
+        <div className={cn('flex-1 min-w-0', heightClass)}>{children}</div>
       )}
     </Panel>
   );
@@ -399,20 +416,34 @@ export function Pagination({
   page,
   pageSize,
   total,
+  totalPages: totalPagesProp,
+  totalItems,
   onPageChange,
   className,
 }: {
   page: number;
-  pageSize: number;
-  total: number;
+  pageSize?: number;
+  total?: number;
+  totalPages?: number;
+  totalItems?: number;
   onPageChange: (next: number) => void;
   className?: string;
 }) {
-  const totalPages = Math.max(1, Math.ceil(total / pageSize));
-  if (total <= pageSize && page === 1) return null;
+  const resolvedTotal = Math.max(0, Number(total ?? totalItems ?? 0));
+  const resolvedPageSize = Math.max(
+    1,
+    Number(
+      pageSize ??
+        (totalPagesProp && totalPagesProp > 0 && resolvedTotal > 0
+          ? Math.ceil(resolvedTotal / totalPagesProp)
+          : 25)
+    )
+  );
+  const totalPages = Math.max(1, Number(totalPagesProp ?? Math.ceil(resolvedTotal / resolvedPageSize)));
+  if (totalPages <= 1 && page === 1) return null;
 
-  const start = total === 0 ? 0 : (page - 1) * pageSize + 1;
-  const end = Math.min(total, page * pageSize);
+  const start = resolvedTotal === 0 ? 0 : (page - 1) * resolvedPageSize + 1;
+  const end = resolvedTotal === 0 ? 0 : Math.min(resolvedTotal, page * resolvedPageSize);
 
   return (
     <div
@@ -422,7 +453,9 @@ export function Pagination({
       )}
     >
       <span className="text-[#766B83] dark:text-[#9D8FB5] font-mono tabular-nums">
-        Menampilkan {start}–{end} dari {total} data · Hal {page}/{totalPages}
+        {resolvedTotal > 0
+          ? `Menampilkan ${start}–${end} dari ${resolvedTotal} data · Hal ${page}/${totalPages}`
+          : `Halaman ${page}/${totalPages}`}
       </span>
       <div className="flex items-center gap-1.5">
         <Button
@@ -671,12 +704,21 @@ export function DataTable<T>({
  * MODAL & CONFIRM DIALOG
  * ========================================================= */
 
+const MODAL_SIZE_MAP: Record<'sm' | 'md' | 'lg' | 'xl' | '2xl', string> = {
+  sm: 'max-w-sm',
+  md: 'max-w-lg',
+  lg: 'max-w-2xl',
+  xl: 'max-w-4xl',
+  '2xl': 'max-w-5xl',
+};
+
 export function Modal({
   open,
   onClose,
   title,
   subtitle,
-  maxWidth = 'max-w-lg',
+  maxWidth,
+  size = 'md',
   headerRight,
   footer,
   children,
@@ -686,11 +728,13 @@ export function Modal({
   title: React.ReactNode;
   subtitle?: React.ReactNode;
   maxWidth?: string;
+  size?: 'sm' | 'md' | 'lg' | 'xl' | '2xl';
   headerRight?: React.ReactNode;
   footer?: React.ReactNode;
   children: React.ReactNode;
 }) {
   if (!open) return null;
+  const resolvedMaxWidth = maxWidth || MODAL_SIZE_MAP[size] || 'max-w-lg';
   return (
     <div
       className="fixed inset-0 z-50 flex items-center justify-center bg-[#181226]/55 backdrop-blur-[2px] p-4 overflow-y-auto"
@@ -698,7 +742,7 @@ export function Modal({
         if (e.target === e.currentTarget) onClose();
       }}
     >
-      <Panel className={cn('w-full max-h-[90vh] flex flex-col overflow-hidden shadow-2xl', maxWidth)}>
+      <Panel className={cn('w-full max-h-[90vh] flex flex-col overflow-hidden shadow-2xl', resolvedMaxWidth)}>
         <div className="px-5 py-4 border-b border-[#E9E2F0] dark:border-[#2B223D] flex items-center justify-between gap-3 shrink-0">
           <div className="min-w-0">
             <h3 className="text-base font-bold text-[#241B32] dark:text-[#F4EFFA] truncate">{title}</h3>
@@ -733,32 +777,38 @@ export function ConfirmDialog({
   open,
   title,
   message,
+  description,
   confirmLabel = 'Ya, Lanjutkan',
   cancelLabel = 'Batal',
   variant = 'danger',
   loading = false,
   onConfirm,
   onCancel,
+  onClose,
 }: {
   open: boolean;
   title: string;
-  message: React.ReactNode;
+  message?: React.ReactNode;
+  description?: React.ReactNode;
   confirmLabel?: string;
   cancelLabel?: string;
   variant?: 'danger' | 'primary';
   loading?: boolean;
   onConfirm: () => void;
-  onCancel: () => void;
+  onCancel?: () => void;
+  onClose?: () => void;
 }) {
+  const handleCancel = onCancel ?? onClose ?? (() => {});
+  const body = message ?? description ?? '';
   return (
     <Modal
       open={open}
-      onClose={onCancel}
+      onClose={handleCancel}
       title={title}
       maxWidth="max-w-md"
       footer={
         <>
-          <Button variant="secondary" size="sm" onClick={onCancel} disabled={loading}>
+          <Button variant="secondary" size="sm" onClick={handleCancel} disabled={loading}>
             {cancelLabel}
           </Button>
           <Button
@@ -783,7 +833,7 @@ export function ConfirmDialog({
         >
           <AlertTriangle className="h-4 w-4" />
         </div>
-        <div className="pt-0.5">{message}</div>
+        <div className="pt-0.5">{body}</div>
       </div>
     </Modal>
   );
@@ -860,10 +910,88 @@ export function ErrorState({
 }
 
 /* =========================================================
+ * ERROR BOUNDARY
+ * ========================================================= */
+
+interface ErrorBoundaryState {
+  hasError: boolean;
+  errorMessage: string;
+}
+
+export class ErrorBoundary extends React.Component<
+  { children: React.ReactNode; resetKey?: string | number; title?: string },
+  ErrorBoundaryState
+> {
+  constructor(props: { children: React.ReactNode; resetKey?: string | number; title?: string }) {
+    super(props);
+    this.state = { hasError: false, errorMessage: '' };
+  }
+
+  static getDerivedStateFromError(error: unknown): ErrorBoundaryState {
+    return {
+      hasError: true,
+      errorMessage: error instanceof Error ? error.message : 'Terjadi kesalahan pada tampilan komponen.',
+    };
+  }
+
+  componentDidCatch(error: unknown, info: React.ErrorInfo): void {
+    console.error('[UI ErrorBoundary]', error, info.componentStack);
+  }
+
+  componentDidUpdate(prevProps: { resetKey?: string | number }): void {
+    if (this.state.hasError && prevProps.resetKey !== this.props.resetKey) {
+      this.setState({ hasError: false, errorMessage: '' });
+    }
+  }
+
+  render(): React.ReactNode {
+    if (this.state.hasError) {
+      return (
+        <div className="p-6">
+          <Panel className="p-6 max-w-xl mx-auto border-rose-200 dark:border-rose-900/60 space-y-3">
+            <div className="flex items-start gap-3">
+              <div className="h-10 w-10 rounded-xl bg-rose-50 dark:bg-rose-950/40 text-[#DC2626] flex items-center justify-center shrink-0">
+                <AlertTriangle className="h-5 w-5" />
+              </div>
+              <div className="min-w-0 flex-1 space-y-1">
+                <h3 className="text-sm font-bold text-[#241B32] dark:text-[#F4EFFA]">
+                  {this.props.title || 'Terjadi Kesalahan Tampilan'}
+                </h3>
+                <p className="text-xs text-[#766B83] dark:text-[#C5B8DB] break-words">
+                  {this.state.errorMessage || 'Komponen gagal dirender. Sesi login Anda tetap aman.'}
+                </p>
+              </div>
+            </div>
+            <div className="flex justify-end gap-2 pt-2">
+              <Button
+                variant="secondary"
+                size="sm"
+                onClick={() => this.setState({ hasError: false, errorMessage: '' })}
+              >
+                Coba Muat Ulang Tampilan
+              </Button>
+            </div>
+          </Panel>
+        </div>
+      );
+    }
+    return this.props.children;
+  }
+}
+
+/* =========================================================
  * TOAST PROVIDER
  * ========================================================= */
 
 export type ToastTone = 'success' | 'error' | 'warning' | 'info';
+
+export type ToastObjectInput = {
+  title?: unknown;
+  description?: unknown;
+  message?: unknown;
+  variant?: ToastTone;
+  tone?: ToastTone;
+};
 
 interface ToastItem {
   id: number;
@@ -872,8 +1000,21 @@ interface ToastItem {
   message: string;
 }
 
+function safeToastText(val: unknown): string {
+  if (val === null || val === undefined) return '';
+  if (typeof val === 'string') return val;
+  if (typeof val === 'number' || typeof val === 'boolean') return String(val);
+  try {
+    return JSON.stringify(val);
+  } catch {
+    return String(val);
+  }
+}
+
+const VALID_TONES: ReadonlySet<ToastTone> = new Set(['success', 'error', 'warning', 'info']);
+
 const ToastContext = createContext<{
-  toast: (message: string, tone?: ToastTone, title?: string) => void;
+  toast: (messageOrOpts: string | ToastObjectInput, tone?: ToastTone, title?: string) => void;
 }>({
   toast: () => {},
 });
@@ -891,9 +1032,34 @@ export function ToastProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   const toast = useCallback(
-    (message: string, tone: ToastTone = 'info', title?: string) => {
+    (messageOrOpts: string | ToastObjectInput, tone: ToastTone = 'info', title?: string) => {
       const id = seqRef.current++;
-      setItems((prev) => [...prev.slice(-4), { id, tone, title, message }]);
+      let resolvedTitle = title ? safeToastText(title) : undefined;
+      let resolvedMessage = '';
+      let resolvedTone: ToastTone = VALID_TONES.has(tone) ? tone : 'info';
+
+      if (typeof messageOrOpts === 'object' && messageOrOpts !== null) {
+        const rawTone = messageOrOpts.variant ?? messageOrOpts.tone ?? tone;
+        resolvedTone = rawTone && VALID_TONES.has(rawTone) ? rawTone : 'info';
+        const tText = safeToastText(messageOrOpts.title);
+        const dText = safeToastText(messageOrOpts.description ?? messageOrOpts.message);
+        if (tText && dText) {
+          resolvedTitle = tText;
+          resolvedMessage = dText;
+        } else if (tText) {
+          resolvedTitle = undefined;
+          resolvedMessage = tText;
+        } else {
+          resolvedMessage = dText || 'Notifikasi sistem';
+        }
+      } else {
+        resolvedMessage = safeToastText(messageOrOpts);
+      }
+
+      setItems((prev) => [
+        ...prev.slice(-4),
+        { id, tone: resolvedTone, title: resolvedTitle, message: resolvedMessage },
+      ]);
       setTimeout(() => {
         dismiss(id);
       }, 4500);

@@ -556,4 +556,87 @@ router.get('/billing/fiber/map-data', requirePermission('customers:read'), async
   });
 });
 
+router.get('/billing/fiber/geocode', requirePermission('customers:read'), async (req, res) => {
+  const q = String(req.query.q || '').trim();
+  if (q.length < 2) {
+    res.json({ results: [] });
+    return;
+  }
+
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 8000);
+    const url = `https://nominatim.openstreetmap.org/search?format=jsonv2&limit=6&addressdetails=1&countrycodes=id&q=${encodeURIComponent(q)}`;
+    let resp = await fetch(url, {
+      headers: {
+        'User-Agent': 'Khalifa-NetWatch-ISP/1.0 (https://github.com/joseph1285/netwatch)',
+        'Accept-Language': 'id,en',
+      },
+      signal: controller.signal,
+    });
+    let data = resp.ok ? ((await resp.json()) as Array<{ display_name: string; lat: string; lon: string; type?: string }>) : [];
+    if (data.length === 0) {
+      const globalUrl = `https://nominatim.openstreetmap.org/search?format=jsonv2&limit=6&addressdetails=1&q=${encodeURIComponent(q)}`;
+      resp = await fetch(globalUrl, {
+        headers: {
+          'User-Agent': 'Khalifa-NetWatch-ISP/1.0 (https://github.com/joseph1285/netwatch)',
+          'Accept-Language': 'id,en',
+        },
+        signal: controller.signal,
+      });
+      if (resp.ok) {
+        data = (await resp.json()) as Array<{ display_name: string; lat: string; lon: string; type?: string }>;
+      }
+    }
+    clearTimeout(timer);
+
+    const results = (Array.isArray(data) ? data : [])
+      .map((item) => ({
+        displayName: String(item.display_name || ''),
+        lat: Number(item.lat),
+        lng: Number(item.lon),
+        type: String(item.type || ''),
+      }))
+      .filter((item) => Number.isFinite(item.lat) && Number.isFinite(item.lng));
+
+    res.json({ results });
+  } catch (err) {
+    res.status(502).json({
+      error: 'Layanan pencarian lokasi tidak merespons saat ini. Silakan geser marker langsung di peta.',
+      detail: err instanceof Error ? err.message : undefined,
+    });
+  }
+});
+
+router.get('/billing/fiber/reverse-geocode', requirePermission('customers:read'), async (req, res) => {
+  const lat = Number(req.query.lat);
+  const lng = Number(req.query.lng);
+  if (!Number.isFinite(lat) || !Number.isFinite(lng) || lat < -90 || lat > 90 || lng < -180 || lng > 180) {
+    res.status(400).json({ error: 'Koordinat tidak valid' });
+    return;
+  }
+
+  try {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 6000);
+    const url = `https://nominatim.openstreetmap.org/reverse?format=jsonv2&lat=${lat}&lon=${lng}`;
+    const resp = await fetch(url, {
+      headers: {
+        'User-Agent': 'Khalifa-NetWatch-ISP/1.0 (https://github.com/joseph1285/netwatch)',
+        'Accept-Language': 'id,en',
+      },
+      signal: controller.signal,
+    });
+    clearTimeout(timer);
+    if (!resp.ok) {
+      res.json({ displayName: '' });
+      return;
+    }
+    const json = (await resp.json()) as { display_name?: string };
+    res.json({ displayName: String(json.display_name || '') });
+  } catch {
+    res.json({ displayName: '' });
+  }
+});
+
 export default router;

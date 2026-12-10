@@ -172,6 +172,13 @@ export function FiberMapView() {
       setPickTarget(null);
       void queryClient.invalidateQueries({ queryKey: ['fiber-map-data'] });
     },
+    onError: (err) => {
+      toast({
+        title: 'Gagal memperbarui koordinat lokasi',
+        description: err instanceof Error ? err.message : 'Terjadi kesalahan server',
+        variant: 'error',
+      });
+    },
   });
 
   const saveMapSettingsMutation = useMutation({
@@ -185,6 +192,13 @@ export function FiberMapView() {
       toast({ title: 'Provider peta satelit disimpan', variant: 'success' });
       void queryClient.invalidateQueries({ queryKey: ['fiber-map-data'] });
       void queryClient.invalidateQueries({ queryKey: ['fiber-map-settings'] });
+    },
+    onError: (err) => {
+      toast({
+        title: 'Gagal menyimpan provider peta satelit',
+        description: err instanceof Error ? err.message : 'Terjadi kesalahan server',
+        variant: 'error',
+      });
     },
   });
 

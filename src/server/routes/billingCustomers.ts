@@ -602,14 +602,17 @@ router.post('/billing/customers', requirePermission('customers:write'), async (r
   const ontPort = String(b.ont_port || '').trim();
   const ontSerial = String(b.ont_serial || '').trim();
 
+  const whatsappOptIn = b.whatsapp_opt_in === false || b.whatsapp_opt_in === 0 ? 0 : 1;
+  const whatsappOptedOutAt = whatsappOptIn === 0 ? new Date().toISOString() : null;
+
   const customerId = await db.transaction(async () => {
     const ins = await db.run(
       `INSERT INTO customers (
         customer_code, full_name, address, area, whatsapp_number, coordinates, technician_notes,
         installation_date, due_day, status, payment_status, connection_status,
         isolir_exempt, is_free_customer, custom_discount, mikrotik_id, radius_id,
-        odp_id, ont_port, ont_serial, latitude, longitude
-      ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, 'paid', 'unknown', $11, $12, $13, $14, $15, $16, $17, $18, $19, $20)`,
+        odp_id, ont_port, ont_serial, latitude, longitude, whatsapp_opt_in, whatsapp_opted_out_at
+      ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, 'paid', 'unknown', $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22)`,
       [
         code,
         fullName,
@@ -631,6 +634,8 @@ router.post('/billing/customers', requirePermission('customers:write'), async (r
         ontSerial,
         coords.lat,
         coords.lng,
+        whatsappOptIn,
+        whatsappOptedOutAt,
       ]
     );
 
@@ -715,6 +720,11 @@ router.put('/billing/customers/:id', requirePermission('customers:write'), async
   const validLng = lng !== null && Number.isFinite(lng) && lng >= -180 && lng <= 180 ? lng : null;
   const coordStr = rawCoord || (validLat !== null && validLng !== null ? `${validLat.toFixed(6)}, ${validLng.toFixed(6)}` : '');
 
+  const hasOptInField = b.whatsapp_opt_in !== undefined;
+  const optInVal = hasOptInField ? (b.whatsapp_opt_in === false || b.whatsapp_opt_in === 0 ? 0 : 1) : null;
+  const optedOutAtVal =
+    hasOptInField ? (optInVal === 0 ? new Date().toISOString() : '') : null;
+
   await db.transaction(async () => {
     await db.run(
       `UPDATE customers SET
@@ -723,8 +733,11 @@ router.put('/billing/customers/:id', requirePermission('customers:write'), async
         status = $10, isolir_exempt = $11, is_free_customer = $12, custom_discount = $13,
         mikrotik_id = $14, radius_id = $15, odp_id = $16, ont_port = $17,
         ont_serial = CASE WHEN $18 IS NOT NULL THEN $18 ELSE ont_serial END,
-        latitude = $19, longitude = $20, updated_at = CURRENT_TIMESTAMP
-       WHERE id = $21`,
+        latitude = $19, longitude = $20,
+        whatsapp_opt_in = CASE WHEN $21 IS NOT NULL THEN $21 ELSE COALESCE(whatsapp_opt_in, 1) END,
+        whatsapp_opted_out_at = CASE WHEN $22 IS NOT NULL THEN NULLIF($22, '') ELSE whatsapp_opted_out_at END,
+        updated_at = CURRENT_TIMESTAMP
+       WHERE id = $23`,
       [
         String(b.customer_code || '').trim(),
         String(b.full_name || '').trim(),
@@ -746,6 +759,8 @@ router.put('/billing/customers/:id', requirePermission('customers:write'), async
         b.ont_serial !== undefined ? String(b.ont_serial || '').trim() : null,
         validLat,
         validLng,
+        optInVal,
+        optedOutAtVal,
         id,
       ]
     );
@@ -800,6 +815,24 @@ router.put('/billing/customers/:id', requirePermission('customers:write'), async
 
   await writeAuditLog(req, 'UPDATE_CUSTOMER', 'customer', id, `Update data pelanggan ${b.full_name}`);
   res.json({ ok: true });
+});
+
+router.patch('/billing/customers/:id/whatsapp-opt-in', requirePermission('customers:write'), async (req: AuthenticatedRequest, res) => {
+  const id = Number(req.params.id);
+  const optIn = req.body?.whatsapp_opt_in === false || req.body?.whatsapp_opt_in === 0 ? 0 : 1;
+  const optedOutAt = optIn === 0 ? new Date().toISOString() : null;
+  await db.run(
+    `UPDATE customers SET whatsapp_opt_in = $1, whatsapp_opted_out_at = $2, updated_at = CURRENT_TIMESTAMP WHERE id = $3`,
+    [optIn, optedOutAt, id]
+  );
+  await writeAuditLog(
+    req,
+    'UPDATE_CUSTOMER_WA_OPT_IN',
+    'customer',
+    id,
+    `Notifikasi WhatsApp pelanggan diubah ke ${optIn === 1 ? 'Opt-In' : 'Opt-Out'}`
+  );
+  res.json({ ok: true, whatsapp_opt_in: optIn, whatsapp_opted_out_at: optedOutAt });
 });
 
 router.delete('/billing/customers/:id', requirePermission('customers:write'), async (req: AuthenticatedRequest, res) => {

@@ -305,6 +305,7 @@ export function PaymentsFinanceView({ mode }: { mode: 'payments' | 'finance' }) 
       apiFetch<{
         paymentNumber: string;
         unisolirResult: { unisolated: boolean; reason: string } | null;
+        waReceipt?: { queued: boolean; skippedReason?: string } | null;
       }>('/api/billing/payments', {
         method: 'POST',
         body: JSON.stringify({
@@ -329,12 +330,18 @@ export function PaymentsFinanceView({ mode }: { mode: 'payments' | 'finance' }) 
       setProofFileName('');
       setProofDataUrl('');
       setSelectedInvoiceIds([]);
-      const unisolirMsg = res.unisolirResult?.unisolated
-        ? 'Layanan pelanggan otomatis dibuka isolirnya.'
-        : undefined;
+      const notes: string[] = [];
+      if (res.unisolirResult?.unisolated) {
+        notes.push('Layanan pelanggan otomatis dibuka isolirnya.');
+      }
+      if (res.waReceipt?.queued) {
+        notes.push('Konfirmasi WA masuk antrean.');
+      } else if (res.waReceipt?.skippedReason) {
+        notes.push(`WA: ${res.waReceipt.skippedReason}`);
+      }
       toast({
         title: `Pembayaran ${res.paymentNumber} tercatat`,
-        description: unisolirMsg,
+        description: notes.length > 0 ? notes.join(' ') : undefined,
         variant: 'success',
       });
       void queryClient.invalidateQueries({ queryKey: ['billing-payments'] });
@@ -343,15 +350,41 @@ export function PaymentsFinanceView({ mode }: { mode: 'payments' | 'finance' }) 
       void queryClient.invalidateQueries({ queryKey: ['billing-cash-accounts'] });
       void queryClient.invalidateQueries({ queryKey: ['billing-dashboard'] });
     },
+    onError: (err) => {
+      toast({
+        title: 'Gagal mencatat pembayaran',
+        description: err instanceof Error ? err.message : 'Terjadi kesalahan saat menyimpan pembayaran',
+        variant: 'error',
+      });
+    },
   });
 
   const verifyPaymentMutation = useMutation({
-    mutationFn: (id: number) => apiFetch(`/api/billing/payments/${id}/verify`, { method: 'POST' }),
-    onSuccess: () => {
-      toast({ title: 'Pembayaran diverifikasi & dialokasikan', variant: 'success' });
+    mutationFn: (id: number) =>
+      apiFetch<{
+        ok: boolean;
+        waReceipt?: { queued: boolean; skippedReason?: string };
+      }>(`/api/billing/payments/${id}/verify`, { method: 'POST' }),
+    onSuccess: (res) => {
+      toast({
+        title: 'Pembayaran diverifikasi & dialokasikan',
+        description: res.waReceipt?.queued
+          ? 'Konfirmasi kwitansi WhatsApp masuk antrean.'
+          : res.waReceipt?.skippedReason
+            ? `WA: ${res.waReceipt.skippedReason}`
+            : undefined,
+        variant: 'success',
+      });
       void queryClient.invalidateQueries({ queryKey: ['billing-payments'] });
       void queryClient.invalidateQueries({ queryKey: ['billing-cash-accounts'] });
       void queryClient.invalidateQueries({ queryKey: ['billing-dashboard'] });
+    },
+    onError: (err) => {
+      toast({
+        title: 'Gagal memverifikasi pembayaran',
+        description: err instanceof Error ? err.message : 'Terjadi kesalahan server',
+        variant: 'error',
+      });
     },
   });
 
@@ -367,6 +400,13 @@ export function PaymentsFinanceView({ mode }: { mode: 'payments' | 'finance' }) 
       void queryClient.invalidateQueries({ queryKey: ['billing-payments'] });
       void queryClient.invalidateQueries({ queryKey: ['billing-cash-accounts'] });
       void queryClient.invalidateQueries({ queryKey: ['billing-dashboard'] });
+    },
+    onError: (err) => {
+      toast({
+        title: 'Gagal memperbarui transaksi pembayaran',
+        description: err instanceof Error ? err.message : 'Terjadi kesalahan server',
+        variant: 'error',
+      });
     },
   });
 
@@ -388,6 +428,13 @@ export function PaymentsFinanceView({ mode }: { mode: 'payments' | 'finance' }) 
       toast({ title: 'Kas keluar berhasil dicatat', variant: 'success' });
       void queryClient.invalidateQueries({ queryKey: ['billing-reports'] });
       void queryClient.invalidateQueries({ queryKey: ['billing-cash-accounts'] });
+    },
+    onError: (err) => {
+      toast({
+        title: 'Gagal mencatat kas keluar',
+        description: err instanceof Error ? err.message : 'Terjadi kesalahan server',
+        variant: 'error',
+      });
     },
   });
 
@@ -422,6 +469,12 @@ export function PaymentsFinanceView({ mode }: { mode: 'payments' | 'finance' }) 
       toast({ title: 'Rekening default diperbarui', variant: 'success' });
       void queryClient.invalidateQueries({ queryKey: ['billing-cash-accounts'] });
     },
+    onError: (err) =>
+      toast({
+        title: 'Gagal mengatur rekening default',
+        description: err instanceof Error ? err.message : undefined,
+        variant: 'error',
+      }),
   });
 
   const deleteOrArchiveAccountMutation = useMutation({
@@ -435,6 +488,12 @@ export function PaymentsFinanceView({ mode }: { mode: 'payments' | 'finance' }) 
       void queryClient.invalidateQueries({ queryKey: ['billing-cash-accounts'] });
       void queryClient.invalidateQueries({ queryKey: ['billing-reports'] });
     },
+    onError: (err) =>
+      toast({
+        title: 'Gagal menghapus / mengarsipkan rekening',
+        description: err instanceof Error ? err.message : undefined,
+        variant: 'error',
+      }),
   });
 
   const restoreAccountMutation = useMutation({
@@ -444,6 +503,12 @@ export function PaymentsFinanceView({ mode }: { mode: 'payments' | 'finance' }) 
       void queryClient.invalidateQueries({ queryKey: ['billing-cash-accounts'] });
       void queryClient.invalidateQueries({ queryKey: ['billing-reports'] });
     },
+    onError: (err) =>
+      toast({
+        title: 'Gagal memulihkan rekening',
+        description: err instanceof Error ? err.message : undefined,
+        variant: 'error',
+      }),
   });
 
   const handleProofUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
