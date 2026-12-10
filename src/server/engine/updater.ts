@@ -509,7 +509,17 @@ export async function applyAppUpdate(params: {
     }
 
     steps.push('[4/5] Memasang / memperbarui dependensi npm...');
-    await runCmd('npm', ['install', '--include=dev'], 180_000);
+    try {
+      await runCmd('npm', ['install', '--include=dev'], 180_000);
+    } catch (npmErr) {
+      const msg = npmErr instanceof Error ? npmErr.message : String(npmErr);
+      if (msg.includes('ERESOLVE')) {
+        steps.push('      Terdeteksi konflik peer dependency, mengulang dengan --legacy-peer-deps...');
+        await runCmd('npm', ['install', '--include=dev', '--legacy-peer-deps'], 180_000);
+      } else {
+        throw npmErr;
+      }
+    }
     steps.push('      Dependensi npm selesai diperbarui.');
 
     steps.push('[5/5] Menjalankan build produksi (npm run build)...');

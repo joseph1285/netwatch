@@ -95,7 +95,7 @@ else
 fi
 
 echo "==> [3/5] Memasang / menyinkronkan dependensi npm..."
-npm install --include=dev
+npm install --include=dev || npm install --include=dev --legacy-peer-deps
 
 echo "==> [4/5] Menjalankan build produksi (Vite + TypeScript)..."
 npm run build
