@@ -162,7 +162,12 @@ async function readGitInfo(): Promise<UpdateStatusInfo['git']> {
       remoteUrl = '';
     }
     const statusOut = (await runCmd('git', ['status', '--porcelain', '--untracked-files=no'], 5000)).stdout;
-    const dirtyTrackedCount = statusOut ? statusOut.split('\n').filter(Boolean).length : 0;
+    const dirtyTrackedCount = statusOut
+      ? statusOut
+          .split('\n')
+          .filter((line) => Boolean(line) && !line.slice(3).trim().replace(/^"|"$/g, '').startsWith('data/'))
+          .length
+      : 0;
 
     return {
       branch,
@@ -392,6 +397,40 @@ async function createPreUpdateBackup(actor: string): Promise<string> {
   return fileName;
 }
 
+async function preserveCriticalDataFiles(): Promise<{ tempDir: string; preserved: Array<{ relPath: string; backupPath: string }> }> {
+  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'netwatch-update-preserve-'));
+  const criticalRelPaths = ['data/netwatch.db', 'data/.vault.key'];
+  const sqliteEnv = process.env.SQLITE_PATH?.trim();
+  if (sqliteEnv) {
+    const rel = path.relative(ROOT_DIR, path.resolve(ROOT_DIR, sqliteEnv)).replace(/\\/g, '/');
+    if (rel && !rel.startsWith('..') && !criticalRelPaths.includes(rel)) {
+      criticalRelPaths.push(rel);
+    }
+  }
+  const preserved: Array<{ relPath: string; backupPath: string }> = [];
+  for (const relPath of criticalRelPaths) {
+    const abs = path.join(ROOT_DIR, relPath);
+    if (fs.existsSync(abs) && fs.statSync(abs).isFile()) {
+      const backupPath = path.join(tempDir, relPath.replace(/\//g, '__'));
+      fs.copyFileSync(abs, backupPath);
+      preserved.push({ relPath, backupPath });
+    }
+  }
+  return { tempDir, preserved };
+}
+
+function restorePreservedDataFiles(state: { tempDir: string; preserved: Array<{ relPath: string; backupPath: string }> }): void {
+  try {
+    for (const item of state.preserved) {
+      const abs = path.join(ROOT_DIR, item.relPath);
+      fs.mkdirSync(path.dirname(abs), { recursive: true });
+      fs.copyFileSync(item.backupPath, abs);
+    }
+  } finally {
+    fs.rmSync(state.tempDir, { recursive: true, force: true });
+  }
+}
+
 export async function applyAppUpdate(params: {
   actor: string;
   createBackup?: boolean;
@@ -429,22 +468,45 @@ export async function applyAppUpdate(params: {
       steps.push('[1/5] Backup dilewati sesuai pilihan admin.');
     }
 
-    if (git.dirtyTrackedCount > 0) {
-      if (params.forceResetLocal) {
-        steps.push(`[2/5] Mereset ${git.dirtyTrackedCount} file lokal termodifikasi sebelum pull...`);
-        await runCmd('git', ['checkout', '--', '.'], 15_000);
+    const preservedState = await preserveCriticalDataFiles();
+    try {
+      if (git.dirtyTrackedCount > 0) {
+        if (params.forceResetLocal) {
+          steps.push(`[2/5] Mereset ${git.dirtyTrackedCount} file lokal termodifikasi sebelum pull...`);
+          await runCmd('git', ['checkout', '--', '.'], 15_000);
+        } else {
+          throw new Error(
+            `Terdapat ${git.dirtyTrackedCount} file terubah secara lokal. Aktifkan opsi reset perubahan lokal atau rapikan git status di server.`
+          );
+        }
       } else {
-        throw new Error(
-          `Terdapat ${git.dirtyTrackedCount} file terubah secara lokal. Aktifkan opsi reset perubahan lokal atau rapikan git status di server.`
-        );
+        steps.push('[2/5] Working tree bersih, siap menarik pembaruan.');
       }
-    } else {
-      steps.push('[2/5] Working tree bersih, siap menarik pembaruan.');
-    }
 
-    steps.push(`[3/5] Mengunduh pembaruan dari origin/${branch} (git pull --ff-only)...`);
-    const pullRes = await runCmd('git', ['pull', '--ff-only', 'origin', branch], 45_000);
-    if (pullRes.stdout) steps.push(`      ${pullRes.stdout.replace(/\n/g, ' | ')}`);
+      steps.push(`[3/5] Mengunduh pembaruan dari origin/${branch} (git pull --ff-only)...`);
+      await runCmd('git', ['fetch', 'origin', branch, '--prune'], 30_000);
+
+      // Clean up any untracked runtime data files (e.g. data/netwatch.db-journal) that collide with files tracked on remote
+      const remoteDataOut = (await runCmd('git', ['ls-tree', '-r', '--name-only', `origin/${branch}`, '--', 'data/'], 5000).catch(() => ({ stdout: '' }))).stdout;
+      const remoteDataFiles = remoteDataOut ? remoteDataOut.split('\n').map((s) => s.trim()).filter(Boolean) : [];
+      if (remoteDataFiles.length > 0) {
+        const untrackedOut = (await runCmd('git', ['ls-files', '--others', '--exclude-standard', '--', 'data/'], 5000).catch(() => ({ stdout: '' }))).stdout;
+        const untrackedSet = new Set(untrackedOut ? untrackedOut.split('\n').map((s) => s.trim()).filter(Boolean) : []);
+        for (const rel of remoteDataFiles) {
+          if (untrackedSet.has(rel)) {
+            const abs = path.join(ROOT_DIR, rel);
+            if (fs.existsSync(abs)) {
+              fs.rmSync(abs, { force: true });
+            }
+          }
+        }
+      }
+
+      const pullRes = await runCmd('git', ['pull', '--ff-only', 'origin', branch], 45_000);
+      if (pullRes.stdout) steps.push(`      ${pullRes.stdout.replace(/\n/g, ' | ')}`);
+    } finally {
+      restorePreservedDataFiles(preservedState);
+    }
 
     steps.push('[4/5] Memasang / memperbarui dependensi npm...');
     await runCmd('npm', ['install', '--include=dev'], 180_000);

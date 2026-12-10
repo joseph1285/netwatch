@@ -74,7 +74,24 @@ else
     git remote add origin "$REPO_URL"
   fi
   git fetch origin "$BRANCH" --prune
+  PRESERVE_DIR="$(mktemp -d)"
+  [ -f "$APP_DIR/data/netwatch.db" ] && cp "$APP_DIR/data/netwatch.db" "$PRESERVE_DIR/netwatch.db"
+  [ -f "$APP_DIR/data/.vault.key" ] && cp "$APP_DIR/data/.vault.key" "$PRESERVE_DIR/.vault.key"
+  for rf in $(git ls-tree -r --name-only "origin/${BRANCH}" -- data/ 2>/dev/null || true); do
+    if [ -e "$APP_DIR/$rf" ] && ! git ls-files --error-unmatch "$rf" >/dev/null 2>&1; then
+      rm -f "$APP_DIR/$rf"
+    fi
+  done
   git pull --ff-only origin "$BRANCH"
+  if [ -f "$PRESERVE_DIR/netwatch.db" ]; then
+    mkdir -p "$APP_DIR/data"
+    cp "$PRESERVE_DIR/netwatch.db" "$APP_DIR/data/netwatch.db"
+  fi
+  if [ -f "$PRESERVE_DIR/.vault.key" ]; then
+    mkdir -p "$APP_DIR/data"
+    cp "$PRESERVE_DIR/.vault.key" "$APP_DIR/data/.vault.key"
+  fi
+  rm -rf "$PRESERVE_DIR"
 fi
 
 echo "==> [3/5] Memasang / menyinkronkan dependensi npm..."
