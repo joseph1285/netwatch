@@ -4,6 +4,7 @@ import { db } from '../db/index.ts';
 import { decryptSecret, encryptSecret } from '../crypto.ts';
 import { requireAuth, requirePermission, writeAuditLog, type AuthenticatedRequest } from '../middleware/auth.ts';
 import { syncCustomerToRadius } from '../billing/radiusAdapter.ts';
+import { analyzeCustomerImportRows, executeCustomerImport } from '../billing/customerImportEngine.ts';
 
 const router = Router();
 router.use(requireAuth);
@@ -845,71 +846,45 @@ router.delete('/billing/customers/:id', requirePermission('customers:write'), as
   res.json({ ok: true });
 });
 
-router.post('/billing/customers/import', requirePermission('customers:write'), async (req: AuthenticatedRequest, res) => {
+router.post('/billing/customers/import/preview', requirePermission('customers:write'), async (req: AuthenticatedRequest, res) => {
   const rows = Array.isArray(req.body?.rows) ? req.body.rows : [];
-  if (rows.length === 0 || rows.length > 1000) {
-    res.status(400).json({ error: 'Data import harus berisi 1 sampai 1000 baris pelanggan' });
+  if (rows.length === 0 || rows.length > 2000) {
+    res.status(400).json({ error: 'Data preview harus berisi 1 sampai 2000 baris pelanggan' });
     return;
   }
 
-  const packages = await db.query<{ id: number; name: string; code: string }>('SELECT id, name, code FROM packages');
-  let imported = 0;
-  let skipped = 0;
+  const analysis = await analyzeCustomerImportRows({
+    rows,
+    columnMapping: req.body?.columnMapping,
+    fallbackPackageId: req.body?.fallbackPackageId ? Number(req.body.fallbackPackageId) : null,
+    allowFallbackPackageForUnmatched: Boolean(req.body?.allowFallbackPackageForUnmatched),
+  });
 
-  for (const row of rows) {
-    const fullName = String(row.full_name || row.nama || '').trim();
-    if (!fullName) {
-      skipped++;
-      continue;
-    }
-    const code = String(row.customer_code || row.id_pelanggan || `KHL-${Date.now().toString().slice(-4)}-${Math.floor(100 + Math.random() * 899)}`)
-      .trim()
-      .toUpperCase();
-    const exists = await db.queryOne('SELECT id FROM customers WHERE customer_code = $1', [code]);
-    if (exists) {
-      skipped++;
-      continue;
-    }
+  res.json(analysis);
+});
 
-    const pkgMatch = packages.find(
-      (p) =>
-        p.name.toLowerCase() === String(row.package_name || row.paket || '').trim().toLowerCase() ||
-        p.code.toLowerCase() === String(row.package_code || '').trim().toLowerCase()
-    );
-
-    const ins = await db.run(
-      `INSERT INTO customers (
-        customer_code, full_name, address, area, whatsapp_number, installation_date, due_day, status, payment_status, connection_status
-      ) VALUES ($1, $2, $3, $4, $5, $6, $7, 'active', 'paid', 'unknown')`,
-      [
-        code,
-        fullName,
-        String(row.address || row.alamat || '').trim(),
-        String(row.area || row.wilayah || 'Umum').trim(),
-        String(row.whatsapp_number || row.whatsapp || row.no_wa || '').trim(),
-        String(row.installation_date || new Date().toISOString().slice(0, 10)),
-        Math.min(28, Math.max(1, Number(row.due_day || row.jatuh_tempo || 10))),
-      ]
-    );
-    if (ins.lastInsertId) {
-      await db.run(
-        `INSERT INTO customer_services (customer_id, package_id, service_type, pppoe_username, encrypted_pppoe_password, ip_address, mac_address, is_active)
-         VALUES ($1, $2, 'pppoe', $3, $4, $5, $6, 1)`,
-        [
-          ins.lastInsertId,
-          pkgMatch?.id ?? packages[0]?.id ?? null,
-          String(row.pppoe_username || row.username_pppoe || '').trim(),
-          row.pppoe_password ? encryptSecret(String(row.pppoe_password)) : '',
-          String(row.ip_address || '').trim(),
-          String(row.mac_address || '').trim(),
-        ]
-      );
-      imported++;
-    }
+router.post('/billing/customers/import', requirePermission('customers:write'), async (req: AuthenticatedRequest, res) => {
+  const rows = Array.isArray(req.body?.rows) ? req.body.rows : [];
+  if (rows.length === 0 || rows.length > 2000) {
+    res.status(400).json({ error: 'Data import harus berisi 1 sampai 2000 baris pelanggan' });
+    return;
   }
 
-  await writeAuditLog(req, 'IMPORT_CUSTOMERS', 'customer', 'bulk', `Import ${imported} pelanggan (${skipped} dilewati)`);
-  res.json({ imported, skipped });
+  const result = await executeCustomerImport({
+    rows,
+    columnMapping: req.body?.columnMapping,
+    fallbackPackageId: req.body?.fallbackPackageId ? Number(req.body.fallbackPackageId) : null,
+    allowFallbackPackageForUnmatched: Boolean(req.body?.allowFallbackPackageForUnmatched),
+  });
+
+  await writeAuditLog(
+    req,
+    'IMPORT_CUSTOMERS',
+    'customer',
+    'bulk',
+    `Import ${result.imported} pelanggan (${result.duplicateCount} duplikat, ${result.invalidCount} gagal validasi, ${result.emptyCount} kosong)`
+  );
+  res.json(result);
 });
 
 export default router;

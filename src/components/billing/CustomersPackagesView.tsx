@@ -1,6 +1,5 @@
 import React, { useMemo, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import * as XLSX from 'xlsx';
 import {
   ArchiveRestore,
   ArrowLeft,
@@ -38,6 +37,7 @@ import {
   useToast,
 } from '../ui';
 import { BillingStatusBadge } from './BillingStatus';
+import { CustomerImportModal } from './CustomerImportModal';
 import { useBranding } from '../../lib/useBranding';
 import { isValidCoordinatePair, MapCoordinatePickerModal } from '../MapCoordinatePickerModal';
 
@@ -270,7 +270,6 @@ export function CustomersPackagesView({
   const [page, setPage] = useState(1);
   const [editingCustomerId, setEditingCustomerId] = useState<number | null>(null);
   const [importOpen, setImportOpen] = useState(false);
-  const [importMessage, setImportMessage] = useState('');
 
   const { data: custList, isLoading: loadingCustomers } = useQuery({
     queryKey: ['billing-customers', search, filterArea, filterPkg, filterPayment, filterConn, page],
@@ -601,28 +600,6 @@ export function CustomersPackagesView({
         description: err instanceof Error ? err.message : 'Terjadi kesalahan saat ekspor',
         variant: 'error',
       });
-    }
-  };
-
-  const handleImportFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    setImportMessage('Membaca file...');
-    try {
-      const buf = await file.arrayBuffer();
-      const wb = XLSX.read(buf, { type: 'array' });
-      const firstSheet = wb.Sheets[wb.SheetNames[0]];
-      const rawRows = XLSX.utils.sheet_to_json<Record<string, unknown>>(firstSheet);
-      const res = await apiFetch<{ imported: number; skipped: number }>('/api/billing/customers/import', {
-        method: 'POST',
-        body: JSON.stringify({ rows: rawRows }),
-      });
-      setImportMessage(`Berhasil mengimport ${res.imported} pelanggan (${res.skipped} dilewati).`);
-      toast({ title: `${res.imported} pelanggan berhasil diimport`, variant: 'success' });
-      void queryClient.invalidateQueries({ queryKey: ['billing-customers'] });
-      void queryClient.invalidateQueries({ queryKey: ['billing-dashboard-cust-kpi'] });
-    } catch (err) {
-      setImportMessage(err instanceof Error ? err.message : 'Gagal membaca file Excel/CSV');
     }
   };
 
@@ -1916,24 +1893,11 @@ export function CustomersPackagesView({
         )}
       </Panel>
 
-      <Modal
+      <CustomerImportModal
         open={importOpen}
         onClose={() => setImportOpen(false)}
-        title="Import Pelanggan Excel / CSV"
-        subtitle="Tambahkan daftar pelanggan secara massal tanpa menimpa data PPPoE"
-      >
-        <div className="space-y-4">
-          <p className="text-xs text-[#766B83] dark:text-slate-400">
-            Unggah file `.xlsx` atau `.csv` dengan kolom: <span className="font-mono">nama, area, whatsapp, alamat, paket, username_pppoe, pppoe_password, ip_address</span>.
-          </p>
-          <input type="file" accept=".xlsx,.xls,.csv" onChange={(e) => void handleImportFile(e)} className="text-xs w-full" />
-          {importMessage && (
-            <div className="rounded-xl bg-[#FAF8FD] dark:bg-[#1E1730] border border-[#E9E2F0] dark:border-[#2C2240] p-3 text-xs">
-              {importMessage}
-            </div>
-          )}
-        </div>
-      </Modal>
+        packages={packages}
+      />
 
       <ConfirmDialog
         open={Boolean(confirmCustDelete)}
