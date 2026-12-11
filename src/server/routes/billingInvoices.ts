@@ -199,6 +199,8 @@ router.get('/billing/invoices', requirePermission('billing:read'), async (req, r
   const status = String(req.query.status || '').trim();
   const search = String(req.query.search || '').trim();
   const customerId = req.query.customerId ? Number(req.query.customerId) : null;
+  const sortBy = String(req.query.sortBy || 'default').trim();
+  const sortDir = String(req.query.sortDir || 'asc').trim().toLowerCase() === 'desc' ? 'desc' : 'asc';
   const page = Math.max(1, Number(req.query.page || 1));
   const limit = Math.min(200, Math.max(10, Number(req.query.limit || 25)));
   const offset = (page - 1) * limit;
@@ -224,6 +226,31 @@ router.get('/billing/invoices', requirePermission('billing:read'), async (req, r
     where.push(`(i.invoice_number ILIKE $${idx} OR c.full_name ILIKE $${idx} OR c.customer_code ILIKE $${idx})`);
   }
 
+  let orderBySql = 'i.id DESC';
+  if (sortBy === 'status') {
+    if (sortDir === 'asc') {
+      // Terlambat paling atas -> Belum Dibayar / Sebagian -> Lunas paling bawah -> Dibatalkan terakhir
+      orderBySql = `CASE i.status
+        WHEN 'overdue' THEN 1
+        WHEN 'unpaid' THEN 2
+        WHEN 'partial' THEN 3
+        WHEN 'paid' THEN 4
+        WHEN 'cancelled' THEN 5
+        ELSE 6
+      END ASC, i.due_date ASC, i.id DESC`;
+    } else {
+      // Urutan terbalik: Lunas paling atas -> Sebagian / Belum Dibayar -> Terlambat -> Dibatalkan terakhir
+      orderBySql = `CASE i.status
+        WHEN 'paid' THEN 1
+        WHEN 'partial' THEN 2
+        WHEN 'unpaid' THEN 3
+        WHEN 'overdue' THEN 4
+        WHEN 'cancelled' THEN 5
+        ELSE 6
+      END ASC, i.due_date DESC, i.id DESC`;
+    }
+  }
+
   const whereSql = where.join(' AND ');
   const totalRow = await db.queryOne<{ cnt: number }>(
     `SELECT COUNT(*) as cnt FROM invoices i JOIN customers c ON c.id = i.customer_id WHERE ${whereSql}`,
@@ -235,7 +262,7 @@ router.get('/billing/invoices', requirePermission('billing:read'), async (req, r
      FROM invoices i
      JOIN customers c ON c.id = i.customer_id
      WHERE ${whereSql}
-     ORDER BY i.id DESC
+     ORDER BY ${orderBySql}
      LIMIT $${params.length + 1} OFFSET $${params.length + 2}`,
     [...params, limit, offset]
   );
@@ -245,6 +272,8 @@ router.get('/billing/invoices', requirePermission('billing:read'), async (req, r
     total: Number(totalRow?.cnt || 0),
     page,
     limit,
+    sortBy,
+    sortDir,
   });
 });
 

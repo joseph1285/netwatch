@@ -18,6 +18,7 @@ import {
   ShieldAlert,
   Router,
   MessageSquare,
+  MessageSquareOff,
   Radio,
   Play,
   ArrowRight,
@@ -221,6 +222,7 @@ export function BillingDashboardsView({ mode }: { mode: 'utama' | 'billing' }) {
   const [quickAmount, setQuickAmount] = useState('');
   const [quickAdminFee, setQuickAdminFee] = useState('0');
   const [quickNotes, setQuickNotes] = useState('');
+  const [quickSendWa, setQuickSendWa] = useState(true);
   const [attemptKey, setAttemptKey] = useState(() => `shortcut-init-${Date.now()}`);
 
   useEffect(() => {
@@ -343,6 +345,7 @@ export function BillingDashboardsView({ mode }: { mode: 'utama' | 'billing' }) {
     setSelectedInvoiceId('auto');
     setQuickAmount(cust.total_unpaid > 0 ? String(cust.total_unpaid) : '');
     setQuickNotes('');
+    setQuickSendWa(true);
     setAttemptKey(`shortcut-${cust.id}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`);
   };
 
@@ -379,6 +382,7 @@ export function BillingDashboardsView({ mode }: { mode: 'utama' | 'billing' }) {
           status: 'verified',
           paidAt: new Date().toISOString().slice(0, 10),
           notes: quickNotes.trim() || 'Pembayaran cepat melalui pintasan Ringkasan Billing',
+          sendWhatsapp: quickSendWa,
           idempotencyKey: attemptKey,
         }),
       });
@@ -407,6 +411,7 @@ export function BillingDashboardsView({ mode }: { mode: 'utama' | 'billing' }) {
       setQuickAmount('');
       setQuickAdminFee('0');
       setQuickNotes('');
+      setQuickSendWa(true);
       setAttemptKey(`shortcut-done-${Date.now()}`);
       void queryClient.invalidateQueries({ queryKey: ['billing-dashboard'] });
       void queryClient.invalidateQueries({ queryKey: ['billing-payments'] });
@@ -719,9 +724,36 @@ export function BillingDashboardsView({ mode }: { mode: 'utama' | 'billing' }) {
                     </div>
                   </div>
 
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-1">
+                    <button
+                      type="button"
+                      onClick={() => setQuickSendWa(true)}
+                      className={`flex items-center gap-2 rounded-xl border px-3 py-2 text-left transition-colors cursor-pointer ${
+                        quickSendWa
+                          ? 'border-[#16A34A] bg-[#DCFCE7]/50 dark:bg-[#16A34A]/15 text-[#15803D] dark:text-emerald-300 font-semibold'
+                          : 'border-[#E9E2F0] dark:border-[#2C2240] text-[#766B83] dark:text-slate-400 hover:bg-white dark:hover:bg-[#1F1833]'
+                      }`}
+                    >
+                      <MessageSquare className="h-4 w-4 shrink-0" />
+                      <span>Kirim Pesan WhatsApp</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setQuickSendWa(false)}
+                      className={`flex items-center gap-2 rounded-xl border px-3 py-2 text-left transition-colors cursor-pointer ${
+                        !quickSendWa
+                          ? 'border-[#9333EA] bg-[#F3E8FF]/60 dark:bg-[#9333EA]/15 text-[#7E22CE] dark:text-[#C084FC] font-semibold'
+                          : 'border-[#E9E2F0] dark:border-[#2C2240] text-[#766B83] dark:text-slate-400 hover:bg-white dark:hover:bg-[#1F1833]'
+                      }`}
+                    >
+                      <MessageSquareOff className="h-4 w-4 shrink-0" />
+                      <span>Jangan Kirim Pesan</span>
+                    </button>
+                  </div>
+
                   <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-[#E9E2F0] dark:border-[#2C2240]">
                     <div className="text-[11px] text-[#766B83] dark:text-slate-400">
-                      Status langsung terverifikasi, membuka isolir otomatis bila lunas, dan mengantrekan kwitansi WhatsApp.
+                      Status langsung terverifikasi dan membuka isolir otomatis bila seluruh tagihan lunas.
                     </div>
                     <Button
                       size="sm"

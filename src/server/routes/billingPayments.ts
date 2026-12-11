@@ -251,6 +251,11 @@ router.post('/billing/payments', requirePermission('payments:write'), async (req
     return;
   }
 
+  const sendWhatsapp =
+    b.sendWhatsapp === undefined
+      ? true
+      : b.sendWhatsapp !== false && b.sendWhatsapp !== 'false' && b.sendWhatsapp !== 0;
+
   const result = await recordAndVerifyPayment({
     customerId,
     invoiceIds: Array.isArray(b.invoiceIds) ? b.invoiceIds.map(Number) : undefined,
@@ -266,6 +271,7 @@ router.post('/billing/payments', requirePermission('payments:write'), async (req
     proofDataUrl: b.proofDataUrl ? String(b.proofDataUrl) : '',
     notes: b.notes ? String(b.notes) : '',
     paidAt: b.paidAt ? String(b.paidAt) : new Date().toISOString().slice(0, 10),
+    sendWhatsapp,
     actor: req.auth?.username || 'admin',
   });
 
@@ -346,10 +352,17 @@ router.post('/billing/payments/:id/verify', requirePermission('payments:write'),
     await refreshCustomerPaymentStatus(py.customer_id);
   });
 
-  const waReceipt = await enqueuePaymentConfirmationWhatsapp({
-    paymentId: id,
-    actor: req.auth?.username || 'admin',
-  });
+  const sendWhatsapp =
+    req.body?.sendWhatsapp === undefined
+      ? true
+      : req.body.sendWhatsapp !== false && req.body.sendWhatsapp !== 'false' && req.body.sendWhatsapp !== 0;
+
+  const waReceipt = sendWhatsapp
+    ? await enqueuePaymentConfirmationWhatsapp({
+        paymentId: id,
+        actor: req.auth?.username || 'admin',
+      })
+    : { queued: false, skippedReason: 'Pengiriman WhatsApp dinonaktifkan admin untuk transaksi ini' };
   const unisolir = await tryAutoUnisolateCustomer(py.customer_id, req.auth?.username || 'admin', 'auto');
   await writeAuditLog(req, 'VERIFY_PAYMENT', 'payment', id, `Verifikasi pembayaran ${py.payment_number}`);
   res.json({ ok: true, unisolir, waReceipt });

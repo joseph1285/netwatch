@@ -25,6 +25,8 @@ import {
   TrendingDown,
   Wallet,
   Receipt,
+  MessageSquare,
+  MessageSquareOff,
 } from 'lucide-react';
 import { apiFetch } from '../../lib/api';
 import {
@@ -121,6 +123,8 @@ export function PaymentsFinanceView({ mode }: { mode: 'payments' | 'finance' }) 
   const [payStatus, setPayStatus] = useState<'verified' | 'pending'>('verified');
   const [payDate, setPayDate] = useState(new Date().toISOString().slice(0, 10));
   const [payNotes, setPayNotes] = useState('');
+  const [paySendWa, setPaySendWa] = useState(true);
+  const [payAttemptKey, setPayAttemptKey] = useState('');
   const [proofFileName, setProofFileName] = useState('');
   const [proofDataUrl, setProofDataUrl] = useState('');
   const [proofPreview, setProofPreview] = useState<PaymentRow | null>(null);
@@ -320,7 +324,8 @@ export function PaymentsFinanceView({ mode }: { mode: 'payments' | 'finance' }) 
           notes: payNotes,
           proofFileName,
           proofDataUrl,
-          idempotencyKey: `web-${payCustomerId}-${Date.now()}`,
+          sendWhatsapp: paySendWa,
+          idempotencyKey: payAttemptKey || `web-${payCustomerId}-${Date.now()}`,
         }),
       }),
     onSuccess: (res) => {
@@ -330,6 +335,8 @@ export function PaymentsFinanceView({ mode }: { mode: 'payments' | 'finance' }) 
       setProofFileName('');
       setProofDataUrl('');
       setSelectedInvoiceIds([]);
+      setPaySendWa(true);
+      setPayAttemptKey('');
       const notes: string[] = [];
       if (res.unisolirResult?.unisolated) {
         notes.push('Layanan pelanggan otomatis dibuka isolirnya.');
@@ -346,11 +353,14 @@ export function PaymentsFinanceView({ mode }: { mode: 'payments' | 'finance' }) 
       });
       void queryClient.invalidateQueries({ queryKey: ['billing-payments'] });
       void queryClient.invalidateQueries({ queryKey: ['billing-invoices'] });
+      void queryClient.invalidateQueries({ queryKey: ['billing-invoice-detail'] });
       void queryClient.invalidateQueries({ queryKey: ['billing-customers'] });
       void queryClient.invalidateQueries({ queryKey: ['billing-cash-accounts'] });
       void queryClient.invalidateQueries({ queryKey: ['billing-dashboard'] });
+      void queryClient.invalidateQueries({ queryKey: ['billing-reports'] });
     },
     onError: (err) => {
+      setPayAttemptKey(`web-pay-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`);
       toast({
         title: 'Gagal mencatat pembayaran',
         description: err instanceof Error ? err.message : 'Terjadi kesalahan saat menyimpan pembayaran',
@@ -719,6 +729,8 @@ export function PaymentsFinanceView({ mode }: { mode: 'payments' | 'finance' }) 
               onClick={() => {
                 const defaultAcc = activeCashAccounts.find((a) => a.is_default) || activeCashAccounts[0];
                 if (defaultAcc) setCashAccountId(String(defaultAcc.id));
+                setPaySendWa(true);
+                setPayAttemptKey(`web-pay-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`);
                 setPayModalOpen(true);
               }}
             >
@@ -989,6 +1001,48 @@ export function PaymentsFinanceView({ mode }: { mode: 'payments' | 'finance' }) 
             <div>
               <label className="block mb-1 font-semibold">Catatan</label>
               <Input value={payNotes} onChange={(e) => setPayNotes(e.target.value)} placeholder="Keterangan transfer" />
+            </div>
+            <div className="sm:col-span-2 rounded-xl border border-[#E9E2F0] dark:border-[#2C2240] p-3 space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-semibold text-[#241B32] dark:text-slate-100">
+                  Pengiriman Notifikasi WhatsApp (Transaksi Ini)
+                </span>
+                <span className="text-[11px] text-[#766B83] dark:text-slate-400">
+                  Tidak mengubah pengaturan WhatsApp global
+                </span>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={() => setPaySendWa(true)}
+                  className={`flex items-center gap-2 rounded-xl border px-3 py-2 text-left transition-colors cursor-pointer ${
+                    paySendWa
+                      ? 'border-[#16A34A] bg-[#DCFCE7]/50 dark:bg-[#16A34A]/15 text-[#15803D] dark:text-emerald-300 font-semibold'
+                      : 'border-[#E9E2F0] dark:border-[#2C2240] text-[#766B83] dark:text-slate-400 hover:bg-[#FAF8FD] dark:hover:bg-[#1F1833]'
+                  }`}
+                >
+                  <MessageSquare className="h-4 w-4 shrink-0" />
+                  <div>
+                    <div>Kirim Pesan WhatsApp</div>
+                    <div className="text-[11px] font-normal opacity-80">Kirim struk pembayaran ke pelanggan</div>
+                  </div>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setPaySendWa(false)}
+                  className={`flex items-center gap-2 rounded-xl border px-3 py-2 text-left transition-colors cursor-pointer ${
+                    !paySendWa
+                      ? 'border-[#9333EA] bg-[#F3E8FF]/60 dark:bg-[#9333EA]/15 text-[#7E22CE] dark:text-[#C084FC] font-semibold'
+                      : 'border-[#E9E2F0] dark:border-[#2C2240] text-[#766B83] dark:text-slate-400 hover:bg-[#FAF8FD] dark:hover:bg-[#1F1833]'
+                  }`}
+                >
+                  <MessageSquareOff className="h-4 w-4 shrink-0" />
+                  <div>
+                    <div>Jangan Kirim Pesan</div>
+                    <div className="text-[11px] font-normal opacity-80">Simpan pembayaran tanpa notif WA</div>
+                  </div>
+                </button>
+              </div>
             </div>
           </div>
           <div className="flex justify-end gap-2 pt-4 mt-4 border-t border-[#E9E2F0] dark:border-[#2C2240]">

@@ -826,6 +826,7 @@ export async function recordAndVerifyPayment(params: {
   proofDataUrl?: string;
   notes?: string;
   paidAt?: string;
+  sendWhatsapp?: boolean;
   actor: string;
 }): Promise<{
   paymentId: number;
@@ -956,10 +957,17 @@ export async function recordAndVerifyPayment(params: {
   let unisolirResult: { unisolated: boolean; reason: string } | null = null;
   let waReceiptResult: { queued: boolean; skippedReason?: string } | null = null;
   if (status === 'verified') {
-    waReceiptResult = await enqueuePaymentConfirmationWhatsapp({
-      paymentId: txResult.paymentId,
-      actor: params.actor,
-    });
+    if (params.sendWhatsapp !== false) {
+      waReceiptResult = await enqueuePaymentConfirmationWhatsapp({
+        paymentId: txResult.paymentId,
+        actor: params.actor,
+      });
+    } else {
+      waReceiptResult = {
+        queued: false,
+        skippedReason: 'Pengiriman WhatsApp dinonaktifkan admin untuk transaksi ini',
+      };
+    }
     unisolirResult = await tryAutoUnisolateCustomer(params.customerId, params.actor, 'auto');
   }
 
