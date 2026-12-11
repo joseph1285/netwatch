@@ -592,6 +592,22 @@ export async function dispatchViaAdapter(params: {
   };
 }
 
+export async function isWhatsappCategoryEnabled(
+  templateKey: string
+): Promise<{ enabled: boolean; title?: string }> {
+  const key = String(templateKey || '').trim();
+  if (!key) return { enabled: true };
+  const row = await db.queryOne<{ title: string; is_enabled: number | boolean | null }>(
+    'SELECT title, COALESCE(is_enabled, 1) as is_enabled FROM whatsapp_templates WHERE template_key = $1',
+    [key]
+  );
+  if (!row) return { enabled: true };
+  return {
+    enabled: Number(row.is_enabled) !== 0 && row.is_enabled !== false,
+    title: row.title,
+  };
+}
+
 export async function enqueueWhatsAppMessage(params: {
   customerId?: number | null;
   invoiceId?: number | null;
@@ -614,6 +630,14 @@ export async function enqueueWhatsAppMessage(params: {
   metaTemplateLanguage?: string;
   metaTemplateParams?: string[];
 }): Promise<{ queued: boolean; messageId?: number; skippedReason?: string }> {
+  const catStatus = await isWhatsappCategoryEnabled(params.templateKey);
+  if (!catStatus.enabled) {
+    return {
+      queued: false,
+      skippedReason: `Kategori notifikasi "${catStatus.title || params.templateKey}" sedang dinonaktifkan (OFF)`,
+    };
+  }
+
   const phone = normalizeWhatsappPhone(params.phone);
   if (!phone) {
     return { queued: false, skippedReason: 'Nomor WhatsApp pelanggan kosong' };

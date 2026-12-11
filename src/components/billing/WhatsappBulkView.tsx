@@ -26,6 +26,7 @@ interface WaTemplate {
   template_key: string;
   title: string;
   content: string;
+  is_enabled?: boolean;
 }
 
 interface WaMessageRow {
@@ -131,6 +132,9 @@ export function WhatsappBulkView() {
         `Kampanye ${res.campaignId}: ${res.queuedCount} pesan masuk antrean worker (${res.skippedDuplicate} duplikat dilewati dari ${res.totalMatched} target).`
       );
       void queryClient.invalidateQueries({ queryKey: ['billing-wa-messages'] });
+    },
+    onError: (err) => {
+      setNotice(err instanceof Error ? err.message : 'Gagal mengirim broadcast WhatsApp');
     },
   });
 
@@ -434,9 +438,16 @@ export function WhatsappBulkView() {
                 }}
               >
                 {templates.map((t) => (
-                  <option key={t.template_key} value={t.template_key}>{t.title}</option>
+                  <option key={t.template_key} value={t.template_key}>
+                    {t.title}{t.is_enabled === false ? ' (NONAKTIF / OFF)' : ''}
+                  </option>
                 ))}
               </Select>
+              {activeTemplate?.is_enabled === false && (
+                <div className="mt-1 text-[11px] text-amber-600 dark:text-amber-400">
+                  Kategori ini berstatus OFF di Editor Template Pesan WhatsApp sehingga pengiriman akan ditolak.
+                </div>
+              )}
             </div>
             <div>
               <label className="block mb-1 font-medium">Jeda Antar Pesan (Detik)</label>

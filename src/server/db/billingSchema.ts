@@ -277,6 +277,7 @@ export function initBillingSqliteTables(sqliteDb: DatabaseSync): void {
       template_key TEXT NOT NULL UNIQUE,
       title TEXT NOT NULL,
       content TEXT NOT NULL,
+      is_enabled INTEGER NOT NULL DEFAULT 1,
       updated_at TEXT NOT NULL DEFAULT (datetime('now'))
     );
 
@@ -565,6 +566,7 @@ export function initBillingSqliteTables(sqliteDb: DatabaseSync): void {
   ensureCol('whatsapp_messages', 'cancelled_at', 'TEXT');
   ensureCol('whatsapp_messages', 'payment_id', 'INTEGER REFERENCES payments(id) ON DELETE SET NULL');
   ensureCol('whatsapp_messages', 'max_attempts', 'INTEGER NOT NULL DEFAULT 3');
+  ensureCol('whatsapp_templates', 'is_enabled', 'INTEGER NOT NULL DEFAULT 1');
   ensureCol('whatsapp_messages', 'meta_template_name', "TEXT NOT NULL DEFAULT ''");
   sqliteDb.exec('CREATE INDEX IF NOT EXISTS idx_wa_messages_idempotency ON whatsapp_messages(idempotency_key);');
   sqliteDb.exec('CREATE INDEX IF NOT EXISTS idx_wa_messages_payment ON whatsapp_messages(payment_id);');
@@ -854,7 +856,7 @@ Terima kasih atas pembayaran Anda.`;
     );
     if (!exists) {
       await db.run(
-        'INSERT INTO whatsapp_templates (template_key, title, content) VALUES ($1, $2, $3)',
+        'INSERT INTO whatsapp_templates (template_key, title, content, is_enabled) VALUES ($1, $2, $3, 1)',
         [key, title, content]
       );
     } else if (key === 'payment' && exists.content.trim() === LEGACY_PAYMENT_TPL.trim()) {

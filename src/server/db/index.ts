@@ -214,6 +214,11 @@ class NetWatchDatabase {
         const widgetWaSql = fs.readFileSync(widgetWaMigrationPath, 'utf8');
         await this.pgPool.query(widgetWaSql);
       }
+      const waTplToggleMigrationPath = path.resolve(process.cwd(), 'db/migrations/006_whatsapp_template_toggle.sql');
+      if (fs.existsSync(waTplToggleMigrationPath)) {
+        const waTplToggleSql = fs.readFileSync(waTplToggleMigrationPath, 'utf8');
+        await this.pgPool.query(waTplToggleSql);
+      }
     } else if (this.sqliteDb) {
       this.sqliteDb.exec(`
         CREATE TABLE IF NOT EXISTS users (

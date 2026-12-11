@@ -7,6 +7,7 @@ import {
   enqueueWhatsAppMessage,
   getWhatsAppRateConfig,
   getWhatsAppSessionInfo,
+  isWhatsappCategoryEnabled,
   regenerateWhatsAppQr,
   renderWaTemplate,
   startWhatsAppQrPairing,
@@ -196,23 +197,89 @@ router.post('/billing/whatsapp/queue/resume', requirePermission('whatsapp:send')
 
 // --- TEMPLATES ---
 router.get('/billing/whatsapp/templates', requirePermission('whatsapp:send'), async (_req, res) => {
-  const rows = await db.query('SELECT * FROM whatsapp_templates ORDER BY id ASC');
-  res.json(rows);
+  const rows = await db.query<{
+    id: number;
+    template_key: string;
+    title: string;
+    content: string;
+    is_enabled: number | boolean;
+    updated_at: string;
+  }>('SELECT id, template_key, title, content, COALESCE(is_enabled, 1) as is_enabled, updated_at FROM whatsapp_templates ORDER BY id ASC');
+  res.json(
+    rows.map((r) => ({
+      ...r,
+      is_enabled: Number(r.is_enabled ?? 1) !== 0 && r.is_enabled !== false,
+    }))
+  );
 });
 
 router.put('/billing/whatsapp/templates/:key', requirePermission('settings:manage'), async (req: AuthenticatedRequest, res) => {
   const key = String(req.params.key || '').trim();
+  const existing = await db.queryOne<{ id: number; title: string; is_enabled: number }>(
+    'SELECT id, title, COALESCE(is_enabled, 1) as is_enabled FROM whatsapp_templates WHERE template_key = $1',
+    [key]
+  );
+  if (!existing) {
+    res.status(404).json({ error: 'Template notifikasi tidak ditemukan' });
+    return;
+  }
+
   const content = String(req.body?.content || '').trim();
   if (!content) {
     res.status(400).json({ error: 'Isi template tidak boleh kosong' });
     return;
   }
+  const hasEnabled = req.body?.is_enabled !== undefined;
+  const nextEnabled = hasEnabled ? (req.body.is_enabled ? 1 : 0) : Number(existing.is_enabled ?? 1);
+
   await db.run(
-    `UPDATE whatsapp_templates SET content = $1, title = COALESCE(NULLIF($2, ''), title), updated_at = CURRENT_TIMESTAMP WHERE template_key = $3`,
-    [content, String(req.body?.title || '').trim(), key]
+    `UPDATE whatsapp_templates SET content = $1, title = COALESCE(NULLIF($2, ''), title), is_enabled = $3, updated_at = CURRENT_TIMESTAMP WHERE template_key = $4`,
+    [content, String(req.body?.title || '').trim(), nextEnabled, key]
   );
-  await writeAuditLog(req, 'UPDATE_WA_TEMPLATE', 'whatsapp_template', key, `Update template WA ${key}`);
-  res.json({ ok: true });
+  await writeAuditLog(
+    req,
+    'UPDATE_WA_TEMPLATE',
+    'whatsapp_template',
+    key,
+    `Update template WA ${key} (status: ${nextEnabled ? 'ON' : 'OFF'})`
+  );
+  res.json({ ok: true, template_key: key, is_enabled: Boolean(nextEnabled) });
+});
+
+router.patch('/billing/whatsapp/templates/:key/toggle', requirePermission('settings:manage'), async (req: AuthenticatedRequest, res) => {
+  const key = String(req.params.key || '').trim();
+  const existing = await db.queryOne<{ id: number; title: string; is_enabled: number }>(
+    'SELECT id, title, COALESCE(is_enabled, 1) as is_enabled FROM whatsapp_templates WHERE template_key = $1',
+    [key]
+  );
+  if (!existing) {
+    res.status(404).json({ error: 'Kategori template WhatsApp tidak ditemukan' });
+    return;
+  }
+  if (req.body?.is_enabled === undefined) {
+    res.status(400).json({ error: 'Parameter is_enabled wajib dikirim' });
+    return;
+  }
+  const nextEnabled =
+    req.body.is_enabled === true || req.body.is_enabled === 1 || req.body.is_enabled === 'true' ? 1 : 0;
+
+  await db.run(
+    `UPDATE whatsapp_templates SET is_enabled = $1, updated_at = CURRENT_TIMESTAMP WHERE template_key = $2`,
+    [nextEnabled, key]
+  );
+  await writeAuditLog(
+    req,
+    'TOGGLE_WA_CATEGORY',
+    'whatsapp_template',
+    key,
+    `${nextEnabled ? 'Aktifkan' : 'Nonaktifkan'} notifikasi WhatsApp kategori ${existing.title} (${key})`
+  );
+  res.json({
+    ok: true,
+    template_key: key,
+    title: existing.title,
+    is_enabled: Boolean(nextEnabled),
+  });
 });
 
 // --- MESSAGES & QUEUE ---
@@ -391,8 +458,16 @@ router.post('/billing/whatsapp/preview-bulk', requirePermission('whatsapp:send')
 
 router.post('/billing/whatsapp/send-bulk', requirePermission('whatsapp:send'), async (req: AuthenticatedRequest, res) => {
   const b = req.body || {};
-  const targets = await queryCustomersForWaFilter(b);
   const templateKey = String(b.templateKey || 'invoice');
+  const catStatus = await isWhatsappCategoryEnabled(templateKey);
+  if (!catStatus.enabled) {
+    res.status(400).json({
+      error: `Kategori notifikasi "${catStatus.title || templateKey}" sedang dinonaktifkan (OFF) di Editor Template Pesan WhatsApp.`,
+    });
+    return;
+  }
+
+  const targets = await queryCustomersForWaFilter(b);
   let templateContent = String(b.customMessage || '').trim();
   if (!templateContent) {
     const tpl = await db.queryOne<{ content: string }>(
@@ -487,9 +562,19 @@ router.post('/billing/whatsapp/queue/stop', requirePermission('whatsapp:send'), 
 
 router.post('/billing/whatsapp/messages/:id/retry', requirePermission('whatsapp:send'), async (req: AuthenticatedRequest, res) => {
   const id = Number(req.params.id);
-  const msg = await db.queryOne<{ id: number; status: string }>('SELECT id, status FROM whatsapp_messages WHERE id = $1', [id]);
+  const msg = await db.queryOne<{ id: number; status: string; template_key: string }>(
+    'SELECT id, status, template_key FROM whatsapp_messages WHERE id = $1',
+    [id]
+  );
   if (!msg) {
     res.status(404).json({ error: 'Pesan tidak ditemukan' });
+    return;
+  }
+  const catStatus = await isWhatsappCategoryEnabled(msg.template_key);
+  if (!catStatus.enabled) {
+    res.status(400).json({
+      error: `Tidak dapat mengirim ulang karena kategori "${catStatus.title || msg.template_key}" sedang dinonaktifkan (OFF).`,
+    });
     return;
   }
   await db.run(`UPDATE whatsapp_messages SET status = 'queued', error_message = '', next_retry_at = NULL WHERE id = $1`, [id]);

@@ -2,7 +2,13 @@ import type { Server as SocketIOServer } from 'socket.io';
 import { db } from '../db/index.ts';
 import { executeMikrotikIsolation, getDefaultActiveRouter } from './mikrotikBillingAdapter.ts';
 import { syncCustomerToRadius } from './radiusAdapter.ts';
-import { dispatchViaAdapter, enqueueWhatsAppMessage, getWhatsAppRateConfig, renderWaTemplate } from './whatsappGateway.ts';
+import {
+  dispatchViaAdapter,
+  enqueueWhatsAppMessage,
+  getWhatsAppRateConfig,
+  isWhatsappCategoryEnabled,
+  renderWaTemplate,
+} from './whatsappGateway.ts';
 import { runGenieAcsAutoSyncTick } from './genieacsClient.ts';
 
 let billingIo: SocketIOServer | null = null;
@@ -177,8 +183,8 @@ export async function generateInvoicesForPeriod(params: {
   let totalBilled = 0;
   const createdInvoiceIds: number[] = [];
 
-  const invoiceTemplateRow = await db.queryOne<{ content: string }>(
-    "SELECT content FROM whatsapp_templates WHERE template_key = 'invoice'"
+  const invoiceTemplateRow = await db.queryOne<{ content: string; is_enabled: number | boolean }>(
+    "SELECT content, COALESCE(is_enabled, 1) as is_enabled FROM whatsapp_templates WHERE template_key = 'invoice'"
   );
 
   for (const cust of customers) {
@@ -348,7 +354,12 @@ export async function generateInvoicesForPeriod(params: {
     totalBilled += totalAmount;
     createdInvoiceIds.push(invId);
 
-    if (params.sendWhatsapp && cust.whatsapp_number && invoiceTemplateRow?.content) {
+    if (
+      params.sendWhatsapp &&
+      cust.whatsapp_number &&
+      invoiceTemplateRow?.content &&
+      Number(invoiceTemplateRow.is_enabled ?? 1) !== 0
+    ) {
       const msg = renderWaTemplate(invoiceTemplateRow.content, {
         nama_pelanggan: cust.full_name,
         periode: formatPeriodeLabel(params.period),
@@ -516,10 +527,10 @@ export async function tryAutoUnisolateCustomer(
     await db.run(`UPDATE customers SET status = 'active', updated_at = CURRENT_TIMESTAMP WHERE id = $1`, [customerId]);
 
     if (cust.whatsapp_number) {
-      const tpl = await db.queryOne<{ content: string }>(
-        "SELECT content FROM whatsapp_templates WHERE template_key = 'unisolir'"
+      const tpl = await db.queryOne<{ content: string; is_enabled: number | boolean }>(
+        "SELECT content, COALESCE(is_enabled, 1) as is_enabled FROM whatsapp_templates WHERE template_key = 'unisolir'"
       );
-      if (tpl?.content) {
+      if (tpl?.content && Number(tpl.is_enabled ?? 1) !== 0) {
         const msg = renderWaTemplate(tpl.content, { nama_pelanggan: cust.full_name });
         await enqueueWhatsAppMessage({
           customerId,
@@ -622,10 +633,10 @@ export async function isolateCustomerNow(params: {
     await db.run(`UPDATE customers SET status = 'isolated', updated_at = CURRENT_TIMESTAMP WHERE id = $1`, [params.customerId]);
 
     if (cust.whatsapp_number) {
-      const tpl = await db.queryOne<{ content: string }>(
-        "SELECT content FROM whatsapp_templates WHERE template_key = 'isolir'"
+      const tpl = await db.queryOne<{ content: string; is_enabled: number | boolean }>(
+        "SELECT content, COALESCE(is_enabled, 1) as is_enabled FROM whatsapp_templates WHERE template_key = 'isolir'"
       );
-      if (tpl?.content) {
+      if (tpl?.content && Number(tpl.is_enabled ?? 1) !== 0) {
         const inv = params.invoiceForNotify;
         const msg = renderWaTemplate(tpl.content, {
           nama_pelanggan: cust.full_name,
@@ -733,9 +744,15 @@ export async function enqueuePaymentConfirmationWhatsapp(params: {
     const metaTemplateName = (sysMap.get('wa_cloud_payment_template_name') || '').trim();
     const metaTemplateLanguage = (sysMap.get('wa_cloud_template_language') || 'id').trim() || 'id';
 
-    const tpl = await db.queryOne<{ content: string }>(
-      "SELECT content FROM whatsapp_templates WHERE template_key = 'payment'"
+    const tpl = await db.queryOne<{ title: string; content: string; is_enabled: number | boolean }>(
+      "SELECT title, content, COALESCE(is_enabled, 1) as is_enabled FROM whatsapp_templates WHERE template_key = 'payment'"
     );
+    if (tpl && Number(tpl.is_enabled ?? 1) === 0) {
+      return {
+        queued: false,
+        skippedReason: `Kategori notifikasi "${tpl.title}" sedang dinonaktifkan (OFF)`,
+      };
+    }
 
     const invoiceNumberStr = allocs.length > 0 ? allocs.map((a) => a.invoice_number).join(', ') : py.payment_number;
     const periodeStr =
@@ -1050,10 +1067,10 @@ export async function runAutoIsolirCycle(options: {
   );
 
   if (preDueRows.length > 0) {
-    const preTpl = await db.queryOne<{ content: string }>(
-      "SELECT content FROM whatsapp_templates WHERE template_key = 'pre_isolir'"
+    const preTpl = await db.queryOne<{ content: string; is_enabled: number | boolean }>(
+      "SELECT content, COALESCE(is_enabled, 1) as is_enabled FROM whatsapp_templates WHERE template_key = 'pre_isolir'"
     );
-    if (preTpl?.content) {
+    if (preTpl?.content && Number(preTpl.is_enabled ?? 1) !== 0) {
       for (const row of preDueRows) {
         if (!row.whatsapp_number) continue;
         const msg = renderWaTemplate(preTpl.content, {
@@ -1229,6 +1246,19 @@ async function processWhatsAppQueueTick(): Promise<void> {
       await db.run(
         `UPDATE notification_queue SET status = 'stopped', updated_at = CURRENT_TIMESTAMP WHERE id = $1`,
         [job.id]
+      );
+      return;
+    }
+
+    const catStatus = await isWhatsappCategoryEnabled(msg.template_key);
+    if (!catStatus.enabled) {
+      await db.run(
+        `UPDATE whatsapp_messages SET status = 'cancelled', error_message = $1, cancelled_at = CURRENT_TIMESTAMP WHERE id = $2`,
+        [`Dibatalkan: Kategori "${catStatus.title || msg.template_key}" dinonaktifkan (OFF)`, msg.id]
+      );
+      await db.run(
+        `UPDATE notification_queue SET status = 'stopped', last_error = $1, updated_at = CURRENT_TIMESTAMP WHERE id = $2`,
+        ['Kategori notifikasi dinonaktifkan (OFF)', job.id]
       );
       return;
     }

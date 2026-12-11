@@ -18,7 +18,7 @@ import {
 import { apiFetch } from '../../lib/api';
 import { formatRupiah } from '../../lib/billingFormat';
 import { useAppStore } from '../../store/authStore';
-import { Button, Input, Panel, Select } from '../ui';
+import { Button, Input, Panel, Select, useToast } from '../ui';
 import { BillingStatusBadge } from './BillingStatus';
 
 export type SettingsSection =
@@ -85,6 +85,7 @@ export function BillingSettingsSuiteView({ section }: { section: SettingsSection
   const user = useAppStore((s) => s.user);
   const setActiveNav = useAppStore((s) => s.setActiveNav);
   const isSuperAdmin = Boolean(user?.roles.includes('super_admin'));
+  const { toast } = useToast();
 
   const [notice, setNotice] = useState('');
   const [errorMsg, setErrorMsg] = useState('');
@@ -225,7 +226,16 @@ export function BillingSettingsSuiteView({ section }: { section: SettingsSection
 
   const { data: waTemplates = [] } = useQuery({
     queryKey: ['billing-wa-templates'],
-    queryFn: () => apiFetch<Array<{ id: number; template_key: string; title: string; content: string }>>('/api/billing/whatsapp/templates'),
+    queryFn: () =>
+      apiFetch<
+        Array<{
+          id: number;
+          template_key: string;
+          title: string;
+          content: string;
+          is_enabled?: boolean;
+        }>
+      >('/api/billing/whatsapp/templates'),
     enabled: section === 'whatsapp',
   });
 
@@ -258,10 +268,74 @@ export function BillingSettingsSuiteView({ section }: { section: SettingsSection
 
   const [editingTplKey, setEditingTplKey] = useState('invoice');
   const [editingTplBody, setEditingTplBody] = useState('');
+  const [editingTplEnabled, setEditingTplEnabled] = useState(true);
   useEffect(() => {
     const found = waTemplates.find((t) => t.template_key === editingTplKey);
-    if (found) setEditingTplBody(found.content);
+    if (found) {
+      setEditingTplBody(found.content);
+      setEditingTplEnabled(found.is_enabled !== false);
+    }
   }, [editingTplKey, waTemplates]);
+
+  const toggleWaCategoryMutation = useMutation({
+    mutationFn: ({ key, is_enabled }: { key: string; is_enabled: boolean }) =>
+      apiFetch<{ ok: boolean; template_key: string; title: string; is_enabled: boolean }>(
+        `/api/billing/whatsapp/templates/${key}/toggle`,
+        {
+          method: 'PATCH',
+          body: JSON.stringify({ is_enabled }),
+        }
+      ),
+    onSuccess: (res) => {
+      setErrorMsg('');
+      setEditingTplEnabled(res.is_enabled);
+      queryClient.setQueryData<
+        Array<{ id: number; template_key: string; title: string; content: string; is_enabled?: boolean }>
+      >(['billing-wa-templates'], (prev) =>
+        (prev || []).map((item) =>
+          item.template_key === res.template_key ? { ...item, is_enabled: res.is_enabled } : item
+        )
+      );
+      toast({
+        title: 'Pengaturan notifikasi disimpan',
+        description: `${res.title}: ${res.is_enabled ? 'ON — Notifikasi Aktif' : 'OFF — Notifikasi Nonaktif'}`,
+        variant: res.is_enabled ? 'success' : 'info',
+      });
+      void queryClient.invalidateQueries({ queryKey: ['billing-wa-templates'] });
+    },
+    onError: (err, vars) => {
+      setEditingTplEnabled(!vars.is_enabled);
+      const msg = err instanceof Error ? err.message : 'Gagal menyimpan pengaturan kategori WhatsApp';
+      setErrorMsg(msg);
+      toast({ title: 'Gagal menyimpan pengaturan', description: msg, variant: 'error' });
+    },
+  });
+
+  const saveWaTemplateMutation = useMutation({
+    mutationFn: ({ key, content, is_enabled }: { key: string; content: string; is_enabled: boolean }) =>
+      apiFetch<{ ok: boolean; template_key: string; is_enabled: boolean }>(
+        `/api/billing/whatsapp/templates/${key}`,
+        {
+          method: 'PUT',
+          body: JSON.stringify({ content, is_enabled }),
+        }
+      ),
+    onSuccess: (res) => {
+      setErrorMsg('');
+      setNotice(`Template '${res.template_key}' berhasil disimpan.`);
+      toast({
+        title: 'Pengaturan template disimpan',
+        description: `${res.is_enabled ? 'ON: Notifikasi Aktif' : 'OFF: Notifikasi Nonaktif'}`,
+        variant: 'success',
+      });
+      void queryClient.invalidateQueries({ queryKey: ['billing-wa-templates'] });
+    },
+    onError: (err) => {
+      const msg = err instanceof Error ? err.message : 'Gagal menyimpan template WhatsApp';
+      setErrorMsg(msg);
+      toast({ title: 'Gagal menyimpan template', description: msg, variant: 'error' });
+    },
+  });
 
   // --- MIKROTIK SETTINGS ---
   const { data: routers = [], refetch: refetchRouters } = useQuery({
@@ -749,22 +823,109 @@ export function BillingSettingsSuiteView({ section }: { section: SettingsSection
 
         {/* Editable Templates */}
         <Panel className="p-5 space-y-4">
-          <h3 className="text-sm font-semibold">Editor Template Pesan WhatsApp</h3>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h3 className="text-sm font-semibold">Editor Template Pesan WhatsApp</h3>
+              <p className="text-[11px] text-[#766B83] dark:text-slate-400">
+                Aktifkan atau nonaktifkan pengiriman per kategori. Menonaktifkan kategori tidak menghapus template pesan.
+              </p>
+            </div>
+          </div>
+
           <div className="flex flex-wrap gap-2">
-            {waTemplates.map((t) => (
-              <button
-                key={t.template_key}
-                onClick={() => setEditingTplKey(t.template_key)}
-                className={`px-3 py-1.5 rounded text-xs font-medium cursor-pointer ${
-                  editingTplKey === t.template_key
-                    ? 'bg-sky-600 text-white'
-                    : 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300'
+            {waTemplates.map((t) => {
+              const isTabOn = t.is_enabled !== false;
+              const isSelected = editingTplKey === t.template_key;
+              return (
+                <button
+                  key={t.template_key}
+                  type="button"
+                  onClick={() => setEditingTplKey(t.template_key)}
+                  className={`inline-flex items-center gap-2 px-3 py-1.5 rounded-lg text-xs font-medium cursor-pointer transition-colors ${
+                    isSelected
+                      ? 'bg-sky-600 text-white'
+                      : 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700'
+                  }`}
+                >
+                  <span
+                    className={`h-2 w-2 rounded-full shrink-0 ${
+                      isTabOn ? 'bg-emerald-400' : isSelected ? 'bg-slate-300' : 'bg-slate-400'
+                    }`}
+                  />
+                  <span>{t.title}</span>
+                  <span
+                    className={`text-[10px] font-semibold uppercase ${
+                      isSelected
+                        ? 'text-white/90'
+                        : isTabOn
+                          ? 'text-emerald-600 dark:text-emerald-400'
+                          : 'text-slate-400 dark:text-slate-500'
+                    }`}
+                  >
+                    {isTabOn ? 'ON' : 'OFF'}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+
+          {(() => {
+            const activeTpl = waTemplates.find((t) => t.template_key === editingTplKey);
+            return (
+              <div
+                className={`rounded-lg border px-4 py-3 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 transition-colors ${
+                  editingTplEnabled
+                    ? 'border-emerald-200 dark:border-emerald-900/60 bg-emerald-50/50 dark:bg-emerald-950/20'
+                    : 'border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900/40'
                 }`}
               >
-                {t.title}
-              </button>
-            ))}
-          </div>
+                <label className="inline-flex items-start sm:items-center gap-2.5 cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    className="mt-0.5 sm:mt-0 h-4 w-4 accent-[#9333EA] rounded cursor-pointer"
+                    checked={editingTplEnabled}
+                    disabled={toggleWaCategoryMutation.isPending}
+                    onChange={(e) => {
+                      const nextVal = e.target.checked;
+                      setEditingTplEnabled(nextVal);
+                      toggleWaCategoryMutation.mutate({
+                        key: editingTplKey,
+                        is_enabled: nextVal,
+                      });
+                    }}
+                  />
+                  <div>
+                    <div className="text-xs font-semibold text-[#241B32] dark:text-slate-100">
+                      Kirim {activeTpl?.title || editingTplKey}
+                    </div>
+                    <div className="text-[11px] text-[#766B83] dark:text-slate-400">
+                      {editingTplEnabled
+                        ? 'Pesan WhatsApp untuk kategori ini akan dikirim otomatis dan manual sesuai pemicunya.'
+                        : 'Pengiriman WhatsApp untuk kategori ini dihentikan sementara; isi template tetap tersimpan aman.'}
+                    </div>
+                  </div>
+                </label>
+
+                <div className="inline-flex items-center gap-2 shrink-0 text-xs font-semibold">
+                  <span
+                    className={`h-2 w-2 rounded-full ${
+                      editingTplEnabled ? 'bg-[#16A34A]' : 'bg-slate-400'
+                    }`}
+                  />
+                  <span
+                    className={
+                      editingTplEnabled
+                        ? 'text-[#15803D] dark:text-emerald-400'
+                        : 'text-slate-600 dark:text-slate-400'
+                    }
+                  >
+                    {editingTplEnabled ? 'ON: Notifikasi Aktif' : 'OFF: Notifikasi Nonaktif'}
+                  </span>
+                </div>
+              </div>
+            );
+          })()}
+
           <textarea
             rows={7}
             value={editingTplBody}
@@ -774,16 +935,17 @@ export function BillingSettingsSuiteView({ section }: { section: SettingsSection
           <div className="flex justify-end">
             <Button
               size="sm"
-              onClick={async () => {
-                await apiFetch(`/api/billing/whatsapp/templates/${editingTplKey}`, {
-                  method: 'PUT',
-                  body: JSON.stringify({ content: editingTplBody }),
-                });
-                setNotice(`Template '${editingTplKey}' berhasil disimpan.`);
-                void queryClient.invalidateQueries({ queryKey: ['billing-wa-templates'] });
-              }}
+              disabled={saveWaTemplateMutation.isPending}
+              onClick={() =>
+                saveWaTemplateMutation.mutate({
+                  key: editingTplKey,
+                  content: editingTplBody,
+                  is_enabled: editingTplEnabled,
+                })
+              }
             >
-              <Save className="h-3.5 w-3.5" /> Simpan Template
+              <Save className="h-3.5 w-3.5" />
+              {saveWaTemplateMutation.isPending ? 'Menyimpan...' : 'Simpan Pengaturan & Template'}
             </Button>
           </div>
         </Panel>
