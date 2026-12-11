@@ -568,6 +568,10 @@ export function initBillingSqliteTables(sqliteDb: DatabaseSync): void {
   ensureCol('whatsapp_messages', 'max_attempts', 'INTEGER NOT NULL DEFAULT 3');
   ensureCol('whatsapp_templates', 'is_enabled', 'INTEGER NOT NULL DEFAULT 1');
   ensureCol('whatsapp_messages', 'meta_template_name', "TEXT NOT NULL DEFAULT ''");
+  ensureCol('customer_services', 'pre_isolir_profile', "TEXT NOT NULL DEFAULT ''");
+  ensureCol('isolation_logs', 'pppoe_username', "TEXT NOT NULL DEFAULT ''");
+  ensureCol('isolation_logs', 'previous_profile', "TEXT NOT NULL DEFAULT ''");
+  ensureCol('isolation_logs', 'target_profile', "TEXT NOT NULL DEFAULT ''");
   sqliteDb.exec('CREATE INDEX IF NOT EXISTS idx_wa_messages_idempotency ON whatsapp_messages(idempotency_key);');
   sqliteDb.exec('CREATE INDEX IF NOT EXISTS idx_wa_messages_payment ON whatsapp_messages(payment_id);');
 

@@ -464,14 +464,18 @@ export async function tryAutoUnisolateCustomer(
   }
 
   const svc = await db.queryOne<{
+    service_id: number;
     router_id: number | null;
     service_type: 'pppoe' | 'hotspot' | 'static_ip';
     pppoe_username: string;
     ip_address: string;
+    pre_isolir_profile: string | null;
     mikrotik_profile: string | null;
     radius_group: string | null;
   }>(
-    `SELECT cs.router_id, cs.service_type, cs.pppoe_username, cs.ip_address, p.mikrotik_profile, p.radius_group
+    `SELECT cs.id as service_id, cs.router_id, cs.service_type, cs.pppoe_username, cs.ip_address,
+            COALESCE(cs.pre_isolir_profile, '') as pre_isolir_profile,
+            p.mikrotik_profile, p.radius_group
      FROM customer_services cs
      LEFT JOIN packages p ON p.id = cs.package_id
      WHERE cs.customer_id = $1 AND cs.is_active = 1
@@ -479,9 +483,31 @@ export async function tryAutoUnisolateCustomer(
     [customerId]
   );
 
-  const routerId = svc?.router_id ?? (await getDefaultActiveRouter())?.id ?? null;
+  const routerRow = svc?.router_id
+    ? await db.queryOne<{ id: number; normal_pppoe_profile: string; isolir_pppoe_profile: string }>(
+        'SELECT id, normal_pppoe_profile, isolir_pppoe_profile FROM routers WHERE id = $1',
+        [svc.router_id]
+      )
+    : await getDefaultActiveRouter();
+
+  const routerId = routerRow?.id ?? null;
+  const isolirProfileName = (routerRow?.isolir_pppoe_profile || '').trim();
+  const savedPreIsolirProfile = (svc?.pre_isolir_profile || '').trim();
+  const pkgNormalProfile = (svc?.mikrotik_profile || '').trim();
+  const routerNormalProfile = (routerRow?.normal_pppoe_profile || '').trim();
+
+  // Priority: customer's captured pre-isolir profile -> package normal profile -> router normal profile -> 'default'
+  const resolvedRestoreProfile =
+    (savedPreIsolirProfile && savedPreIsolirProfile !== isolirProfileName ? savedPreIsolirProfile : '') ||
+    (pkgNormalProfile && pkgNormalProfile !== isolirProfileName ? pkgNormalProfile : '') ||
+    (routerNormalProfile && routerNormalProfile !== isolirProfileName ? routerNormalProfile : '') ||
+    'default';
+
   let execOk = true;
   let execMethod = 'database_only';
+  let execPreviousProfile = savedPreIsolirProfile ? isolirProfileName || '' : '';
+  let execTargetProfile = resolvedRestoreProfile;
+  let execPppoeUsername = svc?.pppoe_username || '';
   let execDetails = 'Status pelanggan diaktifkan kembali';
 
   if (routerId && svc) {
@@ -491,10 +517,13 @@ export async function tryAutoUnisolateCustomer(
       serviceType: svc.service_type || 'pppoe',
       pppoeUsername: svc.pppoe_username || '',
       ipAddress: svc.ip_address || '',
-      normalProfileOverride: svc.mikrotik_profile || undefined,
+      normalProfileOverride: resolvedRestoreProfile,
     });
     execOk = res.ok;
     execMethod = res.method;
+    execPreviousProfile = res.previousProfile;
+    execTargetProfile = res.targetProfile || resolvedRestoreProfile;
+    execPppoeUsername = res.pppoeUsername || svc.pppoe_username || '';
     execDetails = res.details;
   }
 
@@ -502,18 +531,23 @@ export async function tryAutoUnisolateCustomer(
     await syncCustomerToRadius({
       customerId,
       username: svc.pppoe_username,
-      groupName: svc.radius_group || svc.mikrotik_profile || 'default',
+      groupName: svc.radius_group || resolvedRestoreProfile || 'default',
       ipAddress: svc.ip_address,
       isolated: !execOk,
     });
   }
 
   await db.run(
-    `INSERT INTO isolation_logs (customer_id, router_id, action, method, trigger_type, status, reason, details, executed_by)
-     VALUES ($1, $2, 'unisolate', $3, $4, $5, $6, $7, $8)`,
+    `INSERT INTO isolation_logs (
+       customer_id, router_id, pppoe_username, previous_profile, target_profile,
+       action, method, trigger_type, status, reason, details, executed_by
+     ) VALUES ($1, $2, $3, $4, $5, 'unisolate', $6, $7, $8, $9, $10, $11)`,
     [
       customerId,
       routerId,
+      execPppoeUsername,
+      execPreviousProfile,
+      execTargetProfile,
       execMethod,
       triggerType,
       execOk ? 'success' : 'failed',
@@ -524,6 +558,12 @@ export async function tryAutoUnisolateCustomer(
   );
 
   if (execOk) {
+    if (svc?.service_id) {
+      await db.run(
+        `UPDATE customer_services SET pre_isolir_profile = '', updated_at = CURRENT_TIMESTAMP WHERE id = $1`,
+        [svc.service_id]
+      );
+    }
     await db.run(`UPDATE customers SET status = 'active', updated_at = CURRENT_TIMESTAMP WHERE id = $1`, [customerId]);
 
     if (cust.whatsapp_number) {
@@ -569,13 +609,18 @@ export async function isolateCustomerNow(params: {
   }
 
   const svc = await db.queryOne<{
+    service_id: number;
     router_id: number | null;
     service_type: 'pppoe' | 'hotspot' | 'static_ip';
     pppoe_username: string;
     ip_address: string;
+    pre_isolir_profile: string | null;
+    mikrotik_profile: string | null;
     mikrotik_isolir_profile: string | null;
   }>(
-    `SELECT cs.router_id, cs.service_type, cs.pppoe_username, cs.ip_address, p.mikrotik_isolir_profile
+    `SELECT cs.id as service_id, cs.router_id, cs.service_type, cs.pppoe_username, cs.ip_address,
+            COALESCE(cs.pre_isolir_profile, '') as pre_isolir_profile,
+            p.mikrotik_profile, p.mikrotik_isolir_profile
      FROM customer_services cs
      LEFT JOIN packages p ON p.id = cs.package_id
      WHERE cs.customer_id = $1 AND cs.is_active = 1
@@ -583,10 +628,24 @@ export async function isolateCustomerNow(params: {
     [params.customerId]
   );
 
-  const routerId = svc?.router_id ?? (await getDefaultActiveRouter())?.id ?? null;
+  const routerRow = svc?.router_id
+    ? await db.queryOne<{ id: number; normal_pppoe_profile: string; isolir_pppoe_profile: string }>(
+        'SELECT id, normal_pppoe_profile, isolir_pppoe_profile FROM routers WHERE id = $1',
+        [svc.router_id]
+      )
+    : await getDefaultActiveRouter();
+
+  const routerId = routerRow?.id ?? null;
+  // Pengaturan Isolir (router.isolir_pppoe_profile) is the unified source of truth for auto & manual PPPoE isolir
+  const resolvedIsolirProfile =
+    (routerRow?.isolir_pppoe_profile || '').trim() || (svc?.mikrotik_isolir_profile || '').trim();
+
   let execOk = true;
   let rolledBack = false;
   let execMethod = 'database_only';
+  let execPreviousProfile = '';
+  let execTargetProfile = resolvedIsolirProfile;
+  let execPppoeUsername = svc?.pppoe_username || '';
   let execDetails = 'Status pelanggan ditandai terisolir (Router belum terhubung)';
 
   if (routerId && svc) {
@@ -596,11 +655,14 @@ export async function isolateCustomerNow(params: {
       serviceType: svc.service_type || 'pppoe',
       pppoeUsername: svc.pppoe_username || '',
       ipAddress: svc.ip_address || '',
-      isolirProfileOverride: svc.mikrotik_isolir_profile || undefined,
+      isolirProfileOverride: resolvedIsolirProfile || undefined,
     });
     execOk = res.ok;
     rolledBack = res.rolledBack;
     execMethod = res.method;
+    execPreviousProfile = res.previousProfile;
+    execTargetProfile = res.targetProfile || resolvedIsolirProfile;
+    execPppoeUsername = res.pppoeUsername || svc.pppoe_username || '';
     execDetails = res.details;
   }
 
@@ -608,18 +670,23 @@ export async function isolateCustomerNow(params: {
     await syncCustomerToRadius({
       customerId: params.customerId,
       username: svc.pppoe_username,
-      groupName: 'ISOLIR',
+      groupName: resolvedIsolirProfile || 'ISOLIR',
       ipAddress: svc.ip_address,
       isolated: execOk,
     });
   }
 
   await db.run(
-    `INSERT INTO isolation_logs (customer_id, router_id, action, method, trigger_type, status, reason, details, executed_by)
-     VALUES ($1, $2, 'isolate', $3, $4, $5, $6, $7, $8)`,
+    `INSERT INTO isolation_logs (
+       customer_id, router_id, pppoe_username, previous_profile, target_profile,
+       action, method, trigger_type, status, reason, details, executed_by
+     ) VALUES ($1, $2, $3, $4, $5, 'isolate', $6, $7, $8, $9, $10, $11)`,
     [
       params.customerId,
       routerId,
+      execPppoeUsername,
+      execPreviousProfile,
+      execTargetProfile,
       execMethod,
       params.triggerType,
       execOk ? 'success' : rolledBack ? 'rolled_back' : 'failed',
@@ -630,6 +697,27 @@ export async function isolateCustomerNow(params: {
   );
 
   if (execOk) {
+    // Save customer's original PPPoE profile ONLY when it isn't already the isolir profile, so repeated calls never erase original profile
+    if (svc?.service_id) {
+      const existingSaved = (svc.pre_isolir_profile || '').trim();
+      const captured = (execPreviousProfile || '').trim();
+      if (captured && captured !== execTargetProfile) {
+        await db.run(
+          `UPDATE customer_services SET pre_isolir_profile = $1, updated_at = CURRENT_TIMESTAMP WHERE id = $2`,
+          [captured, svc.service_id]
+        );
+      } else if (!existingSaved) {
+        const fallbackNormal =
+          (svc.mikrotik_profile || '').trim() || (routerRow?.normal_pppoe_profile || '').trim();
+        if (fallbackNormal && fallbackNormal !== execTargetProfile) {
+          await db.run(
+            `UPDATE customer_services SET pre_isolir_profile = $1, updated_at = CURRENT_TIMESTAMP WHERE id = $2`,
+            [fallbackNormal, svc.service_id]
+          );
+        }
+      }
+    }
+
     await db.run(`UPDATE customers SET status = 'isolated', updated_at = CURRENT_TIMESTAMP WHERE id = $1`, [params.customerId]);
 
     if (cust.whatsapp_number) {

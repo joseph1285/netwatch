@@ -341,7 +341,7 @@ export function BillingSettingsSuiteView({ section }: { section: SettingsSection
   const { data: routers = [], refetch: refetchRouters } = useQuery({
     queryKey: ['billing-routers'],
     queryFn: () => apiFetch<RouterRow[]>('/api/billing/routers'),
-    enabled: section === 'mikrotik',
+    enabled: section === 'mikrotik' || section === 'isolir',
   });
   const { data: routerServerInfo } = useQuery({
     queryKey: ['billing-router-server-info'],
@@ -514,13 +514,101 @@ export function BillingSettingsSuiteView({ section }: { section: SettingsSection
     }
   }, [radiusData]);
 
-  // --- ISOLIR LOGS ---
+  // --- ISOLIR PROFILES & LOGS ---
+  const [selectedIsolirRouterId, setSelectedIsolirRouterId] = useState<number | null>(null);
+  const [isolirProfileForm, setIsolirProfileForm] = useState({
+    normal_pppoe_profile: 'default',
+    isolir_pppoe_profile: 'ISOLIR',
+  });
+
+  useEffect(() => {
+    if (section === 'isolir' && routers.length > 0) {
+      const hasCurrent = selectedIsolirRouterId !== null && routers.some((r) => r.id === selectedIsolirRouterId);
+      if (!hasCurrent) {
+        const defRouter = routers.find((r) => Boolean(r.is_default)) || routers[0];
+        setSelectedIsolirRouterId(defRouter.id);
+      }
+    }
+  }, [section, routers, selectedIsolirRouterId]);
+
+  const activeIsolirRouter = routers.find((r) => r.id === selectedIsolirRouterId) || null;
+
+  useEffect(() => {
+    if (activeIsolirRouter) {
+      setIsolirProfileForm({
+        normal_pppoe_profile: activeIsolirRouter.normal_pppoe_profile || 'default',
+        isolir_pppoe_profile: activeIsolirRouter.isolir_pppoe_profile || '',
+      });
+    }
+  }, [activeIsolirRouter?.id, activeIsolirRouter?.normal_pppoe_profile, activeIsolirRouter?.isolir_pppoe_profile]);
+
+  const {
+    data: pppProfilesData,
+    isFetching: loadingPppProfiles,
+    refetch: refetchPppProfiles,
+  } = useQuery({
+    queryKey: ['billing-router-ppp-profiles', selectedIsolirRouterId],
+    queryFn: () =>
+      apiFetch<{
+        ok: boolean;
+        routerId: number;
+        routerName: string;
+        host: string;
+        identity: string;
+        profiles: Array<{ name: string; localAddress: string; remoteAddress: string; rateLimit: string; onlyOne: string }>;
+        error?: string;
+      }>(`/api/billing/routers/${selectedIsolirRouterId}/ppp-profiles`),
+    enabled: section === 'isolir' && selectedIsolirRouterId !== null,
+    staleTime: 60_000,
+  });
+
+  const saveIsolirProfilesMutation = useMutation({
+    mutationFn: (payload: { router_id: number; normal_pppoe_profile: string; isolir_pppoe_profile: string }) =>
+      apiFetch<{ ok: boolean; router_id: number; normal_pppoe_profile: string; isolir_pppoe_profile: string }>(
+        '/api/billing/isolir/profiles',
+        {
+          method: 'PUT',
+          body: JSON.stringify(payload),
+        }
+      ),
+    onSuccess: (res) => {
+      setErrorMsg('');
+      toast({
+        title: 'Profil PPPoE isolir tersimpan',
+        description: `Normal: ${res.normal_pppoe_profile} · Isolir: ${res.isolir_pppoe_profile}`,
+        variant: 'success',
+      });
+      void refetchRouters();
+    },
+    onError: (err) => {
+      const msg = err instanceof Error ? err.message : 'Gagal menyimpan konfigurasi profil isolir';
+      setErrorMsg(msg);
+      toast({ title: 'Gagal menyimpan profil PPPoE', description: msg, variant: 'error' });
+    },
+  });
+
   const { data: isolirLogs = [], refetch: refetchIsolirLogs } = useQuery({
     queryKey: ['billing-isolir-logs'],
     queryFn: () =>
-      apiFetch<Array<{ id: number; customer_name: string; customer_code: string; action: string; method: string; trigger_type: string; status: string; reason: string; details: string; executed_by: string; executed_at: string }>>(
-        '/api/billing/isolir/logs'
-      ),
+      apiFetch<
+        Array<{
+          id: number;
+          customer_name: string;
+          customer_code: string;
+          pppoe_username?: string;
+          previous_profile?: string;
+          target_profile?: string;
+          router_name?: string | null;
+          action: string;
+          method: string;
+          trigger_type: string;
+          status: string;
+          reason: string;
+          details: string;
+          executed_by: string;
+          executed_at: string;
+        }>
+      >('/api/billing/isolir/logs'),
     enabled: section === 'isolir',
   });
 
@@ -1363,20 +1451,81 @@ export function BillingSettingsSuiteView({ section }: { section: SettingsSection
   }
 
   if (section === 'isolir') {
+    const fetchedProfiles = pppProfilesData?.profiles || [];
+    const profileNamesSet = new Set(fetchedProfiles.map((p) => p.name));
+    const normalProfileMissingFromRouter =
+      pppProfilesData?.ok &&
+      Boolean(isolirProfileForm.normal_pppoe_profile) &&
+      !profileNamesSet.has(isolirProfileForm.normal_pppoe_profile);
+    const isolirProfileMissingFromRouter =
+      pppProfilesData?.ok &&
+      Boolean(isolirProfileForm.isolir_pppoe_profile) &&
+      !profileNamesSet.has(isolirProfileForm.isolir_pppoe_profile);
+
+    const handleRefreshProfiles = async () => {
+      const res = await refetchPppProfiles();
+      if (res.data?.ok) {
+        toast({
+          title: 'Daftar profil MikroTik diperbarui',
+          description: `${res.data.profiles.length} profil PPPoE dimuat dari ${res.data.identity || res.data.routerName}.`,
+          variant: 'success',
+        });
+      } else if (res.data?.error || res.error) {
+        toast({
+          title: 'Gagal memuat profil dari MikroTik',
+          description: res.data?.error || (res.error instanceof Error ? res.error.message : 'Router tidak dapat dijangkau'),
+          variant: 'error',
+        });
+      }
+    };
+
+    const handleSaveAllIsolirSettings = async () => {
+      try {
+        if (billForm) {
+          await saveBillSettingsMutation.mutateAsync(billForm);
+        }
+        if (selectedIsolirRouterId && isolirProfileForm.isolir_pppoe_profile.trim()) {
+          await saveIsolirProfilesMutation.mutateAsync({
+            router_id: selectedIsolirRouterId,
+            normal_pppoe_profile: isolirProfileForm.normal_pppoe_profile.trim() || 'default',
+            isolir_pppoe_profile: isolirProfileForm.isolir_pppoe_profile.trim(),
+          });
+        }
+      } catch {
+        // Error handled by mutations
+      }
+    };
+
     return (
       <div className="space-y-6">
         <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
           <div>
             <h1 className="text-xl font-bold">Pengaturan &amp; Riwayat Isolir Otomatis</h1>
-            <p className="text-xs text-slate-500 mt-0.5">Atur masa tenggang, jam eksekusi auto-isolir, hari libur, dan pantau log isolir MikroTik.</p>
+            <p className="text-xs text-slate-500 mt-0.5">
+              Atur profil PPPoE MikroTik, masa tenggang, jam eksekusi auto-isolir, dan pantau log isolir pelanggan.
+            </p>
           </div>
           <Button
             variant="danger"
             size="sm"
             onClick={async () => {
-              const res = await apiFetch<{ checked: number; isolatedCount: number }>('/api/billing/isolir/run', { method: 'POST' });
-              setNotice(`Auto-isolir dijalankan: ${res.checked} diperiksa, ${res.isolatedCount} diisolir.`);
-              void refetchIsolirLogs();
+              try {
+                const res = await apiFetch<{ checked: number; isolatedCount: number; details?: string[] }>('/api/billing/isolir/run', {
+                  method: 'POST',
+                });
+                setErrorMsg('');
+                setNotice(`Auto-isolir dijalankan: ${res.checked} diperiksa, ${res.isolatedCount} diisolir.`);
+                toast({
+                  title: 'Eksekusi isolir selesai',
+                  description: `${res.checked} pelanggan diperiksa, ${res.isolatedCount} berhasil diisolir.`,
+                  variant: res.isolatedCount > 0 ? 'warning' : 'info',
+                });
+                void refetchIsolirLogs();
+              } catch (err) {
+                const msg = err instanceof Error ? err.message : 'Gagal menjalankan auto-isolir';
+                setErrorMsg(msg);
+                toast({ title: 'Gagal menjalankan isolir', description: msg, variant: 'error' });
+              }
             }}
           >
             <Play className="h-3.5 w-3.5" /> Jalankan Isolir Sekarang
@@ -1384,9 +1533,159 @@ export function BillingSettingsSuiteView({ section }: { section: SettingsSection
         </div>
 
         {notice && <div className="rounded border border-emerald-300 bg-emerald-50 dark:bg-emerald-950/30 px-4 py-2 text-xs">{notice}</div>}
+        {errorMsg && <div className="rounded border border-red-300 bg-red-50 dark:bg-red-950/30 px-4 py-2 text-xs text-red-700 dark:text-red-300">{errorMsg}</div>}
+
+        <Panel className="p-5 space-y-4">
+          <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 border-b border-slate-200 dark:border-slate-800 pb-3">
+            <div>
+              <h2 className="text-sm font-semibold flex items-center gap-2">
+                <Router className="h-4 w-4 text-[#9333EA]" />
+                Konfigurasi Profil PPPoE Isolir (MikroTik API)
+              </h2>
+              <p className="text-xs text-slate-500 mt-0.5">
+                Profil di bawah digunakan secara sinkron oleh isolir otomatis maupun isolir manual. Profil asli setiap pelanggan tetap disimpan terpisah sebelum diisolir.
+              </p>
+            </div>
+            <div className="flex items-center gap-2">
+              <Button
+                variant="secondary"
+                size="sm"
+                disabled={!selectedIsolirRouterId || loadingPppProfiles}
+                onClick={() => void handleRefreshProfiles()}
+              >
+                <RefreshCw className={`h-3.5 w-3.5 ${loadingPppProfiles ? 'animate-spin' : ''}`} />
+                {loadingPppProfiles ? 'Memuat Profil...' : 'Refresh Profil MikroTik'}
+              </Button>
+            </div>
+          </div>
+
+          {routers.length === 0 ? (
+            <div className="rounded-lg border border-amber-300 bg-amber-50 dark:bg-amber-950/30 p-3 text-xs text-amber-800 dark:text-amber-300">
+              Belum ada router MikroTik yang terdaftar. Tambahkan router di menu <strong>Integrasi MikroTik</strong> terlebih dahulu.
+            </div>
+          ) : (
+            <>
+              <div className="grid grid-cols-1 lg:grid-cols-3 gap-3 text-xs">
+                <div>
+                  <label className="block mb-1 font-medium">Router MikroTik Aktif</label>
+                  <Select
+                    value={selectedIsolirRouterId ? String(selectedIsolirRouterId) : ''}
+                    onChange={(e) => setSelectedIsolirRouterId(Number(e.target.value))}
+                  >
+                    {routers.map((r) => (
+                      <option key={r.id} value={r.id}>
+                        {r.name} ({r.host}:{r.api_port}) {r.is_default ? '· Default' : ''}
+                      </option>
+                    ))}
+                  </Select>
+                  {activeIsolirRouter && (
+                    <div className="mt-1.5 flex flex-wrap items-center gap-2 text-[11px] text-slate-500">
+                      <BillingStatusBadge status={activeIsolirRouter.status || 'OFFLINE'} />
+                      <span>Identity: <strong className="text-slate-700 dark:text-slate-300">{pppProfilesData?.identity || activeIsolirRouter.identity || activeIsolirRouter.name}</strong></span>
+                      <span className="font-mono">{activeIsolirRouter.host}:{activeIsolirRouter.api_port}</span>
+                    </div>
+                  )}
+                </div>
+
+                <div>
+                  <label className="block mb-1 font-medium">Profil PPPoE Normal (Fallback)</label>
+                  <Select
+                    value={isolirProfileForm.normal_pppoe_profile}
+                    onChange={(e) => setIsolirProfileForm((prev) => ({ ...prev, normal_pppoe_profile: e.target.value }))}
+                  >
+                    {!profileNamesSet.has(isolirProfileForm.normal_pppoe_profile) && isolirProfileForm.normal_pppoe_profile && (
+                      <option value={isolirProfileForm.normal_pppoe_profile}>
+                        {isolirProfileForm.normal_pppoe_profile} {pppProfilesData?.ok ? '(Tidak ditemukan di router!)' : '(Tersimpan)'}
+                      </option>
+                    )}
+                    {!profileNamesSet.has('default') && isolirProfileForm.normal_pppoe_profile !== 'default' && (
+                      <option value="default">default</option>
+                    )}
+                    {fetchedProfiles.map((p) => (
+                      <option key={p.name} value={p.name}>
+                        {p.name}
+                        {p.rateLimit ? ` (${p.rateLimit})` : ''}
+                      </option>
+                    ))}
+                  </Select>
+                  <p className="mt-1 text-[11px] text-slate-500">
+                    Digunakan jika profil asli pelanggan belum tercatat sebelum isolir.
+                  </p>
+                  {normalProfileMissingFromRouter && (
+                    <p className="mt-1 text-[11px] text-amber-600 dark:text-amber-400">
+                      Profil '{isolirProfileForm.normal_pppoe_profile}' tidak ada di /ppp/profile router ini.
+                    </p>
+                  )}
+                </div>
+
+                <div>
+                  <label className="block mb-1 font-medium">Profil PPPoE Isolir</label>
+                  <Select
+                    value={isolirProfileForm.isolir_pppoe_profile}
+                    onChange={(e) => setIsolirProfileForm((prev) => ({ ...prev, isolir_pppoe_profile: e.target.value }))}
+                  >
+                    {!isolirProfileForm.isolir_pppoe_profile && <option value="">-- Pilih Profil PPPoE Isolir --</option>}
+                    {!profileNamesSet.has(isolirProfileForm.isolir_pppoe_profile) && isolirProfileForm.isolir_pppoe_profile && (
+                      <option value={isolirProfileForm.isolir_pppoe_profile}>
+                        {isolirProfileForm.isolir_pppoe_profile} {pppProfilesData?.ok ? '(Tidak ditemukan di router!)' : '(Tersimpan)'}
+                      </option>
+                    )}
+                    {fetchedProfiles.map((p) => (
+                      <option key={p.name} value={p.name}>
+                        {p.name}
+                        {p.rateLimit ? ` (${p.rateLimit})` : ''}
+                      </option>
+                    ))}
+                  </Select>
+                  <p className="mt-1 text-[11px] text-slate-500">
+                    Profil ini akan dipasang ke secret PPPoE pelanggan saat status berubah menjadi terisolir.
+                  </p>
+                  {isolirProfileMissingFromRouter && (
+                    <p className="mt-1 text-[11px] text-red-600 dark:text-red-400 font-medium">
+                      Profil '{isolirProfileForm.isolir_pppoe_profile}' tidak ditemukan di MikroTik. Pilih profil yang tersedia dari dropdown.
+                    </p>
+                  )}
+                </div>
+              </div>
+
+              {pppProfilesData && !pppProfilesData.ok && pppProfilesData.error && (
+                <div className="rounded-lg border border-amber-300 bg-amber-50 dark:bg-amber-950/30 px-3 py-2 text-xs text-amber-800 dark:text-amber-300">
+                  Tidak dapat membaca daftar profil live dari MikroTik ({pppProfilesData.error}). Menampilkan pilihan tersimpan; klik <strong>Refresh Profil MikroTik</strong> saat router terhubung.
+                </div>
+              )}
+
+              {pppProfilesData?.ok && (
+                <div className="text-[11px] text-emerald-700 dark:text-emerald-400">
+                  Terhubung ke <strong>{pppProfilesData.identity || pppProfilesData.routerName}</strong> · {fetchedProfiles.length} profil PPPoE tersedia:{' '}
+                  <span className="font-mono">{fetchedProfiles.map((p) => p.name).join(', ') || '-'}</span>
+                </div>
+              )}
+
+              <div className="flex items-center gap-2 pt-1">
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  disabled={!selectedIsolirRouterId || !isolirProfileForm.isolir_pppoe_profile.trim() || saveIsolirProfilesMutation.isPending}
+                  onClick={() => {
+                    if (!selectedIsolirRouterId) return;
+                    saveIsolirProfilesMutation.mutate({
+                      router_id: selectedIsolirRouterId,
+                      normal_pppoe_profile: isolirProfileForm.normal_pppoe_profile.trim() || 'default',
+                      isolir_pppoe_profile: isolirProfileForm.isolir_pppoe_profile.trim(),
+                    });
+                  }}
+                >
+                  <Save className="h-3.5 w-3.5" />
+                  {saveIsolirProfilesMutation.isPending ? 'Menyimpan...' : 'Simpan Profil PPPoE'}
+                </Button>
+              </div>
+            </>
+          )}
+        </Panel>
 
         {billForm && (
           <Panel className="p-5 space-y-4">
+            <div className="text-sm font-semibold">Aturan &amp; Jadwal Auto-Isolir</div>
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
               <div><label className="block mb-1 font-medium">Auto-Isolir Aktif</label><Select value={billForm.auto_isolir_enabled ? '1' : '0'} onChange={(e) => setBillForm({ ...billForm, auto_isolir_enabled: e.target.value === '1' })}><option value="1">Aktif</option><option value="0">Nonaktif</option></Select></div>
               <div><label className="block mb-1 font-medium">Masa Tenggang (Hari)</label><Input type="number" value={billForm.grace_period_days} onChange={(e) => setBillForm({ ...billForm, grace_period_days: Number(e.target.value) })} /></div>
@@ -1395,27 +1694,71 @@ export function BillingSettingsSuiteView({ section }: { section: SettingsSection
               <div><label className="block mb-1 font-medium">Notifikasi Sebelum Isolir (Hari)</label><Input type="number" value={billForm.notify_before_isolir_days} onChange={(e) => setBillForm({ ...billForm, notify_before_isolir_days: Number(e.target.value) })} /></div>
               <div className="sm:col-span-3"><label className="block mb-1 font-medium">Daftar Hari Libur (JSON Array YYYY-MM-DD, cth: [&quot;2026-12-25&quot;])</label><Input value={billForm.holidays_json} onChange={(e) => setBillForm({ ...billForm, holidays_json: e.target.value })} /></div>
             </div>
-            <Button size="sm" onClick={() => saveBillSettingsMutation.mutate(billForm)}>
+            <Button
+              size="sm"
+              disabled={saveBillSettingsMutation.isPending || saveIsolirProfilesMutation.isPending}
+              onClick={() => void handleSaveAllIsolirSettings()}
+            >
               <Save className="h-3.5 w-3.5" /> Simpan Pengaturan Isolir
             </Button>
           </Panel>
         )}
 
         <Panel className="overflow-hidden">
-          <div className="px-4 py-3 border-b border-slate-200 dark:border-slate-800 text-sm font-semibold">Riwayat Eksekusi Isolir &amp; Pembukaan Isolir</div>
+          <div className="px-4 py-3 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between">
+            <span className="text-sm font-semibold">Riwayat Eksekusi Isolir &amp; Pembukaan Isolir</span>
+            <Button variant="ghost" size="sm" onClick={() => void refetchIsolirLogs()}>
+              <RefreshCw className="h-3.5 w-3.5" /> Muat Ulang
+            </Button>
+          </div>
           <div className="overflow-x-auto">
             <table className="w-full text-xs">
-              <thead><tr className="border-b border-slate-200 dark:border-slate-800 text-slate-500"><th className="p-3 text-left">Pelanggan</th><th className="p-3 text-left">Aksi</th><th className="p-3 text-left">Metode</th><th className="p-3 text-left">Status</th><th className="p-3 text-left">Detail</th></tr></thead>
+              <thead>
+                <tr className="border-b border-slate-200 dark:border-slate-800 text-slate-500">
+                  <th className="p-3 text-left">Waktu</th>
+                  <th className="p-3 text-left">Pelanggan &amp; PPPoE</th>
+                  <th className="p-3 text-left">Router</th>
+                  <th className="p-3 text-left">Tindakan</th>
+                  <th className="p-3 text-left">Profil Sebelum → Sesudah</th>
+                  <th className="p-3 text-left">Status</th>
+                  <th className="p-3 text-left">Detail / Error</th>
+                </tr>
+              </thead>
               <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
                 {isolirLogs.map((l) => (
                   <tr key={l.id}>
-                    <td className="p-3 font-medium">{l.customer_name} <span className="font-mono text-slate-500">({l.customer_code})</span></td>
-                    <td className="p-3 font-mono">{l.action === 'isolate' ? 'ISOLIR' : 'BUKA ISOLIR'} ({l.trigger_type})</td>
-                    <td className="p-3 font-mono">{l.method}</td>
+                    <td className="p-3 font-mono whitespace-nowrap text-slate-500">{l.executed_at}</td>
+                    <td className="p-3">
+                      <div className="font-medium">{l.customer_name} <span className="font-mono text-slate-500">({l.customer_code})</span></div>
+                      {l.pppoe_username && <div className="font-mono text-[11px] text-slate-500">PPPoE: {l.pppoe_username}</div>}
+                    </td>
+                    <td className="p-3 whitespace-nowrap">{l.router_name || '-'}</td>
+                    <td className="p-3 font-mono whitespace-nowrap">
+                      {l.action === 'isolate' ? 'ISOLIR' : 'BUKA ISOLIR'} ({l.trigger_type === 'auto' ? 'otomatis' : 'manual'})
+                    </td>
+                    <td className="p-3 font-mono whitespace-nowrap">
+                      {l.previous_profile || l.target_profile ? (
+                        <span>{l.previous_profile || '-'} → {l.target_profile || '-'}</span>
+                      ) : (
+                        <span className="text-slate-400">{l.method}</span>
+                      )}
+                    </td>
                     <td className="p-3"><BillingStatusBadge status={l.status} /></td>
-                    <td className="p-3 max-w-md">{l.reason} · {l.details}</td>
+                    <td className="p-3 max-w-md">
+                      <div>{l.reason}</div>
+                      <div className={`text-[11px] mt-0.5 ${l.status === 'success' ? 'text-slate-500' : 'text-red-600 dark:text-red-400'}`}>
+                        {l.details}
+                      </div>
+                    </td>
                   </tr>
                 ))}
+                {isolirLogs.length === 0 && (
+                  <tr>
+                    <td colSpan={7} className="p-6 text-center text-slate-500">
+                      Belum ada riwayat eksekusi isolir.
+                    </td>
+                  </tr>
+                )}
               </tbody>
             </table>
           </div>

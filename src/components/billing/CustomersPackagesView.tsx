@@ -397,17 +397,46 @@ export function CustomersPackagesView({
 
   const isolirActionMutation = useMutation({
     mutationFn: ({ id, action }: { id: number; action: 'isolate' | 'unisolate' }) =>
-      apiFetch(`/api/billing/isolir/customer/${id}/${action}`, {
-        method: 'POST',
-        body: JSON.stringify({ reason: action === 'isolate' ? 'Isolir manual dari daftar pelanggan' : 'Buka isolir manual' }),
-      }),
-    onSuccess: (_res, vars) => {
-      toast({
-        title: vars.action === 'isolate' ? 'Pelanggan diisolir' : 'Isolir pelanggan dibuka',
-        variant: vars.action === 'isolate' ? 'warning' : 'success',
-      });
+      apiFetch<{ ok?: boolean; details?: string; rolledBack?: boolean; unisolated?: boolean; reason?: string }>(
+        `/api/billing/isolir/customer/${id}/${action}`,
+        {
+          method: 'POST',
+          body: JSON.stringify({ reason: action === 'isolate' ? 'Isolir manual dari daftar pelanggan' : 'Buka isolir manual' }),
+        }
+      ),
+    onSuccess: (res, vars) => {
+      if (vars.action === 'isolate') {
+        if (res.ok) {
+          toast({
+            title: 'Pelanggan berhasil diisolir',
+            description: res.details,
+            variant: 'warning',
+          });
+        } else {
+          toast({
+            title: 'Isolir MikroTik gagal',
+            description: res.details || 'Gagal mengubah profil PPPoE di router MikroTik',
+            variant: 'error',
+          });
+        }
+      } else {
+        if (res.unisolated) {
+          toast({
+            title: 'Isolir pelanggan berhasil dibuka',
+            description: res.reason,
+            variant: 'success',
+          });
+        } else {
+          toast({
+            title: 'Gagal membuka isolir MikroTik',
+            description: res.reason || 'Gagal mengembalikan profil PPPoE pelanggan',
+            variant: 'error',
+          });
+        }
+      }
       void queryClient.invalidateQueries({ queryKey: ['billing-customers'] });
       void queryClient.invalidateQueries({ queryKey: ['billing-customer-detail'] });
+      void queryClient.invalidateQueries({ queryKey: ['billing-isolir-logs'] });
       void queryClient.invalidateQueries({ queryKey: ['billing-dashboard'] });
       void queryClient.invalidateQueries({ queryKey: ['billing-dashboard-cust-kpi'] });
     },
@@ -506,6 +535,9 @@ export function CustomersPackagesView({
           method: string;
           trigger_type: string;
           status: string;
+          pppoe_username?: string;
+          previous_profile?: string;
+          target_profile?: string;
           reason: string;
           details: string;
           executed_by: string;
@@ -1569,11 +1601,21 @@ export function CustomersPackagesView({
                   {detailData.isolationLogs.map((il) => (
                     <div key={il.id} className="border-b border-[#F1ECF7] dark:border-[#2C2240] pb-2">
                       <div className="flex items-center justify-between font-semibold">
-                        <span>{il.action === 'isolate' ? 'Isolir' : 'Buka Isolir'} ({il.trigger_type})</span>
+                        <span>
+                          {il.action === 'isolate' ? 'Isolir' : 'Buka Isolir'} ({il.trigger_type})
+                          {(il.previous_profile || il.target_profile) && (
+                            <span className="font-mono font-normal text-[#766B83] dark:text-slate-400 ml-1.5">
+                              [{il.previous_profile || '-'} → {il.target_profile || '-'}]
+                            </span>
+                          )}
+                        </span>
                         <BillingStatusBadge status={il.status} />
                       </div>
                       <div className="text-[#766B83] dark:text-slate-400 mt-0.5">{il.reason}</div>
-                      <div className="text-[11px] text-[#766B83] dark:text-slate-400 font-mono">{il.details} · {il.executed_at}</div>
+                      <div className="text-[11px] text-[#766B83] dark:text-slate-400 font-mono">
+                        {il.router_name ? `${il.router_name} · ` : ''}
+                        {il.details} · {il.executed_at}
+                      </div>
                     </div>
                   ))}
                   {detailData.isolationLogs.length === 0 && (

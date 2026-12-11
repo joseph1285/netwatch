@@ -56,10 +56,21 @@ export interface RouterTestResult {
   error?: string;
 }
 
+export interface MikroTikPppProfile {
+  name: string;
+  localAddress: string;
+  remoteAddress: string;
+  rateLimit: string;
+  onlyOne: string;
+}
+
 export interface IsolationExecResult {
   ok: boolean;
   method: string;
   rolledBack: boolean;
+  previousProfile: string;
+  targetProfile: string;
+  pppoeUsername: string;
   details: string;
 }
 
@@ -103,6 +114,89 @@ async function connectRouterClient(cfg: {
     password: cfg.password || '',
     timeoutMs: 8000,
   });
+}
+
+export async function fetchRouterPppoeProfiles(routerId: number): Promise<{
+  ok: boolean;
+  routerId: number;
+  routerName: string;
+  host: string;
+  identity: string;
+  profiles: MikroTikPppProfile[];
+  error?: string;
+}> {
+  const router = await getRouterWithCreds(routerId);
+  if (!router) {
+    return {
+      ok: false,
+      routerId,
+      routerName: '',
+      host: '',
+      identity: '',
+      profiles: [],
+      error: 'Router MikroTik tidak ditemukan',
+    };
+  }
+
+  const password = router.encrypted_password ? decryptSecret(router.encrypted_password) : '';
+  let client: RouterOsApiClient | null = null;
+  try {
+    const conn = await connectRouterClient({
+      host: router.host,
+      apiPort: router.api_port || (router.use_tls ? 8729 : 8728),
+      useTls: Boolean(router.use_tls),
+      username: router.username || 'admin',
+      password,
+    });
+    client = conn.client;
+
+    const idRows = await client.command(['/system/identity/print']).catch(() => []);
+    const profileRows = await client.command(['/ppp/profile/print']);
+    const identity = idRows[0]?.name || router.identity || router.name;
+
+    const profiles: MikroTikPppProfile[] = profileRows
+      .filter((p) => Boolean(p.name && p.name.trim()))
+      .map((p) => ({
+        name: p.name.trim(),
+        localAddress: p['local-address'] || '',
+        remoteAddress: p['remote-address'] || '',
+        rateLimit: p['rate-limit'] || '',
+        onlyOne: p['only-one'] || '',
+      }));
+
+    await db.run(
+      `UPDATE routers SET status = 'ONLINE', identity = $1, last_checked = CURRENT_TIMESTAMP, last_error = '' WHERE id = $2`,
+      [identity, router.id]
+    );
+
+    return {
+      ok: true,
+      routerId: router.id,
+      routerName: router.name,
+      host: router.host,
+      identity,
+      profiles,
+    };
+  } catch (err) {
+    const error = err instanceof Error ? err.message : 'Gagal mengambil daftar PPP profile dari MikroTik';
+    await db
+      .run(`UPDATE routers SET status = 'OFFLINE', last_checked = CURRENT_TIMESTAMP, last_error = $1 WHERE id = $2`, [
+        error.slice(0, 300),
+        router.id,
+      ])
+      .catch(() => {});
+    return {
+      ok: false,
+      routerId: router.id,
+      routerName: router.name,
+      host: router.host,
+      identity: router.identity || router.name,
+      profiles: [],
+      error,
+    };
+  } finally {
+    client?.close();
+  }
 }
 
 export async function testMikrotikRouterConnection(params: {
@@ -516,6 +610,9 @@ async function withRetry<T>(fn: () => Promise<T>, maxAttempts = 2): Promise<T> {
       return await fn();
     } catch (err) {
       lastErr = err;
+      if ((err as { nonRetryable?: boolean })?.nonRetryable) {
+        throw err;
+      }
       await new Promise((r) => setTimeout(r, 400));
     }
   }
@@ -537,13 +634,21 @@ export async function executeMikrotikIsolation(params: {
       ok: false,
       method: 'pppoe_profile',
       rolledBack: false,
+      previousProfile: '',
+      targetProfile: '',
+      pppoeUsername: params.pppoeUsername || '',
       details: 'Router MikroTik belum dikonfigurasi / tidak ditemukan.',
     };
   }
 
   const password = router.encrypted_password ? decryptSecret(router.encrypted_password) : '';
-  const targetNormalProfile = params.normalProfileOverride || router.normal_pppoe_profile || 'default';
-  const targetIsolirProfile = params.isolirProfileOverride || router.isolir_pppoe_profile || 'ISOLIR';
+  const targetNormalProfile = (params.normalProfileOverride || router.normal_pppoe_profile || 'default').trim();
+  const targetIsolirProfile = (params.isolirProfileOverride || router.isolir_pppoe_profile || '').trim();
+  const desiredProfile = params.serviceType === 'pppoe'
+    ? (params.action === 'isolate' ? targetIsolirProfile : targetNormalProfile)
+    : '';
+
+  let capturedPrevProfile = '';
 
   try {
     return await withRetry(async () => {
@@ -557,57 +662,111 @@ export async function executeMikrotikIsolation(params: {
 
       let previousProfileSnapshot: string | null = null;
       let secretIdSnapshot: string | null = null;
+      let hasMutatedSecret = false;
 
       try {
         if (params.serviceType === 'pppoe') {
-          if (!params.pppoeUsername) {
-            throw new Error('Username PPPoE kosong pada data layanan pelanggan.');
+          if (!params.pppoeUsername?.trim()) {
+            throw Object.assign(new Error('Username PPPoE kosong pada data layanan pelanggan.'), { nonRetryable: true });
           }
-          const secrets = await client.command(['/ppp/secret/print', `?name=${params.pppoeUsername}`]);
+          const username = params.pppoeUsername.trim();
+          const nextProfile = params.action === 'isolate' ? targetIsolirProfile : targetNormalProfile;
+          if (!nextProfile) {
+            throw Object.assign(
+              new Error(
+                params.action === 'isolate'
+                  ? `Profil PPPoE isolir belum dikonfigurasi untuk router ${router.name}. Pilih profil isolir di menu Pengaturan Isolir.`
+                  : `Profil PPPoE normal tujuan belum dikonfigurasi untuk router ${router.name}.`
+              ),
+              { nonRetryable: true }
+            );
+          }
+
+          // Validate target profile exists on MikroTik router BEFORE changing any PPPoE secret
+          const routerProfiles = await client.command(['/ppp/profile/print']);
+          const availableNames = routerProfiles
+            .map((p) => (p.name || '').trim())
+            .filter(Boolean);
+          if (availableNames.length > 0 && !availableNames.includes(nextProfile)) {
+            throw Object.assign(
+              new Error(
+                `Profil PPPoE '${nextProfile}' tidak ditemukan di MikroTik ${router.name}. Profil tersedia: ${availableNames.join(', ')}. Perbarui pilihan di Pengaturan Isolir.`
+              ),
+              { nonRetryable: true }
+            );
+          }
+
+          const secrets = await client.command(['/ppp/secret/print', `?name=${username}`]);
           const sec = secrets[0];
           if (!sec || !sec['.id']) {
-            throw new Error(`Secret PPPoE '${params.pppoeUsername}' tidak ditemukan di router ${router.name}.`);
+            throw Object.assign(
+              new Error(`Secret PPPoE '${username}' tidak ditemukan di router ${router.name}.`),
+              { nonRetryable: true }
+            );
           }
           secretIdSnapshot = sec['.id'];
-          previousProfileSnapshot = sec.profile || 'default';
+          previousProfileSnapshot = (sec.profile || 'default').trim() || 'default';
+          capturedPrevProfile = previousProfileSnapshot;
 
-          const nextProfile = params.action === 'isolate' ? targetIsolirProfile : targetNormalProfile;
+          hasMutatedSecret = true;
           await client.command(['/ppp/secret/set', `=.id=${secretIdSnapshot}`, `=profile=${nextProfile}`]);
 
-          // Disconnect active session so RouterOS applies new profile immediately
+          // Verify secret profile on MikroTik actually matches target
+          const verifiedSecrets = await client.command(['/ppp/secret/print', `?name=${username}`]);
+          const verifiedProfile = (verifiedSecrets[0]?.profile || '').trim();
+          if (verifiedProfile !== nextProfile) {
+            throw new Error(
+              `Verifikasi profil PPPoE gagal di MikroTik ${router.name}: diharapkan '${nextProfile}', terbaca '${verifiedProfile || '-'}'.`
+            );
+          }
+
+          // Disconnect active PPPoE session so RouterOS disconnects client and applies the new profile immediately on reconnect
+          let kickedCount = 0;
           try {
-            const active = await client.command(['/ppp/active/print', `?name=${params.pppoeUsername}`]);
+            const active = await client.command(['/ppp/active/print', `?name=${username}`]);
             for (const act of active) {
               if (act['.id']) {
                 await client.command(['/ppp/active/remove', `=.id=${act['.id']}`]);
+                kickedCount++;
               }
             }
           } catch (kickErr) {
-            // Rollback profile change if session reset failed critically? Only rollback if set itself failed; active remove might be empty
             console.warn('[MikroTik Isolir] Warning resetting active PPPoE session:', kickErr);
           }
+
+          const reconnectNote =
+            kickedCount > 0
+              ? ` Sesi aktif diputus (${kickedCount}) agar router menerapkan profil '${nextProfile}' saat tersambung kembali.`
+              : ' Tidak ada sesi PPPoE aktif saat ini; koneksi berikutnya akan langsung menggunakan profil baru.';
 
           return {
             ok: true,
             method: 'pppoe_profile',
             rolledBack: false,
-            details: `Profil PPPoE '${params.pppoeUsername}' diubah dari '${previousProfileSnapshot}' ke '${nextProfile}' pada router ${router.name}.`,
+            previousProfile: previousProfileSnapshot,
+            targetProfile: nextProfile,
+            pppoeUsername: username,
+            details: `Profil PPPoE '${username}' berhasil diubah dari '${previousProfileSnapshot}' ke '${nextProfile}' pada router ${router.name}.${reconnectNote}`,
           };
         }
 
         if (params.serviceType === 'hotspot') {
           if (!params.pppoeUsername) {
-            throw new Error('Username Hotspot kosong.');
+            throw Object.assign(new Error('Username Hotspot kosong.'), { nonRetryable: true });
           }
           const users = await client.command(['/ip/hotspot/user/print', `?name=${params.pppoeUsername}`]);
           const usr = users[0];
           if (!usr || !usr['.id']) {
-            throw new Error(`Hotspot user '${params.pppoeUsername}' tidak ditemukan di router ${router.name}.`);
+            throw Object.assign(new Error(`Hotspot user '${params.pppoeUsername}' tidak ditemukan di router ${router.name}.`), {
+              nonRetryable: true,
+            });
           }
           secretIdSnapshot = usr['.id'];
           previousProfileSnapshot = usr.profile || 'default';
+          capturedPrevProfile = previousProfileSnapshot;
 
           if (params.action === 'isolate') {
+            hasMutatedSecret = true;
             if (router.isolir_hotspot_profile) {
               await client.command(['/ip/hotspot/user/set', `=.id=${secretIdSnapshot}`, `=profile=${router.isolir_hotspot_profile}`]);
             } else {
@@ -621,9 +780,13 @@ export async function executeMikrotikIsolation(params: {
               ok: true,
               method: 'hotspot_disable',
               rolledBack: false,
+              previousProfile: previousProfileSnapshot,
+              targetProfile: router.isolir_hotspot_profile || 'disabled',
+              pppoeUsername: params.pppoeUsername,
               details: `Hotspot '${params.pppoeUsername}' diisolir di router ${router.name}.`,
             };
           } else {
+            hasMutatedSecret = true;
             await client.command([
               '/ip/hotspot/user/set',
               `=.id=${secretIdSnapshot}`,
@@ -634,6 +797,9 @@ export async function executeMikrotikIsolation(params: {
               ok: true,
               method: 'hotspot_disable',
               rolledBack: false,
+              previousProfile: previousProfileSnapshot,
+              targetProfile: targetNormalProfile,
+              pppoeUsername: params.pppoeUsername,
               details: `Hotspot '${params.pppoeUsername}' diaktifkan kembali di router ${router.name}.`,
             };
           }
@@ -641,7 +807,7 @@ export async function executeMikrotikIsolation(params: {
 
         // static_ip via firewall address-list
         if (!params.ipAddress) {
-          throw new Error('IP Address statis pelanggan belum diisi.');
+          throw Object.assign(new Error('IP Address statis pelanggan belum diisi.'), { nonRetryable: true });
         }
         const listName = router.isolir_address_list || 'ISOLIR_PELANGGAN';
         if (params.action === 'isolate') {
@@ -660,6 +826,9 @@ export async function executeMikrotikIsolation(params: {
             ok: true,
             method: 'static_address_list',
             rolledBack: false,
+            previousProfile: 'active',
+            targetProfile: listName,
+            pppoeUsername: params.pppoeUsername || params.ipAddress,
             details: `IP ${params.ipAddress} ditambahkan ke address-list '${listName}' di router ${router.name}.`,
           };
         } else {
@@ -675,13 +844,16 @@ export async function executeMikrotikIsolation(params: {
             ok: true,
             method: 'static_address_list',
             rolledBack: false,
+            previousProfile: listName,
+            targetProfile: 'active',
+            pppoeUsername: params.pppoeUsername || params.ipAddress,
             details: `IP ${params.ipAddress} dihapus dari address-list '${listName}' di router ${router.name}.`,
           };
         }
       } catch (innerErr) {
-        // Attempt rollback if we already captured snapshot
+        // Attempt rollback ONLY if secret mutation already occurred
         let rolledBack = false;
-        if (secretIdSnapshot && previousProfileSnapshot && params.serviceType === 'pppoe') {
+        if (hasMutatedSecret && secretIdSnapshot && previousProfileSnapshot && params.serviceType === 'pppoe') {
           try {
             await client.command(['/ppp/secret/set', `=.id=${secretIdSnapshot}`, `=profile=${previousProfileSnapshot}`]);
             rolledBack = true;
@@ -689,7 +861,11 @@ export async function executeMikrotikIsolation(params: {
             rolledBack = false;
           }
         }
-        throw Object.assign(innerErr instanceof Error ? innerErr : new Error(String(innerErr)), { rolledBack });
+        const errObj = innerErr instanceof Error ? innerErr : new Error(String(innerErr));
+        throw Object.assign(errObj, {
+          rolledBack,
+          nonRetryable: hasMutatedSecret || Boolean((innerErr as { nonRetryable?: boolean })?.nonRetryable),
+        });
       } finally {
         client.close();
       }
@@ -700,6 +876,9 @@ export async function executeMikrotikIsolation(params: {
       ok: false,
       method: params.serviceType === 'static_ip' ? 'static_address_list' : params.serviceType === 'hotspot' ? 'hotspot_disable' : 'pppoe_profile',
       rolledBack,
+      previousProfile: capturedPrevProfile,
+      targetProfile: desiredProfile,
+      pppoeUsername: params.pppoeUsername || '',
       details: err instanceof Error ? err.message : 'Eksekusi isolir MikroTik gagal',
     };
   }

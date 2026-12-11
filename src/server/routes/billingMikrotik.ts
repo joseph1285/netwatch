@@ -4,6 +4,7 @@ import { encryptSecret, isValidTargetHost } from '../crypto.ts';
 import { requireAuth, requirePermission, writeAuditLog, type AuthenticatedRequest } from '../middleware/auth.ts';
 import {
   fetchRouterLiveSessions,
+  fetchRouterPppoeProfiles,
   syncPppoeUsersFromRouter,
   testMikrotikRouterConnection,
 } from '../billing/mikrotikBillingAdapter.ts';
@@ -192,6 +193,28 @@ router.get('/billing/routers/:id/sessions', requirePermission('devices:read'), a
   }
 });
 
+router.get('/billing/routers/:id/ppp-profiles', requirePermission('devices:read'), async (req, res) => {
+  try {
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id) || id <= 0) {
+      res.status(400).json({ ok: false, profiles: [], error: 'ID router tidak valid' });
+      return;
+    }
+    const result = await fetchRouterPppoeProfiles(id);
+    res.json(result);
+  } catch (err) {
+    res.status(500).json({
+      ok: false,
+      routerId: Number(req.params.id),
+      routerName: '',
+      host: '',
+      identity: '',
+      profiles: [],
+      error: err instanceof Error ? err.message : 'Gagal mengambil daftar PPP profile dari MikroTik',
+    });
+  }
+});
+
 router.post('/billing/routers/:id/sync-pppoe', requirePermission('customers:write'), async (req: AuthenticatedRequest, res) => {
   try {
     const id = Number(req.params.id);
@@ -339,12 +362,63 @@ router.post('/billing/isolir/run', requirePermission('isolir:execute'), async (r
   res.json(result);
 });
 
+router.put('/billing/isolir/profiles', requirePermission('settings:manage'), async (req: AuthenticatedRequest, res) => {
+  const b = req.body || {};
+  const routerId = Number(b.router_id || 0);
+  const normalProfile = String(b.normal_pppoe_profile || 'default').trim();
+  const isolirProfile = String(b.isolir_pppoe_profile || '').trim();
+
+  if (!routerId || !Number.isInteger(routerId)) {
+    res.status(400).json({ error: 'Router MikroTik wajib dipilih' });
+    return;
+  }
+  if (!isolirProfile) {
+    res.status(400).json({ error: 'Profil PPPoE Isolir wajib dipilih' });
+    return;
+  }
+
+  const existing = await db.queryOne<{ id: number; name: string }>('SELECT id, name FROM routers WHERE id = $1', [routerId]);
+  if (!existing) {
+    res.status(404).json({ error: 'Router MikroTik tidak ditemukan' });
+    return;
+  }
+
+  await db.run(
+    `UPDATE routers
+     SET normal_pppoe_profile = $1,
+         isolir_pppoe_profile = $2,
+         updated_at = CURRENT_TIMESTAMP
+     WHERE id = $3`,
+    [normalProfile || 'default', isolirProfile, routerId]
+  );
+
+  await writeAuditLog(
+    req,
+    'UPDATE_ISOLIR_PROFILES',
+    'router',
+    routerId,
+    `Pengaturan profil PPPoE isolir router ${existing.name}: Normal='${normalProfile || 'default'}', Isolir='${isolirProfile}'`
+  );
+
+  res.json({
+    ok: true,
+    router_id: routerId,
+    normal_pppoe_profile: normalProfile || 'default',
+    isolir_pppoe_profile: isolirProfile,
+  });
+});
+
 router.get('/billing/isolir/logs', requirePermission('billing:read'), async (req, res) => {
   const limit = Math.min(200, Math.max(20, Number(req.query.limit || 100)));
   const rows = await db.query(
-    `SELECT il.*, c.customer_code, c.full_name as customer_name, r.name as router_name
+    `SELECT il.*,
+            c.customer_code,
+            c.full_name as customer_name,
+            COALESCE(NULLIF(il.pppoe_username, ''), cs.pppoe_username, '') as pppoe_username,
+            r.name as router_name
      FROM isolation_logs il
      JOIN customers c ON c.id = il.customer_id
+     LEFT JOIN customer_services cs ON cs.customer_id = c.id AND cs.is_active = 1
      LEFT JOIN routers r ON r.id = il.router_id
      ORDER BY il.id DESC
      LIMIT $1`,
