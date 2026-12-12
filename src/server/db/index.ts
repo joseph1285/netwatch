@@ -229,6 +229,11 @@ class NetWatchDatabase {
         const staticIsolirSql = fs.readFileSync(staticIsolirMigrationPath, 'utf8');
         await this.pgPool.query(staticIsolirSql);
       }
+      const hotspotMigrationPath = path.resolve(process.cwd(), 'db/migrations/009_hotspot_mikhmon.sql');
+      if (fs.existsSync(hotspotMigrationPath)) {
+        const hotspotSql = fs.readFileSync(hotspotMigrationPath, 'utf8');
+        await this.pgPool.query(hotspotSql);
+      }
     } else if (this.sqliteDb) {
       this.sqliteDb.exec(`
         CREATE TABLE IF NOT EXISTS users (

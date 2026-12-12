@@ -78,7 +78,7 @@ export interface IsolationExecResult {
   details: string;
 }
 
-async function getRouterWithCreds(routerId: number): Promise<RouterConfigRow | null> {
+export async function getRouterWithCreds(routerId: number): Promise<RouterConfigRow | null> {
   return db.queryOne<RouterConfigRow>(
     `SELECT r.*, rc.username, rc.encrypted_password
      FROM routers r
@@ -100,7 +100,7 @@ export async function getDefaultActiveRouter(): Promise<RouterConfigRow | null> 
   return def;
 }
 
-async function connectRouterClient(cfg: {
+export async function connectRouterClient(cfg: {
   host: string;
   apiPort: number;
   useTls: boolean;
@@ -607,7 +607,7 @@ export async function syncPppoeUsersFromRouter(
   }
 }
 
-async function withRetry<T>(fn: () => Promise<T>, maxAttempts = 2): Promise<T> {
+export async function withRetry<T>(fn: () => Promise<T>, maxAttempts = 2): Promise<T> {
   let lastErr: unknown;
   for (let i = 0; i < maxAttempts; i++) {
     try {

@@ -535,6 +535,193 @@ export function initBillingSqliteTables(sqliteDb: DatabaseSync): void {
       UNIQUE(user_id, dashboard_key)
     );
     CREATE INDEX IF NOT EXISTS idx_dashboard_widgets_user ON dashboard_widget_preferences(user_id, dashboard_key);
+
+    CREATE TABLE IF NOT EXISTS hotspot_settings (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      router_id INTEGER NOT NULL UNIQUE REFERENCES routers(id) ON DELETE CASCADE,
+      hotspot_login_url TEXT NOT NULL DEFAULT 'http://hotspot.local/login',
+      hotspot_dns_name TEXT NOT NULL DEFAULT 'hotspot.local',
+      default_server TEXT NOT NULL DEFAULT 'all',
+      default_profile TEXT NOT NULL DEFAULT 'default',
+      currency TEXT NOT NULL DEFAULT 'Rp',
+      polling_interval_sec INTEGER NOT NULL DEFAULT 5,
+      qr_mode TEXT NOT NULL DEFAULT 'safe_bridge',
+      qr_redirect_dst TEXT NOT NULL DEFAULT '',
+      walled_garden_hosts TEXT NOT NULL DEFAULT '',
+      auto_sync_interval_sec INTEGER NOT NULL DEFAULT 60,
+      updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+
+    CREATE TABLE IF NOT EXISTS hotspot_profiles (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      router_id INTEGER NOT NULL REFERENCES routers(id) ON DELETE CASCADE,
+      mikrotik_id TEXT NOT NULL DEFAULT '',
+      name TEXT NOT NULL,
+      rate_limit TEXT NOT NULL DEFAULT '',
+      bandwidth_method TEXT NOT NULL DEFAULT 'rate_limit',
+      parent_queue TEXT NOT NULL DEFAULT 'none',
+      shared_users INTEGER NOT NULL DEFAULT 1,
+      session_timeout TEXT NOT NULL DEFAULT '',
+      idle_timeout TEXT NOT NULL DEFAULT '',
+      keepalive_timeout TEXT NOT NULL DEFAULT '',
+      status_autorefresh TEXT NOT NULL DEFAULT '1m',
+      transparent_proxy INTEGER NOT NULL DEFAULT 0,
+      mac_cookie_timeout TEXT NOT NULL DEFAULT '',
+      address_pool TEXT NOT NULL DEFAULT 'none',
+      validity TEXT NOT NULL DEFAULT '',
+      expired_mode TEXT NOT NULL DEFAULT 'rem',
+      selling_price INTEGER NOT NULL DEFAULT 0,
+      cost_price INTEGER NOT NULL DEFAULT 0,
+      lock_user INTEGER NOT NULL DEFAULT 0,
+      on_login_script TEXT NOT NULL DEFAULT '',
+      on_logout_script TEXT NOT NULL DEFAULT '',
+      last_synced_at TEXT,
+      updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+      UNIQUE(router_id, name)
+    );
+
+    CREATE TABLE IF NOT EXISTS hotspot_voucher_templates (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      name TEXT NOT NULL,
+      preset_key TEXT NOT NULL DEFAULT 'modern',
+      is_default INTEGER NOT NULL DEFAULT 0,
+      business_name TEXT NOT NULL DEFAULT 'Khalifa Hotspot',
+      logo_data_url TEXT NOT NULL DEFAULT '',
+      voucher_title TEXT NOT NULL DEFAULT 'VOUCHER WIFI HOTSPOT',
+      primary_color TEXT NOT NULL DEFAULT '#9333EA',
+      secondary_color TEXT NOT NULL DEFAULT '#EC4899',
+      background_color TEXT NOT NULL DEFAULT '#FFFFFF',
+      text_color TEXT NOT NULL DEFAULT '#1E1B2E',
+      paper_size TEXT NOT NULL DEFAULT 'A4',
+      custom_paper_width_mm REAL NOT NULL DEFAULT 210,
+      custom_paper_height_mm REAL NOT NULL DEFAULT 297,
+      voucher_width_mm REAL NOT NULL DEFAULT 62,
+      voucher_height_mm REAL NOT NULL DEFAULT 36,
+      columns_count INTEGER NOT NULL DEFAULT 3,
+      rows_count INTEGER NOT NULL DEFAULT 7,
+      gap_mm REAL NOT NULL DEFAULT 3,
+      vouchers_per_page INTEGER NOT NULL DEFAULT 21,
+      border_width INTEGER NOT NULL DEFAULT 1,
+      border_color TEXT NOT NULL DEFAULT '#D8B4FE',
+      border_radius INTEGER NOT NULL DEFAULT 8,
+      font_family TEXT NOT NULL DEFAULT 'Plus Jakarta Sans',
+      font_size_px INTEGER NOT NULL DEFAULT 11,
+      logo_position TEXT NOT NULL DEFAULT 'left',
+      qr_position TEXT NOT NULL DEFAULT 'right',
+      show_username INTEGER NOT NULL DEFAULT 1,
+      show_password INTEGER NOT NULL DEFAULT 1,
+      show_profile INTEGER NOT NULL DEFAULT 1,
+      show_price INTEGER NOT NULL DEFAULT 1,
+      show_validity INTEGER NOT NULL DEFAULT 1,
+      show_contact INTEGER NOT NULL DEFAULT 1,
+      show_instructions INTEGER NOT NULL DEFAULT 1,
+      contact_text TEXT NOT NULL DEFAULT 'CS: 0812-0000-0000',
+      instructions_text TEXT NOT NULL DEFAULT 'Hubungkan WiFi, lalu masukkan kode atau scan QR.',
+      updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+
+    CREATE TABLE IF NOT EXISTS hotspot_voucher_sales (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      sale_number TEXT NOT NULL UNIQUE,
+      router_id INTEGER NOT NULL REFERENCES routers(id) ON DELETE CASCADE,
+      profile_name TEXT NOT NULL,
+      quantity INTEGER NOT NULL DEFAULT 1,
+      unit_price INTEGER NOT NULL DEFAULT 0,
+      discount_amount INTEGER NOT NULL DEFAULT 0,
+      total_amount INTEGER NOT NULL DEFAULT 0,
+      paid_amount INTEGER NOT NULL DEFAULT 0,
+      change_amount INTEGER NOT NULL DEFAULT 0,
+      payment_method TEXT NOT NULL DEFAULT 'cash',
+      cash_account_id INTEGER REFERENCES cash_accounts(id) ON DELETE SET NULL,
+      customer_name TEXT NOT NULL DEFAULT '',
+      customer_phone TEXT NOT NULL DEFAULT '',
+      notes TEXT NOT NULL DEFAULT '',
+      sold_by TEXT NOT NULL DEFAULT 'system',
+      sold_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+
+    CREATE TABLE IF NOT EXISTS hotspot_vouchers (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      router_id INTEGER NOT NULL REFERENCES routers(id) ON DELETE CASCADE,
+      profile_id INTEGER REFERENCES hotspot_profiles(id) ON DELETE SET NULL,
+      profile_name TEXT NOT NULL DEFAULT 'default',
+      mikrotik_id TEXT NOT NULL DEFAULT '',
+      source TEXT NOT NULL DEFAULT 'generator',
+      server TEXT NOT NULL DEFAULT 'all',
+      username TEXT NOT NULL,
+      password TEXT NOT NULL DEFAULT '',
+      same_user_pass INTEGER NOT NULL DEFAULT 0,
+      is_pin INTEGER NOT NULL DEFAULT 0,
+      no_password INTEGER NOT NULL DEFAULT 0,
+      prefix TEXT NOT NULL DEFAULT '',
+      char_mode TEXT NOT NULL DEFAULT 'mixed',
+      generation_mode TEXT NOT NULL DEFAULT 'random',
+      comment TEXT NOT NULL DEFAULT '',
+      limit_uptime TEXT NOT NULL DEFAULT '',
+      limit_bytes_total INTEGER NOT NULL DEFAULT 0,
+      selling_price INTEGER NOT NULL DEFAULT 0,
+      validity_text TEXT NOT NULL DEFAULT '',
+      qr_token TEXT NOT NULL UNIQUE,
+      status TEXT NOT NULL DEFAULT 'available',
+      is_disabled INTEGER NOT NULL DEFAULT 0,
+      first_used_at TEXT,
+      expires_at TEXT,
+      uptime_used TEXT NOT NULL DEFAULT '0s',
+      bytes_in INTEGER NOT NULL DEFAULT 0,
+      bytes_out INTEGER NOT NULL DEFAULT 0,
+      mac_address TEXT NOT NULL DEFAULT '',
+      last_ip TEXT NOT NULL DEFAULT '',
+      sale_id INTEGER REFERENCES hotspot_voucher_sales(id) ON DELETE SET NULL,
+      batch_code TEXT NOT NULL DEFAULT '',
+      created_by TEXT NOT NULL DEFAULT 'system',
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+      UNIQUE(router_id, username)
+    );
+
+    CREATE TABLE IF NOT EXISTS hotspot_voucher_sale_items (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      sale_id INTEGER NOT NULL REFERENCES hotspot_voucher_sales(id) ON DELETE CASCADE,
+      voucher_id INTEGER NOT NULL REFERENCES hotspot_vouchers(id) ON DELETE CASCADE,
+      username TEXT NOT NULL,
+      profile_name TEXT NOT NULL,
+      unit_price INTEGER NOT NULL DEFAULT 0
+    );
+
+    CREATE TABLE IF NOT EXISTS hotspot_history_logs (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      router_id INTEGER REFERENCES routers(id) ON DELETE SET NULL,
+      voucher_id INTEGER REFERENCES hotspot_vouchers(id) ON DELETE SET NULL,
+      event_type TEXT NOT NULL,
+      username TEXT NOT NULL DEFAULT '',
+      profile_name TEXT NOT NULL DEFAULT '',
+      ip_address TEXT NOT NULL DEFAULT '',
+      mac_address TEXT NOT NULL DEFAULT '',
+      summary TEXT NOT NULL DEFAULT '',
+      details_json TEXT NOT NULL DEFAULT '{}',
+      actor_username TEXT NOT NULL DEFAULT 'system',
+      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+
+    CREATE TABLE IF NOT EXISTS hotspot_api_logs (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      router_id INTEGER REFERENCES routers(id) ON DELETE SET NULL,
+      command TEXT NOT NULL,
+      status TEXT NOT NULL DEFAULT 'success',
+      duration_ms INTEGER NOT NULL DEFAULT 0,
+      error_message TEXT NOT NULL DEFAULT '',
+      actor_username TEXT NOT NULL DEFAULT 'system',
+      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_hs_profiles_router ON hotspot_profiles(router_id);
+    CREATE INDEX IF NOT EXISTS idx_hs_vouchers_router_status ON hotspot_vouchers(router_id, status);
+    CREATE INDEX IF NOT EXISTS idx_hs_vouchers_profile ON hotspot_vouchers(profile_name);
+    CREATE INDEX IF NOT EXISTS idx_hs_vouchers_batch ON hotspot_vouchers(batch_code);
+    CREATE INDEX IF NOT EXISTS idx_hs_vouchers_sale ON hotspot_vouchers(sale_id);
+    CREATE INDEX IF NOT EXISTS idx_hs_sales_router_date ON hotspot_voucher_sales(router_id, sold_at);
+    CREATE INDEX IF NOT EXISTS idx_hs_history_router_date ON hotspot_history_logs(router_id, created_at);
+    CREATE INDEX IF NOT EXISTS idx_hs_api_logs_date ON hotspot_api_logs(created_at);
   `);
 
   const ensureCol = (table: string, col: string, def: string) => {
@@ -624,10 +811,12 @@ export function initBillingSqliteTables(sqliteDb: DatabaseSync): void {
 export async function seedBillingDefaults(db: DbAdapter): Promise<void> {
   // 1. Ensure all 6 ISP Billing Roles & Granular Permissions exist
   const extraRoles: Array<[string, string]> = [
-    ['admin', 'Administrator operasional billing, pelanggan, invoice, dan MikroTik'],
+    ['admin', 'Administrator operasional billing, pelanggan, invoice, hotspot, dan MikroTik'],
     ['keuangan', 'Manajemen pembayaran, verifikasi transfer, kas masuk/keluar, dan laporan keuangan'],
     ['customer_service', 'Pelayanan pelanggan, kirim WA tagihan, dan cek status invoice'],
     ['teknisi', 'Manajemen jaringan, router MikroTik, instalasi pelanggan, dan isolir'],
+    ['operator', 'Operator Hotspot: generate voucher, kelola user, profil, dan penjualan voucher'],
+    ['kasir', 'Kasir Hotspot: lihat & cetak voucher serta transaksi penjualan voucher'],
   ];
   for (const [name, desc] of extraRoles) {
     const exists = await db.queryOne('SELECT id FROM roles WHERE name = $1', [name]);
@@ -648,6 +837,13 @@ export async function seedBillingDefaults(db: DbAdapter): Promise<void> {
     ['isolir:execute', 'Eksekusi isolir dan buka isolir pelanggan'],
     ['whatsapp:send', 'Kirim tagihan dan pengumuman WhatsApp'],
     ['data:delete', 'Hapus data operasional (khusus Super Admin)'],
+    ['hotspot:read', 'Lihat dashboard, voucher, user, profil, dan laporan Hotspot'],
+    ['hotspot:profiles', 'Kelola profil Hotspot MikroTik (tambah, edit, hapus, sinkron)'],
+    ['hotspot:vouchers', 'Generate, edit, disable, reset, hapus, dan kelola user/voucher Hotspot'],
+    ['hotspot:sell', 'Transaksi penjualan voucher Hotspot & cetak voucher kasir'],
+    ['hotspot:active', 'Monitoring dan putus sesi user Hotspot aktif MikroTik'],
+    ['hotspot:design', 'Atur desain & template cetak voucher Hotspot'],
+    ['hotspot:settings', 'Atur integrasi login URL, QR mode, dan polling Hotspot'],
   ];
 
   for (const [code, desc] of billingPermissions) {
@@ -663,18 +859,32 @@ export async function seedBillingDefaults(db: DbAdapter): Promise<void> {
       'billing:read', 'billing:write', 'customers:read', 'customers:write',
       'customers:reveal_password', 'packages:write', 'payments:read', 'payments:write',
       'isolir:execute', 'whatsapp:send', 'settings:manage',
+      'hotspot:read', 'hotspot:profiles', 'hotspot:vouchers', 'hotspot:sell',
+      'hotspot:active', 'hotspot:design', 'hotspot:settings',
+    ],
+    operator: [
+      'devices:read', 'billing:read', 'payments:read',
+      'hotspot:read', 'hotspot:profiles', 'hotspot:vouchers', 'hotspot:sell',
+      'hotspot:active', 'hotspot:design',
+    ],
+    kasir: [
+      'devices:read', 'billing:read', 'payments:read',
+      'hotspot:read', 'hotspot:sell',
     ],
     keuangan: [
       'billing:read', 'billing:write', 'customers:read', 'payments:read', 'payments:write', 'whatsapp:send',
+      'hotspot:read', 'hotspot:sell',
     ],
     customer_service: [
       'billing:read', 'customers:read', 'customers:write', 'payments:read', 'whatsapp:send',
+      'hotspot:read',
     ],
     teknisi: [
       'devices:read', 'devices:write', 'customers:read', 'customers:write',
       'customers:reveal_password', 'isolir:execute',
+      'hotspot:read', 'hotspot:profiles', 'hotspot:vouchers', 'hotspot:active', 'hotspot:settings',
     ],
-    viewer: ['devices:read', 'billing:read', 'customers:read', 'payments:read'],
+    viewer: ['devices:read', 'billing:read', 'customers:read', 'payments:read', 'hotspot:read'],
   };
 
   for (const [roleName, permCodes] of Object.entries(roleMap)) {
@@ -918,5 +1128,232 @@ Terima kasih atas pembayaran Anda.`;
        VALUES (1, 0, '', $1, 30, 10000, 2)`,
       [process.env.GENIEACS_NBI_URL || '']
     );
+  }
+
+  // 7. Seed 6 built-in Hotspot Voucher Design Templates
+  const tplCount = await db.queryOne<{ cnt: number }>('SELECT COUNT(*) as cnt FROM hotspot_voucher_templates');
+  if (!tplCount || Number(tplCount.cnt) === 0) {
+    const presetTemplates: Array<{
+      name: string;
+      preset_key: string;
+      is_default: number;
+      voucher_title: string;
+      primary_color: string;
+      secondary_color: string;
+      background_color: string;
+      text_color: string;
+      paper_size: string;
+      custom_paper_width_mm: number;
+      custom_paper_height_mm: number;
+      voucher_width_mm: number;
+      voucher_height_mm: number;
+      columns_count: number;
+      rows_count: number;
+      gap_mm: number;
+      vouchers_per_page: number;
+      border_width: number;
+      border_color: string;
+      border_radius: number;
+      font_family: string;
+      font_size_px: number;
+      logo_position: string;
+      qr_position: string;
+    }> = [
+      {
+        name: 'Modern Gradient',
+        preset_key: 'modern',
+        is_default: 1,
+        voucher_title: 'VOUCHER WIFI HOTSPOT',
+        primary_color: '#9333EA',
+        secondary_color: '#EC4899',
+        background_color: '#FFFFFF',
+        text_color: '#1E1B2E',
+        paper_size: 'A4',
+        custom_paper_width_mm: 210,
+        custom_paper_height_mm: 297,
+        voucher_width_mm: 62,
+        voucher_height_mm: 36,
+        columns_count: 3,
+        rows_count: 7,
+        gap_mm: 3,
+        vouchers_per_page: 21,
+        border_width: 1,
+        border_color: '#D8B4FE',
+        border_radius: 8,
+        font_family: 'Plus Jakarta Sans',
+        font_size_px: 10,
+        logo_position: 'left',
+        qr_position: 'right',
+      },
+      {
+        name: 'Minimalis Monokrom',
+        preset_key: 'minimalis',
+        is_default: 0,
+        voucher_title: 'AKSES WIFI',
+        primary_color: '#18181B',
+        secondary_color: '#52525B',
+        background_color: '#FFFFFF',
+        text_color: '#09090B',
+        paper_size: 'A4',
+        custom_paper_width_mm: 210,
+        custom_paper_height_mm: 297,
+        voucher_width_mm: 62,
+        voucher_height_mm: 34,
+        columns_count: 3,
+        rows_count: 8,
+        gap_mm: 2.5,
+        vouchers_per_page: 24,
+        border_width: 1,
+        border_color: '#D4D4D8',
+        border_radius: 4,
+        font_family: 'DM Sans',
+        font_size_px: 10,
+        logo_position: 'hidden',
+        qr_position: 'right',
+      },
+      {
+        name: 'Classic Mikhmon',
+        preset_key: 'classic',
+        is_default: 0,
+        voucher_title: 'HOTSPOT VOUCHER',
+        primary_color: '#2563EB',
+        secondary_color: '#0EA5E9',
+        background_color: '#FFFFFF',
+        text_color: '#0F172A',
+        paper_size: 'A4',
+        custom_paper_width_mm: 210,
+        custom_paper_height_mm: 297,
+        voucher_width_mm: 48,
+        voucher_height_mm: 32,
+        columns_count: 4,
+        rows_count: 8,
+        gap_mm: 2,
+        vouchers_per_page: 32,
+        border_width: 1,
+        border_color: '#93C5FD',
+        border_radius: 2,
+        font_family: 'JetBrains Mono',
+        font_size_px: 9,
+        logo_position: 'left',
+        qr_position: 'hidden',
+      },
+      {
+        name: 'Premium Gold Dark',
+        preset_key: 'premium',
+        is_default: 0,
+        voucher_title: 'PREMIUM WIFI PASS',
+        primary_color: '#D97706',
+        secondary_color: '#F59E0B',
+        background_color: '#181226',
+        text_color: '#F8FAFC',
+        paper_size: 'A4',
+        custom_paper_width_mm: 210,
+        custom_paper_height_mm: 297,
+        voucher_width_mm: 64,
+        voucher_height_mm: 40,
+        columns_count: 3,
+        rows_count: 6,
+        gap_mm: 3.5,
+        vouchers_per_page: 18,
+        border_width: 1,
+        border_color: '#F59E0B',
+        border_radius: 10,
+        font_family: 'Outfit',
+        font_size_px: 10,
+        logo_position: 'left',
+        qr_position: 'right',
+      },
+      {
+        name: 'QR Code Express',
+        preset_key: 'qr_code',
+        is_default: 0,
+        voucher_title: 'SCAN QR UNTUK LOGIN',
+        primary_color: '#059669',
+        secondary_color: '#10B981',
+        background_color: '#FFFFFF',
+        text_color: '#064E3B',
+        paper_size: 'A4',
+        custom_paper_width_mm: 210,
+        custom_paper_height_mm: 297,
+        voucher_width_mm: 62,
+        voucher_height_mm: 42,
+        columns_count: 3,
+        rows_count: 6,
+        gap_mm: 3,
+        vouchers_per_page: 18,
+        border_width: 1,
+        border_color: '#6EE7B7',
+        border_radius: 8,
+        font_family: 'Plus Jakarta Sans',
+        font_size_px: 10,
+        logo_position: 'center',
+        qr_position: 'bottom',
+      },
+      {
+        name: 'Thermal Kecil 58mm',
+        preset_key: 'thermal',
+        is_default: 0,
+        voucher_title: 'STRUK VOUCHER WIFI',
+        primary_color: '#000000',
+        secondary_color: '#27272A',
+        background_color: '#FFFFFF',
+        text_color: '#000000',
+        paper_size: 'thermal_58',
+        custom_paper_width_mm: 58,
+        custom_paper_height_mm: 120,
+        voucher_width_mm: 52,
+        voucher_height_mm: 68,
+        columns_count: 1,
+        rows_count: 1,
+        gap_mm: 2,
+        vouchers_per_page: 1,
+        border_width: 1,
+        border_color: '#18181B',
+        border_radius: 0,
+        font_family: 'JetBrains Mono',
+        font_size_px: 10,
+        logo_position: 'center',
+        qr_position: 'bottom',
+      },
+    ];
+
+    for (const tpl of presetTemplates) {
+      await db.run(
+        `INSERT INTO hotspot_voucher_templates (
+          name, preset_key, is_default, business_name, voucher_title,
+          primary_color, secondary_color, background_color, text_color,
+          paper_size, custom_paper_width_mm, custom_paper_height_mm,
+          voucher_width_mm, voucher_height_mm, columns_count, rows_count,
+          gap_mm, vouchers_per_page, border_width, border_color, border_radius,
+          font_family, font_size_px, logo_position, qr_position
+        ) VALUES ($1,$2,$3,'Khalifa Network',$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24)`,
+        [
+          tpl.name,
+          tpl.preset_key,
+          tpl.is_default,
+          tpl.voucher_title,
+          tpl.primary_color,
+          tpl.secondary_color,
+          tpl.background_color,
+          tpl.text_color,
+          tpl.paper_size,
+          tpl.custom_paper_width_mm,
+          tpl.custom_paper_height_mm,
+          tpl.voucher_width_mm,
+          tpl.voucher_height_mm,
+          tpl.columns_count,
+          tpl.rows_count,
+          tpl.gap_mm,
+          tpl.vouchers_per_page,
+          tpl.border_width,
+          tpl.border_color,
+          tpl.border_radius,
+          tpl.font_family,
+          tpl.font_size_px,
+          tpl.logo_position,
+          tpl.qr_position,
+        ]
+      );
+    }
   }
 }

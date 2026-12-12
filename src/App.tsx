@@ -39,6 +39,11 @@ import {
   ExternalLink,
   MoreHorizontal,
   UserCircle2,
+  Ticket,
+  Palette,
+  ShoppingCart,
+  Sparkles,
+  ActivitySquare,
 } from 'lucide-react';
 import { useAppStore, type NavSection } from './store/authStore';
 import { apiFetch } from './lib/api';
@@ -62,6 +67,16 @@ import { BillingSettingsSuiteView } from './components/billing/BillingSettingsSu
 import { FiberInfraView } from './components/billing/FiberInfraView';
 import { FiberMapView } from './components/billing/FiberMapView';
 import { GenieAcsView } from './components/billing/GenieAcsView';
+import { HotspotDashboardView } from './components/billing/hotspot/HotspotDashboardView';
+import { HotspotProfilesView } from './components/billing/hotspot/HotspotProfilesView';
+import { HotspotUsersView } from './components/billing/hotspot/HotspotUsersView';
+import { HotspotActiveView } from './components/billing/hotspot/HotspotActiveView';
+import { HotspotVoucherGeneratorView } from './components/billing/hotspot/HotspotVoucherGeneratorView';
+import { HotspotVouchersView } from './components/billing/hotspot/HotspotVouchersView';
+import { HotspotDesignerView } from './components/billing/hotspot/HotspotDesignerView';
+import { HotspotSalesView } from './components/billing/hotspot/HotspotSalesView';
+import { HotspotReportsView } from './components/billing/hotspot/HotspotReportsView';
+import { HotspotSettingsView } from './components/billing/hotspot/HotspotSettingsView';
 import { CustomerPortalView } from './components/portal/CustomerPortalView';
 import { useBranding } from './lib/useBranding';
 import { Dropdown, ErrorBoundary, ToastProvider } from './components/ui';
@@ -129,6 +144,23 @@ const KHALIFA_BILLING_MENUS: BillingMenuItem[] = [
     children: [
       { id: 'billing-payments', label: 'Pembayaran', icon: FileSpreadsheet },
       { id: 'billing-finance', label: 'Keuangan & Laporan', icon: Wallet },
+    ],
+  },
+  {
+    key: 'hotspot',
+    label: 'Hotspot MikroTik',
+    icon: Wifi,
+    children: [
+      { id: 'billing-hotspot-dashboard', label: 'Dashboard Hotspot', icon: LayoutDashboard },
+      { id: 'billing-hotspot-users', label: 'User Hotspot', icon: Users },
+      { id: 'billing-hotspot-active', label: 'User Aktif', icon: ActivitySquare },
+      { id: 'billing-hotspot-profiles', label: 'Profil Hotspot', icon: Sliders },
+      { id: 'billing-hotspot-generator', label: 'Generator Voucher', icon: Sparkles },
+      { id: 'billing-hotspot-vouchers', label: 'Daftar Voucher', icon: Ticket },
+      { id: 'billing-hotspot-designer', label: 'Desain Voucher', icon: Palette },
+      { id: 'billing-hotspot-sales', label: 'Penjualan Voucher', icon: ShoppingCart },
+      { id: 'billing-hotspot-reports', label: 'Laporan Hotspot', icon: BarChart3 },
+      { id: 'billing-hotspot-settings', label: 'Pengaturan Hotspot', icon: Settings },
     ],
   },
   {
@@ -204,6 +236,16 @@ const NAV_BREADCRUMBS: Record<NavSection, { group: string; label: string }> = {
   'billing-set-update': { group: 'Pengaturan', label: 'Update Aplikasi' },
   'billing-hapus-data': { group: 'Billing & ISP', label: 'Hapus Data' },
   'billing-setting-bill': { group: 'Billing & ISP', label: 'Setting Bill' },
+  'billing-hotspot-dashboard': { group: 'Hotspot MikroTik', label: 'Dashboard Hotspot' },
+  'billing-hotspot-users': { group: 'Hotspot MikroTik', label: 'User Hotspot' },
+  'billing-hotspot-active': { group: 'Hotspot MikroTik', label: 'User Aktif' },
+  'billing-hotspot-profiles': { group: 'Hotspot MikroTik', label: 'Profil Hotspot' },
+  'billing-hotspot-generator': { group: 'Hotspot MikroTik', label: 'Generator Voucher' },
+  'billing-hotspot-vouchers': { group: 'Hotspot MikroTik', label: 'Daftar Voucher' },
+  'billing-hotspot-designer': { group: 'Hotspot MikroTik', label: 'Desain Voucher' },
+  'billing-hotspot-sales': { group: 'Hotspot MikroTik', label: 'Penjualan Voucher' },
+  'billing-hotspot-reports': { group: 'Hotspot MikroTik', label: 'Laporan Hotspot' },
+  'billing-hotspot-settings': { group: 'Hotspot MikroTik', label: 'Pengaturan Hotspot' },
   dashboard: { group: 'NetWatch NOC', label: 'Network Overview' },
   devices: { group: 'NetWatch NOC', label: 'Monitoring Perangkat' },
   pppoe: { group: 'NetWatch NOC', label: 'Monitor PPPoE' },
@@ -235,6 +277,7 @@ function NetWatchWorkspace() {
     billingRoot: true,
     'pelanggan-paket': false,
     'pembayaran-keuangan': false,
+    hotspot: false,
     pengaturan: false,
   });
 
@@ -732,6 +775,16 @@ function NetWatchWorkspace() {
             {activeNav === 'billing-set-update' && <BillingSettingsSuiteView section="update" />}
             {activeNav === 'billing-hapus-data' && <BillingSettingsSuiteView section="hapus-data" />}
             {activeNav === 'billing-setting-bill' && <BillingSettingsSuiteView section="setting-bill" />}
+            {activeNav === 'billing-hotspot-dashboard' && <HotspotDashboardView />}
+            {activeNav === 'billing-hotspot-users' && <HotspotUsersView />}
+            {activeNav === 'billing-hotspot-active' && <HotspotActiveView />}
+            {activeNav === 'billing-hotspot-profiles' && <HotspotProfilesView />}
+            {activeNav === 'billing-hotspot-generator' && <HotspotVoucherGeneratorView />}
+            {activeNav === 'billing-hotspot-vouchers' && <HotspotVouchersView />}
+            {activeNav === 'billing-hotspot-designer' && <HotspotDesignerView />}
+            {activeNav === 'billing-hotspot-sales' && <HotspotSalesView />}
+            {activeNav === 'billing-hotspot-reports' && <HotspotReportsView />}
+            {activeNav === 'billing-hotspot-settings' && <HotspotSettingsView />}
 
             {/* NetWatch NOC Monitoring Pages */}
             {activeNav === 'dashboard' && <DashboardView />}
