@@ -25,18 +25,19 @@ const NETWORK_OVERVIEW_DEFAULTS: DashboardWidgetConfigItem[] = [
   { id: 'kpiBandwidthDownload', title: 'KPI: Bandwidth Download', group: 'KPI Utama', visible: true, order: 6, size: 'sm', allowedSizes: ['sm', 'md'] },
   { id: 'kpiBandwidthUpload', title: 'KPI: Bandwidth Upload', group: 'KPI Utama', visible: true, order: 7, size: 'sm', allowedSizes: ['sm', 'md'] },
   { id: 'bandwidthTraffic', title: 'Traffic Jaringan (Download vs Upload)', group: 'Grafik Jaringan', visible: true, order: 8, size: 'full', allowedSizes: ['md', 'lg', 'full'] },
-  { id: 'quickAccess', title: 'Akses Cepat Operasional', group: 'Panel Operasional', visible: false, order: 9, size: 'md', allowedSizes: ['md', 'lg', 'full'] },
-  { id: 'recentActivity', title: 'Aktivitas & Alert Terbaru', group: 'Panel Operasional', visible: false, order: 10, size: 'md', allowedSizes: ['md', 'lg', 'full'] },
-  { id: 'networkHealthOverview', title: 'Status Perangkat Jaringan', group: 'Perangkat & Latensi', visible: true, order: 11, size: 'full', allowedSizes: ['md', 'lg', 'full'] },
-  { id: 'externalLatency', title: 'Latensi DNS & Platform Populer', group: 'Perangkat & Latensi', visible: true, order: 12, size: 'full', allowedSizes: ['md', 'lg', 'full'] },
-  { id: 'networkLatencyChart', title: 'Grafik Latensi Jaringan (RTT)', group: 'Grafik Jaringan', visible: true, order: 13, size: 'md', allowedSizes: ['md', 'lg', 'full'] },
-  { id: 'packetLoss', title: 'Tingkat Packet Loss', group: 'Grafik Jaringan', visible: true, order: 14, size: 'md', allowedSizes: ['md', 'lg', 'full'] },
-  { id: 'uploadDownload', title: 'Perbandingan Upload & Download', group: 'Grafik Jaringan', visible: true, order: 15, size: 'md', allowedSizes: ['md', 'lg', 'full'] },
-  { id: 'cpuUtilization', title: 'Utilisasi CPU Fleet', group: 'Grafik Sistem', visible: true, order: 16, size: 'md', allowedSizes: ['md', 'lg', 'full'] },
-  { id: 'ramUtilization', title: 'Utilisasi Memori (RAM)', group: 'Grafik Sistem', visible: true, order: 17, size: 'md', allowedSizes: ['md', 'lg', 'full'] },
-  { id: 'deviceAvailability', title: 'Ketersediaan Perangkat', group: 'Grafik Sistem', visible: true, order: 18, size: 'md', allowedSizes: ['md', 'lg', 'full'] },
-  { id: 'serverPerformance', title: 'Performa Server Linux', group: 'Ringkasan Sistem', visible: true, order: 19, size: 'md', allowedSizes: ['md', 'full'] },
-  { id: 'alertSummary', title: 'Ringkasan Alert Aktif', group: 'Ringkasan Sistem', visible: true, order: 20, size: 'md', allowedSizes: ['md', 'full'] },
+  { id: 'mikrotikInterfaceTraffic', title: 'Monitor Trafik Interface MikroTik (ether1–ether10)', group: 'Grafik Jaringan', visible: true, order: 9, size: 'full', allowedSizes: ['md', 'lg', 'full'] },
+  { id: 'quickAccess', title: 'Akses Cepat Operasional', group: 'Panel Operasional', visible: false, order: 10, size: 'md', allowedSizes: ['md', 'lg', 'full'] },
+  { id: 'recentActivity', title: 'Aktivitas & Alert Terbaru', group: 'Panel Operasional', visible: false, order: 11, size: 'md', allowedSizes: ['md', 'lg', 'full'] },
+  { id: 'networkHealthOverview', title: 'Status Perangkat Jaringan', group: 'Perangkat & Latensi', visible: true, order: 12, size: 'full', allowedSizes: ['md', 'lg', 'full'] },
+  { id: 'externalLatency', title: 'Latensi DNS & Platform Populer', group: 'Perangkat & Latensi', visible: true, order: 13, size: 'full', allowedSizes: ['md', 'lg', 'full'] },
+  { id: 'networkLatencyChart', title: 'Grafik Latensi Jaringan (RTT)', group: 'Grafik Jaringan', visible: true, order: 14, size: 'md', allowedSizes: ['md', 'lg', 'full'] },
+  { id: 'packetLoss', title: 'Tingkat Packet Loss', group: 'Grafik Jaringan', visible: true, order: 15, size: 'md', allowedSizes: ['md', 'lg', 'full'] },
+  { id: 'uploadDownload', title: 'Perbandingan Upload & Download', group: 'Grafik Jaringan', visible: true, order: 16, size: 'md', allowedSizes: ['md', 'lg', 'full'] },
+  { id: 'cpuUtilization', title: 'Utilisasi CPU Fleet', group: 'Grafik Sistem', visible: true, order: 17, size: 'md', allowedSizes: ['md', 'lg', 'full'] },
+  { id: 'ramUtilization', title: 'Utilisasi Memori (RAM)', group: 'Grafik Sistem', visible: true, order: 18, size: 'md', allowedSizes: ['md', 'lg', 'full'] },
+  { id: 'deviceAvailability', title: 'Ketersediaan Perangkat', group: 'Grafik Sistem', visible: true, order: 19, size: 'md', allowedSizes: ['md', 'lg', 'full'] },
+  { id: 'serverPerformance', title: 'Performa Server Linux', group: 'Ringkasan Sistem', visible: true, order: 20, size: 'md', allowedSizes: ['md', 'full'] },
+  { id: 'alertSummary', title: 'Ringkasan Alert Aktif', group: 'Ringkasan Sistem', visible: true, order: 21, size: 'md', allowedSizes: ['md', 'full'] },
 ];
 
 const BILLING_OVERVIEW_DEFAULTS: DashboardWidgetConfigItem[] = [
@@ -105,6 +106,42 @@ function normalizeWidgetConfig(
   return merged.map((item, idx) => ({ ...item, order: idx }));
 }
 
+function parseStoredPayload(
+  key: DashboardKey,
+  rawJson: string | null | undefined
+): { widgets: DashboardWidgetConfigItem[]; preferences: Record<string, Record<string, unknown>> } {
+  if (!rawJson) {
+    return { widgets: getDefaultWidgets(key), preferences: {} };
+  }
+  try {
+    const parsed = JSON.parse(rawJson) as unknown;
+    if (Array.isArray(parsed)) {
+      return { widgets: normalizeWidgetConfig(key, parsed), preferences: {} };
+    }
+    if (parsed && typeof parsed === 'object') {
+      const obj = parsed as { widgets?: unknown; preferences?: unknown };
+      const prefs =
+        obj.preferences && typeof obj.preferences === 'object' && !Array.isArray(obj.preferences)
+          ? (obj.preferences as Record<string, Record<string, unknown>>)
+          : {};
+      return { widgets: normalizeWidgetConfig(key, obj.widgets), preferences: prefs };
+    }
+  } catch {
+    // ignore malformed json
+  }
+  return { widgets: getDefaultWidgets(key), preferences: {} };
+}
+
+function serializePayload(
+  widgets: DashboardWidgetConfigItem[],
+  preferences: Record<string, Record<string, unknown>>
+): string {
+  return JSON.stringify({
+    widgets: widgets.map(({ id, visible, order, size }) => ({ id, visible, order, size })),
+    preferences,
+  });
+}
+
 const router = Router();
 router.use(requireAuth);
 
@@ -125,19 +162,11 @@ router.get('/dashboard/widgets/:dashboardKey', async (req: AuthenticatedRequest,
     [userId, key]
   );
 
-  let parsed: unknown = null;
-  if (row?.config_json) {
-    try {
-      parsed = JSON.parse(row.config_json);
-    } catch {
-      parsed = null;
-    }
-  }
-
-  const widgets = normalizeWidgetConfig(key, parsed);
+  const { widgets, preferences } = parseStoredPayload(key, row?.config_json);
   res.json({
     dashboardKey: key,
     widgets,
+    preferences,
     updatedAt: row?.updated_at || null,
   });
 });
@@ -154,15 +183,13 @@ router.put('/dashboard/widgets/:dashboardKey', async (req: AuthenticatedRequest,
     return;
   }
 
-  const widgets = normalizeWidgetConfig(key, req.body?.widgets);
-  const jsonStr = JSON.stringify(
-    widgets.map(({ id, visible, order, size }) => ({ id, visible, order, size }))
-  );
-
-  const existing = await db.queryOne<{ id: number }>(
-    'SELECT id FROM dashboard_widget_preferences WHERE user_id = $1 AND dashboard_key = $2',
+  const existing = await db.queryOne<{ id: number; config_json: string }>(
+    'SELECT id, config_json FROM dashboard_widget_preferences WHERE user_id = $1 AND dashboard_key = $2',
     [userId, key]
   );
+  const current = parseStoredPayload(key, existing?.config_json);
+  const widgets = normalizeWidgetConfig(key, req.body?.widgets);
+  const jsonStr = serializePayload(widgets, current.preferences);
 
   if (existing) {
     await db.run(
@@ -176,7 +203,62 @@ router.put('/dashboard/widgets/:dashboardKey', async (req: AuthenticatedRequest,
     );
   }
 
-  res.json({ dashboardKey: key, widgets });
+  res.json({ dashboardKey: key, widgets, preferences: current.preferences });
+});
+
+router.put('/dashboard/widgets/:dashboardKey/preferences', async (req: AuthenticatedRequest, res) => {
+  const key = String(req.params.dashboardKey || '').trim();
+  if (!isValidDashboardKey(key)) {
+    res.status(400).json({ error: 'Dashboard key tidak valid' });
+    return;
+  }
+  const userId = req.auth?.userId;
+  if (!userId) {
+    res.status(401).json({ error: 'Sesi pengguna tidak valid' });
+    return;
+  }
+
+  const widgetId = String(req.body?.widgetId || '').trim();
+  const patch = req.body?.settings;
+  if (!widgetId || !patch || typeof patch !== 'object' || Array.isArray(patch)) {
+    res.status(400).json({ error: 'Parameter widgetId dan settings wajib valid' });
+    return;
+  }
+
+  const existing = await db.queryOne<{ id: number; config_json: string }>(
+    'SELECT id, config_json FROM dashboard_widget_preferences WHERE user_id = $1 AND dashboard_key = $2',
+    [userId, key]
+  );
+  const current = parseStoredPayload(key, existing?.config_json);
+  const sanitizedPatch: Record<string, unknown> = {};
+  if (typeof patch.routerKey === 'string') sanitizedPatch.routerKey = patch.routerKey.slice(0, 64);
+  if (typeof patch.interfaceName === 'string') sanitizedPatch.interfaceName = patch.interfaceName.slice(0, 64);
+  if (typeof patch.timeWindow === 'string' && ['1m', '5m', '15m', '1h'].includes(patch.timeWindow)) {
+    sanitizedPatch.timeWindow = patch.timeWindow;
+  }
+
+  const nextPrefs = {
+    ...current.preferences,
+    [widgetId]: {
+      ...(current.preferences[widgetId] || {}),
+      ...sanitizedPatch,
+    },
+  };
+  const jsonStr = serializePayload(current.widgets, nextPrefs);
+
+  if (existing) {
+    await db.run(
+      'UPDATE dashboard_widget_preferences SET config_json = $1, updated_at = CURRENT_TIMESTAMP WHERE id = $2',
+      [jsonStr, existing.id]
+    );
+  } else {
+    await db.run(
+      'INSERT INTO dashboard_widget_preferences (user_id, dashboard_key, config_json) VALUES ($1, $2, $3)',
+      [userId, key, jsonStr]
+    );
+  }
+
+  res.json({ dashboardKey: key, widgets: current.widgets, preferences: nextPrefs });
 });
 
 router.post('/dashboard/widgets/:dashboardKey/reset', async (req: AuthenticatedRequest, res) => {
@@ -196,7 +278,7 @@ router.post('/dashboard/widgets/:dashboardKey/reset', async (req: AuthenticatedR
     [userId, key]
   );
 
-  res.json({ dashboardKey: key, widgets: getDefaultWidgets(key) });
+  res.json({ dashboardKey: key, widgets: getDefaultWidgets(key), preferences: {} });
 });
 
 export default router;

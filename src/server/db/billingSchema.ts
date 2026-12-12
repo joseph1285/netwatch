@@ -764,6 +764,13 @@ export function initBillingSqliteTables(sqliteDb: DatabaseSync): void {
   ensureCol('routers', 'bypass_address_list', "TEXT NOT NULL DEFAULT 'BYPASS-ISOLIR'");
   ensureCol('routers', 'static_isolir_method', "TEXT NOT NULL DEFAULT 'firewall_address_list'");
   ensureCol('routers', 'isolir_billing_hosts', "TEXT NOT NULL DEFAULT ''");
+  ensureCol('hotspot_profiles', 'validity_mode', "TEXT NOT NULL DEFAULT 'first_login'");
+  ensureCol('hotspot_vouchers', 'validity_mode', "TEXT NOT NULL DEFAULT 'first_login'");
+  ensureCol('hotspot_vouchers', 'session_timeout', "TEXT NOT NULL DEFAULT ''");
+  ensureCol('hotspot_vouchers', 'shared_users', 'INTEGER NOT NULL DEFAULT 1');
+  ensureCol('hotspot_voucher_templates', 'logo_url', "TEXT NOT NULL DEFAULT ''");
+  ensureCol('hotspot_voucher_templates', 'use_price_colors', 'INTEGER NOT NULL DEFAULT 1');
+  ensureCol('hotspot_voucher_templates', 'price_colors_json', "TEXT NOT NULL DEFAULT '[]'");
   sqliteDb.exec('CREATE INDEX IF NOT EXISTS idx_wa_messages_idempotency ON whatsapp_messages(idempotency_key);');
   sqliteDb.exec('CREATE INDEX IF NOT EXISTS idx_wa_messages_payment ON whatsapp_messages(payment_id);');
 

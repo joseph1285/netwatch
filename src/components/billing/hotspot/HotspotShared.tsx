@@ -36,6 +36,7 @@ export interface HotspotProfileItem {
   mac_cookie_timeout: string;
   address_pool: string;
   validity: string;
+  validity_mode?: 'first_login' | 'since_created' | string;
   expired_mode: string;
   selling_price: number;
   cost_price: number;
@@ -66,6 +67,9 @@ export interface HotspotVoucherItem {
   limit_bytes_total: number;
   selling_price: number;
   validity_text: string;
+  validity_mode?: 'first_login' | 'since_created' | string;
+  session_timeout?: string;
+  shared_users?: number;
   qr_token: string;
   status: 'available' | 'used' | 'active' | 'expired' | 'disabled' | string;
   is_disabled: number;
@@ -84,12 +88,62 @@ export interface HotspotVoucherItem {
   created_at: string;
 }
 
+export interface VoucherPriceColorRule {
+  price: number;
+  label?: string;
+  primary_color: string;
+  secondary_color: string;
+  background_color: string;
+  border_color: string;
+  text_color: string;
+}
+
+export const EXAMPLE_PRICE_COLOR_PRESETS: VoucherPriceColorRule[] = [
+  {
+    price: 2000,
+    label: 'Paket Hemat',
+    primary_color: '#2563EB',
+    secondary_color: '#0284C7',
+    background_color: '#EFF6FF',
+    border_color: '#93C5FD',
+    text_color: '#1E3A8A',
+  },
+  {
+    price: 3000,
+    label: 'Paket Reguler',
+    primary_color: '#16A34A',
+    secondary_color: '#059669',
+    background_color: '#ECFDF5',
+    border_color: '#86EFAC',
+    text_color: '#14532D',
+  },
+  {
+    price: 5000,
+    label: 'Paket Harian',
+    primary_color: '#9333EA',
+    secondary_color: '#7C3AED',
+    background_color: '#F5F3FF',
+    border_color: '#D8B4FE',
+    text_color: '#3B0764',
+  },
+  {
+    price: 50000,
+    label: 'Paket Bulanan',
+    primary_color: '#DC2626',
+    secondary_color: '#E11D48',
+    background_color: '#FEF2F2',
+    border_color: '#FCA5A5',
+    text_color: '#7F1D1D',
+  },
+];
+
 export interface HotspotTemplateItem {
   id: number;
   name: string;
   preset_key: string;
   is_default: number;
   business_name: string;
+  logo_url?: string;
   logo_data_url: string;
   voucher_title: string;
   primary_color: string;
@@ -121,6 +175,189 @@ export interface HotspotTemplateItem {
   show_instructions: number;
   contact_text: string;
   instructions_text: string;
+  use_price_colors?: number;
+  price_colors_json?: string;
+  price_colors?: VoucherPriceColorRule[];
+}
+
+export interface ResolvedVoucherColors {
+  primary_color: string;
+  secondary_color: string;
+  background_color: string;
+  border_color: string;
+  text_color: string;
+  header_text_color: string;
+  matchedRule: VoucherPriceColorRule | null;
+  isPriceRule: boolean;
+}
+
+function normalizeHexColor(val: string | undefined, fallback: string): string {
+  const raw = String(val || '').trim();
+  if (/^#[0-9a-fA-F]{6}$/.test(raw)) return raw.toUpperCase();
+  if (/^#[0-9a-fA-F]{3}$/.test(raw)) {
+    return `#${raw[1]}${raw[1]}${raw[2]}${raw[2]}${raw[3]}${raw[3]}`.toUpperCase();
+  }
+  return fallback;
+}
+
+function hexToRgb(hex: string): [number, number, number] {
+  const norm = normalizeHexColor(hex, '#9333EA');
+  return [
+    parseInt(norm.slice(1, 3), 16),
+    parseInt(norm.slice(3, 5), 16),
+    parseInt(norm.slice(5, 7), 16),
+  ];
+}
+
+export function hexToRgba(hex: string, alpha: number): string {
+  const [r, g, b] = hexToRgb(hex);
+  const a = Math.max(0, Math.min(1, alpha));
+  return `rgba(${r}, ${g}, ${b}, ${a})`;
+}
+
+export function mixHexColors(hexA: string, hexB: string, weightA = 0.5): string {
+  const [r1, g1, b1] = hexToRgb(hexA);
+  const [r2, g2, b2] = hexToRgb(hexB);
+  const w = Math.max(0, Math.min(1, weightA));
+  const r = Math.round(r1 * w + r2 * (1 - w));
+  const g = Math.round(g1 * w + g2 * (1 - w));
+  const b = Math.round(b1 * w + b2 * (1 - w));
+  return `#${[r, g, b].map((c) => c.toString(16).padStart(2, '0')).join('')}`.toUpperCase();
+}
+
+export function getContrastTextColor(bgHex: string): string {
+  const [r, g, b] = hexToRgb(bgHex);
+  const lum = (0.299 * r + 0.587 * g + 0.114 * b) / 255;
+  return lum > 0.68 ? '#1E1B2E' : '#FFFFFF';
+}
+
+export function parsePriceColorRules(template?: Partial<HotspotTemplateItem> | null): VoucherPriceColorRule[] {
+  if (!template) return [];
+  if (Array.isArray(template.price_colors)) {
+    return template.price_colors;
+  }
+  if (typeof template.price_colors_json === 'string' && template.price_colors_json.trim()) {
+    try {
+      const parsed = JSON.parse(template.price_colors_json);
+      return Array.isArray(parsed) ? parsed : [];
+    } catch {
+      return [];
+    }
+  }
+  return [];
+}
+
+export function resolveTemplateLogoSrc(template?: Partial<HotspotTemplateItem> | null): string {
+  if (!template) return '';
+  const serverUrl = String(template.logo_url || '').trim();
+  if (serverUrl) return serverUrl;
+  const legacyData = String(template.logo_data_url || '').trim();
+  if (legacyData) return legacyData;
+  return '';
+}
+
+export function resolveVoucherColors(
+  voucher: Partial<Pick<HotspotVoucherItem, 'selling_price'>> | null | undefined,
+  template: Partial<HotspotTemplateItem>
+): ResolvedVoucherColors {
+  const defaultPrimary = normalizeHexColor(template.primary_color, '#9333EA');
+  const defaultSecondary = normalizeHexColor(template.secondary_color, '#EC4899');
+  const defaultBackground = normalizeHexColor(template.background_color, '#FFFFFF');
+  const defaultBorder = normalizeHexColor(template.border_color, '#D8B4FE');
+  const defaultText = normalizeHexColor(template.text_color, '#1E1B2E');
+
+  const rules = parsePriceColorRules(template);
+  const enabled = template.use_price_colors !== 0;
+  const hasPrice = voucher?.selling_price !== undefined && voucher?.selling_price !== null;
+  const targetPrice = hasPrice ? Math.max(0, Math.round(Number(voucher?.selling_price))) : -1;
+
+  const matchedRule = enabled && hasPrice
+    ? rules.find((r) => Math.max(0, Math.round(Number(r.price))) === targetPrice) || null
+    : null;
+
+  if (matchedRule) {
+    const primary = normalizeHexColor(matchedRule.primary_color, defaultPrimary);
+    return {
+      primary_color: primary,
+      secondary_color: normalizeHexColor(matchedRule.secondary_color, primary),
+      background_color: normalizeHexColor(matchedRule.background_color, defaultBackground),
+      border_color: normalizeHexColor(matchedRule.border_color, primary),
+      text_color: normalizeHexColor(matchedRule.text_color, defaultText),
+      header_text_color: getContrastTextColor(primary),
+      matchedRule,
+      isPriceRule: true,
+    };
+  }
+
+  return {
+    primary_color: defaultPrimary,
+    secondary_color: defaultSecondary,
+    background_color: defaultBackground,
+    border_color: defaultBorder,
+    text_color: defaultText,
+    header_text_color: getContrastTextColor(defaultPrimary),
+    matchedRule: null,
+    isPriceRule: false,
+  };
+}
+
+const resolvedLogoDataCache = new Map<string, string>();
+
+export async function resolveImageAsDataUrl(src: string): Promise<string> {
+  const clean = String(src || '').trim();
+  if (!clean) return '';
+  if (clean.startsWith('data:image/png;base64,') || clean.startsWith('data:image/jpeg;base64,')) {
+    return clean;
+  }
+  const cached = resolvedLogoDataCache.get(clean);
+  if (cached) return cached;
+
+  try {
+    let loadSrc = clean;
+    let objectUrlToRevoke: string | null = null;
+    if (!clean.startsWith('data:')) {
+      const resp = await fetch(clean, { credentials: 'same-origin' });
+      if (!resp.ok) return '';
+      const blob = await resp.blob();
+      objectUrlToRevoke = URL.createObjectURL(blob);
+      loadSrc = objectUrlToRevoke;
+    }
+
+    const dataUrl = await new Promise<string>((resolve) => {
+      const img = new Image();
+      img.crossOrigin = 'anonymous';
+      img.onload = () => {
+        try {
+          const w = Math.max(1, img.naturalWidth || img.width || 128);
+          const h = Math.max(1, img.naturalHeight || img.height || 128);
+          const canvas = document.createElement('canvas');
+          canvas.width = w;
+          canvas.height = h;
+          const ctx = canvas.getContext('2d');
+          if (!ctx) {
+            resolve(clean.startsWith('data:') ? clean : '');
+            return;
+          }
+          ctx.drawImage(img, 0, 0, w, h);
+          resolve(canvas.toDataURL('image/png'));
+        } catch {
+          resolve(clean.startsWith('data:') ? clean : '');
+        }
+      };
+      img.onerror = () => resolve('');
+      img.src = loadSrc;
+    });
+
+    if (objectUrlToRevoke) {
+      URL.revokeObjectURL(objectUrlToRevoke);
+    }
+    if (dataUrl) {
+      resolvedLogoDataCache.set(clean, dataUrl);
+    }
+    return dataUrl;
+  } catch {
+    return '';
+  }
 }
 
 export interface HotspotSettingsItem {
@@ -209,6 +446,14 @@ export function HotspotStatusBadge({ status }: { status: string }) {
   );
 }
 
+export function isSingleCodeVoucher(
+  v: Partial<Pick<HotspotVoucherItem, 'same_user_pass' | 'no_password' | 'username' | 'password'>>
+): boolean {
+  if (v.same_user_pass === 1 || v.no_password === 1) return true;
+  if (v.username && v.password && v.username === v.password) return true;
+  return false;
+}
+
 export function buildVoucherQrUrl(
   voucher: Pick<HotspotVoucherItem, 'qr_token' | 'username' | 'password' | 'no_password'>,
   settings?: Partial<HotspotSettingsItem> | null
@@ -279,31 +524,41 @@ export function VoucherCardPreview({
   settings?: Partial<HotspotSettingsItem> | null;
   scale?: number;
 }) {
+  const isSingle = isSingleCodeVoucher(voucher);
+  const resolvedCode = voucher.username || '849201';
   const qrUrl = buildVoucherQrUrl(
     {
       qr_token: voucher.qr_token || 'previewtoken123456',
-      username: voucher.username || 'KW-849201',
-      password: voucher.password || '7319',
+      username: resolvedCode,
+      password: isSingle ? resolvedCode : voucher.password || resolvedCode,
       no_password: voucher.no_password || 0,
     },
     settings
   );
 
+  const logoSrc = resolveTemplateLogoSrc(template);
+  const [logoFailed, setLogoFailed] = useState(false);
+  useEffect(() => {
+    setLogoFailed(false);
+  }, [logoSrc]);
+
+  const colors = resolveVoucherColors(voucher, template);
   const wPx = Math.round(template.voucher_width_mm * 3.78 * scale);
   const hPx = Math.round(template.voucher_height_mm * 3.78 * scale);
   const fontSize = Math.max(8, Math.round(template.font_size_px * scale));
   const qrSize = Math.max(36, Math.round(Math.min(wPx, hPx) * 0.44));
   const showQr = template.qr_position !== 'hidden';
-  const showLogo = template.logo_position !== 'hidden' && Boolean(template.logo_data_url);
+  const showLogo = template.logo_position !== 'hidden' && Boolean(logoSrc) && !logoFailed;
+  const durationLabel = voucher.validity_text || voucher.limit_uptime || voucher.session_timeout || '';
 
   return (
     <div
       style={{
         width: `${wPx}px`,
         minHeight: `${hPx}px`,
-        backgroundColor: template.background_color || '#FFFFFF',
-        color: template.text_color || '#1E1B2E',
-        border: `${template.border_width ?? 1}px solid ${template.border_color || '#D8B4FE'}`,
+        backgroundColor: colors.background_color,
+        color: colors.text_color,
+        border: `${template.border_width ?? 1}px solid ${colors.border_color}`,
         borderRadius: `${template.border_radius ?? 8}px`,
         fontFamily: template.font_family || 'Plus Jakarta Sans, sans-serif',
         fontSize: `${fontSize}px`,
@@ -313,10 +568,11 @@ export function VoucherCardPreview({
       {/* Header strip */}
       <div
         style={{
-          background: `linear-gradient(135deg, ${template.primary_color || '#9333EA'}, ${template.secondary_color || '#EC4899'})`,
+          background: `linear-gradient(135deg, ${colors.primary_color}, ${colors.secondary_color})`,
+          color: colors.header_text_color,
         }}
         className={cn(
-          'px-2.5 py-1.5 text-white flex items-center gap-2',
+          'px-2.5 py-1.5 flex items-center gap-2',
           template.logo_position === 'center'
             ? 'justify-center text-center'
             : template.logo_position === 'right'
@@ -327,9 +583,10 @@ export function VoucherCardPreview({
         <div className="flex items-center gap-1.5 min-w-0">
           {showLogo && (
             <img
-              src={template.logo_data_url}
-              alt={template.business_name}
-              className="h-5 w-5 rounded object-cover bg-white shrink-0"
+              src={logoSrc}
+              alt={template.business_name || 'Logo Hotspot'}
+              onError={() => setLogoFailed(true)}
+              className="h-5 w-5 rounded object-contain bg-white p-0.5 shrink-0"
             />
           )}
           <div className="min-w-0">
@@ -361,30 +618,66 @@ export function VoucherCardPreview({
       >
         <div className="flex-1 min-w-0 space-y-1">
           {Boolean(template.show_profile) && (
-            <div className="font-semibold truncate" style={{ color: template.primary_color, fontSize: `${fontSize}px` }}>
+            <div className="font-semibold truncate" style={{ color: colors.primary_color, fontSize: `${fontSize}px` }}>
               {voucher.profile_name || '1Hari-5Mbps'}
-              {Boolean(template.show_validity) && (voucher.validity_text || voucher.limit_uptime) && (
-                <span className="opacity-75 font-normal"> · {voucher.validity_text || voucher.limit_uptime}</span>
+              {Boolean(template.show_validity) && durationLabel && (
+                <span className="opacity-80 font-normal"> · {durationLabel}</span>
               )}
             </div>
           )}
 
-          {Boolean(template.show_username) && (
-            <div className="rounded px-1.5 py-0.5 bg-black/5 dark:bg-white/10 font-mono font-bold tracking-wider truncate">
-              <span className="opacity-60 font-sans font-normal mr-1" style={{ fontSize: `${Math.max(7, fontSize - 2)}px` }}>
-                {voucher.no_password ? 'Kode:' : 'User:'}
-              </span>
-              {voucher.username || 'KW-849201'}
-            </div>
-          )}
+          {isSingle ? (
+            Boolean(template.show_username) && (
+              <div
+                className="rounded-md px-2 py-1 border text-center"
+                style={{
+                  borderColor: hexToRgba(colors.primary_color, 0.35),
+                  backgroundColor: hexToRgba(colors.primary_color, 0.08),
+                }}
+              >
+                <div
+                  className="uppercase tracking-wider font-sans leading-none mb-0.5"
+                  style={{ fontSize: `${Math.max(6.5, fontSize - 3)}px`, color: colors.primary_color }}
+                >
+                  Kode Voucher
+                </div>
+                <div
+                  className="font-mono font-extrabold tracking-widest truncate leading-tight"
+                  style={{
+                    fontSize: `${Math.max(12, Math.round(fontSize * 1.35))}px`,
+                    color: colors.text_color,
+                  }}
+                >
+                  {resolvedCode}
+                </div>
+              </div>
+            )
+          ) : (
+            <>
+              {Boolean(template.show_username) && (
+                <div
+                  className="rounded px-1.5 py-0.5 font-mono font-bold tracking-wider truncate"
+                  style={{ backgroundColor: hexToRgba(colors.primary_color, 0.08) }}
+                >
+                  <span className="opacity-70 font-sans font-normal mr-1" style={{ fontSize: `${Math.max(7, fontSize - 2)}px` }}>
+                    User:
+                  </span>
+                  {resolvedCode}
+                </div>
+              )}
 
-          {Boolean(template.show_password) && !voucher.no_password && (
-            <div className="rounded px-1.5 py-0.5 bg-black/5 dark:bg-white/10 font-mono font-bold tracking-wider truncate">
-              <span className="opacity-60 font-sans font-normal mr-1" style={{ fontSize: `${Math.max(7, fontSize - 2)}px` }}>
-                Pass:
-              </span>
-              {voucher.password || '7319'}
-            </div>
+              {Boolean(template.show_password) && !voucher.no_password && (
+                <div
+                  className="rounded px-1.5 py-0.5 font-mono font-bold tracking-wider truncate"
+                  style={{ backgroundColor: hexToRgba(colors.primary_color, 0.08) }}
+                >
+                  <span className="opacity-70 font-sans font-normal mr-1" style={{ fontSize: `${Math.max(7, fontSize - 2)}px` }}>
+                    Pass:
+                  </span>
+                  {voucher.password || '7319'}
+                </div>
+              )}
+            </>
           )}
 
           {Boolean(template.show_instructions) && template.instructions_text && (
@@ -404,8 +697,11 @@ export function VoucherCardPreview({
       {/* Footer */}
       {Boolean(template.show_contact) && template.contact_text && (
         <div
-          className="px-2 py-1 border-t border-black/10 opacity-75 truncate flex items-center justify-between"
-          style={{ fontSize: `${Math.max(7, fontSize - 2)}px` }}
+          className="px-2 py-1 opacity-80 truncate flex items-center justify-between"
+          style={{
+            borderTop: `1px solid ${hexToRgba(colors.border_color, 0.65)}`,
+            fontSize: `${Math.max(7, fontSize - 2)}px`,
+          }}
         >
           <span>{template.contact_text}</span>
           <span>{settings?.hotspot_dns_name || 'hotspot.local'}</span>
@@ -441,15 +737,27 @@ export async function printVouchersViaIframe(
 ): Promise<void> {
   if (vouchers.length === 0) return;
 
-  const qrImages = await Promise.all(
-    vouchers.map((v) =>
-      QRCode.toDataURL(buildVoucherQrUrl(v, settings), {
-        width: 180,
-        margin: 1,
-        errorCorrectionLevel: 'M',
-      }).catch(() => '')
-    )
-  );
+  const rawLogoSrc = resolveTemplateLogoSrc(template);
+  const [qrImages, resolvedLogoDataUrl] = await Promise.all([
+    Promise.all(
+      vouchers.map((v) =>
+        QRCode.toDataURL(buildVoucherQrUrl(v, settings), {
+          width: 180,
+          margin: 1,
+          errorCorrectionLevel: 'M',
+        }).catch(() => '')
+      )
+    ),
+    template.logo_position !== 'hidden' && rawLogoSrc ? resolveImageAsDataUrl(rawLogoSrc) : Promise.resolve(''),
+  ]);
+
+  const logoSrcForHtml =
+    resolvedLogoDataUrl ||
+    (rawLogoSrc.startsWith('data:image/')
+      ? rawLogoSrc
+      : rawLogoSrc.startsWith('/') && typeof window !== 'undefined'
+        ? `${window.location.origin}${rawLogoSrc}`
+        : '');
 
   const paper = resolvePaperMm(template);
   const perPage = Math.max(1, Number(template.vouchers_per_page || template.columns_count * template.rows_count || 21));
@@ -460,7 +768,10 @@ export async function printVouchersViaIframe(
 
   const cardHtml = ({ v, qr }: { v: HotspotVoucherItem; qr: string }) => {
     const showQr = template.qr_position !== 'hidden' && qr;
-    const showLogo = template.logo_position !== 'hidden' && template.logo_data_url?.startsWith('data:image/');
+    const showLogo = template.logo_position !== 'hidden' && Boolean(logoSrcForHtml);
+    const isSingle = isSingleCodeVoucher(v);
+    const durationLabel = v.validity_text || v.limit_uptime || v.session_timeout || '';
+    const colors = resolveVoucherColors(v, template);
     const bodyFlex =
       template.qr_position === 'left'
         ? 'flex-direction:row-reverse;'
@@ -474,20 +785,30 @@ export async function printVouchersViaIframe(
           ? 'flex-direction:row-reverse;justify-content:space-between;'
           : 'justify-content:space-between;';
 
+    const credentialBlock = isSingle
+      ? template.show_username
+        ? `<div class="v-code-box" style="border-color:${escapeHtmlSafe(hexToRgba(colors.primary_color, 0.35))};background:${escapeHtmlSafe(hexToRgba(colors.primary_color, 0.08))};">
+             <div class="v-code-lbl" style="color:${escapeHtmlSafe(colors.primary_color)};">KODE VOUCHER</div>
+             <div class="v-code-val" style="color:${escapeHtmlSafe(colors.text_color)};">${escapeHtmlSafe(v.username)}</div>
+           </div>`
+        : ''
+      : `${template.show_username ? `<div class="v-cred" style="background:${escapeHtmlSafe(hexToRgba(colors.primary_color, 0.08))};"><span>User:</span> <strong>${escapeHtmlSafe(v.username)}</strong></div>` : ''}
+         ${template.show_password && !v.no_password ? `<div class="v-cred" style="background:${escapeHtmlSafe(hexToRgba(colors.primary_color, 0.08))};"><span>Pass:</span> <strong>${escapeHtmlSafe(v.password)}</strong></div>` : ''}`;
+
     return `
       <div class="v-card" style="
         width:${template.voucher_width_mm}mm;
         min-height:${template.voucher_height_mm}mm;
-        background:${escapeHtmlSafe(template.background_color || '#ffffff')};
-        color:${escapeHtmlSafe(template.text_color || '#1e1b2e')};
-        border:${Number(template.border_width ?? 1)}px solid ${escapeHtmlSafe(template.border_color || '#d8b4fe')};
+        background:${escapeHtmlSafe(colors.background_color)};
+        color:${escapeHtmlSafe(colors.text_color)};
+        border:${Number(template.border_width ?? 1)}px solid ${escapeHtmlSafe(colors.border_color)};
         border-radius:${Number(template.border_radius ?? 8)}px;
         font-family:${escapeHtmlSafe(template.font_family || 'sans-serif')}, sans-serif;
         font-size:${Number(template.font_size_px || 10)}px;
       ">
-        <div class="v-head" style="background:linear-gradient(135deg,${escapeHtmlSafe(template.primary_color)},${escapeHtmlSafe(template.secondary_color)});${headerAlign}">
+        <div class="v-head" style="background:linear-gradient(135deg,${escapeHtmlSafe(colors.primary_color)},${escapeHtmlSafe(colors.secondary_color)});color:${escapeHtmlSafe(colors.header_text_color)};${headerAlign}">
           <div style="display:flex;align-items:center;gap:4px;min-width:0;">
-            ${showLogo ? `<img src="${template.logo_data_url}" style="width:16px;height:16px;border-radius:3px;object-fit:cover;background:#fff;" />` : ''}
+            ${showLogo ? `<img src="${escapeHtmlSafe(logoSrcForHtml)}" style="width:16px;height:16px;border-radius:3px;object-fit:contain;background:#fff;padding:1px;" />` : ''}
             <div style="min-width:0;">
               <div style="font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${escapeHtmlSafe(template.business_name)}</div>
               <div style="font-size:0.8em;opacity:0.9;">${escapeHtmlSafe(template.voucher_title)}</div>
@@ -497,14 +818,13 @@ export async function printVouchersViaIframe(
         </div>
         <div class="v-body" style="display:flex;align-items:center;gap:6px;padding:6px;flex:1;${bodyFlex}">
           <div style="flex:1;min-width:0;display:flex;flex-direction:column;gap:3px;">
-            ${template.show_profile ? `<div style="font-weight:600;color:${escapeHtmlSafe(template.primary_color)};">${escapeHtmlSafe(v.profile_name)}${template.show_validity && (v.validity_text || v.limit_uptime) ? ` · ${escapeHtmlSafe(v.validity_text || v.limit_uptime)}` : ''}</div>` : ''}
-            ${template.show_username ? `<div class="v-cred"><span>${v.no_password ? 'Kode' : 'User'}:</span> <strong>${escapeHtmlSafe(v.username)}</strong></div>` : ''}
-            ${template.show_password && !v.no_password ? `<div class="v-cred"><span>Pass:</span> <strong>${escapeHtmlSafe(v.password)}</strong></div>` : ''}
-            ${template.show_instructions ? `<div style="font-size:0.8em;opacity:0.75;line-height:1.25;">${escapeHtmlSafe(template.instructions_text)}</div>` : ''}
+            ${template.show_profile ? `<div style="font-weight:600;color:${escapeHtmlSafe(colors.primary_color)};">${escapeHtmlSafe(v.profile_name)}${template.show_validity && durationLabel ? ` · ${escapeHtmlSafe(durationLabel)}` : ''}</div>` : ''}
+            ${credentialBlock}
+            ${template.show_instructions ? `<div style="font-size:0.78em;opacity:0.75;line-height:1.25;">${escapeHtmlSafe(template.instructions_text)}</div>` : ''}
           </div>
           ${showQr ? `<img src="${qr}" style="width:16mm;height:16mm;background:#fff;padding:1px;border-radius:3px;flex-shrink:0;" />` : ''}
         </div>
-        ${template.show_contact ? `<div class="v-foot">${escapeHtmlSafe(template.contact_text)} · ${escapeHtmlSafe(settings?.hotspot_dns_name || 'hotspot.local')}</div>` : ''}
+        ${template.show_contact ? `<div class="v-foot" style="border-top:1px solid ${escapeHtmlSafe(hexToRgba(colors.border_color, 0.65))};">${escapeHtmlSafe(template.contact_text)} · ${escapeHtmlSafe(settings?.hotspot_dns_name || 'hotspot.local')}</div>` : ''}
       </div>
     `;
   };
@@ -528,9 +848,12 @@ export async function printVouchersViaIframe(
     .page:last-child { page-break-after: auto; }
     .v-card { display: flex; flex-direction: column; justify-content: space-between; overflow: hidden; break-inside: avoid; page-break-inside: avoid; }
     .v-head { color: #fff; padding: 4px 7px; display: flex; align-items: center; gap: 6px; }
+    .v-code-box { border: 1px solid rgba(147,51,234,0.3); border-radius: 5px; padding: 3px 6px; text-align: center; }
+    .v-code-lbl { font-size: 0.65em; letter-spacing: 0.08em; opacity: 0.85; text-transform: uppercase; line-height: 1; margin-bottom: 2px; }
+    .v-code-val { font-family: monospace; font-size: 1.42em; font-weight: 800; letter-spacing: 0.1em; line-height: 1.15; }
     .v-cred { background: rgba(0,0,0,0.05); border-radius: 3px; padding: 2px 5px; font-family: monospace; font-size: 1.05em; }
-    .v-cred span { font-family: sans-serif; font-size: 0.78em; opacity: 0.68; }
-    .v-foot { padding: 3px 6px; border-top: 1px solid rgba(0,0,0,0.1); font-size: 0.78em; opacity: 0.78; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .v-cred span { font-family: sans-serif; font-size: 0.78em; opacity: 0.72; }
+    .v-foot { padding: 3px 6px; font-size: 0.78em; opacity: 0.8; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   </style>
 </head>
 <body>
@@ -588,13 +911,19 @@ export async function exportVouchersToPdf(
   const marginX = Math.max(3, (paper.width - (cols * cardW + (cols - 1) * gap)) / 2);
   const marginY = 5;
 
-  const qrImages = await Promise.all(
-    vouchers.map((v) =>
-      template.qr_position === 'hidden'
-        ? Promise.resolve('')
-        : QRCode.toDataURL(buildVoucherQrUrl(v, settings), { width: 160, margin: 1 }).catch(() => '')
-    )
-  );
+  const rawLogoSrc = resolveTemplateLogoSrc(template);
+  const [qrImages, logoDataUrl] = await Promise.all([
+    Promise.all(
+      vouchers.map((v) =>
+        template.qr_position === 'hidden'
+          ? Promise.resolve('')
+          : QRCode.toDataURL(buildVoucherQrUrl(v, settings), { width: 160, margin: 1 }).catch(() => '')
+      )
+    ),
+    template.logo_position !== 'hidden' && rawLogoSrc ? resolveImageAsDataUrl(rawLogoSrc) : Promise.resolve(''),
+  ]);
+
+  const hasLogo = template.logo_position !== 'hidden' && Boolean(logoDataUrl);
 
   for (let i = 0; i < vouchers.length; i++) {
     const idxInPage = i % perPage;
@@ -609,48 +938,92 @@ export async function exportVouchersToPdf(
     if (y + cardH > paper.height - 2) continue;
 
     const v = vouchers[i];
+    const isSingle = isSingleCodeVoucher(v);
+    const durationLabel = v.validity_text || v.limit_uptime || v.session_timeout || '';
+    const colors = resolveVoucherColors(v, template);
+    const codeBoxBg = mixHexColors(colors.primary_color, colors.background_color, 0.12);
+    const codeBoxBorder = mixHexColors(colors.primary_color, colors.background_color, 0.45);
+    const mutedText = mixHexColors(colors.text_color, colors.background_color, 0.65);
+
     // Card background & border
-    doc.setFillColor(template.background_color || '#FFFFFF');
-    doc.setDrawColor(template.border_color || '#D8B4FE');
+    doc.setFillColor(colors.background_color);
+    doc.setDrawColor(colors.border_color);
     doc.roundedRect(x, y, cardW, cardH, Math.min(3, (template.border_radius || 6) / 3), Math.min(3, (template.border_radius || 6) / 3), 'FD');
 
     // Header band
-    doc.setFillColor(template.primary_color || '#9333EA');
+    doc.setFillColor(colors.primary_color);
     doc.rect(x, y, cardW, 7.5, 'F');
-    doc.setTextColor('#FFFFFF');
+    let textStartX = x + 2;
+    if (hasLogo) {
+      try {
+        doc.addImage(logoDataUrl, 'PNG', x + 1.5, y + 1.1, 5.2, 5.2);
+        textStartX = x + 7.8;
+      } catch {
+        // ignore invalid image format
+      }
+    }
+    doc.setTextColor(colors.header_text_color);
     doc.setFontSize(7.5);
-    doc.text((template.business_name || 'Hotspot').slice(0, 22), x + 2, y + 4.8);
+    doc.text((template.business_name || 'Hotspot').slice(0, 20), textStartX, y + 4.8);
     if (template.show_price) {
       doc.text(formatRp(v.selling_price), x + cardW - 2, y + 4.8, { align: 'right' });
     }
 
+    const qr = qrImages[i];
+    const hasQr = Boolean(qr && template.qr_position !== 'hidden');
+    const qrMm = hasQr ? Math.min(14, cardH - 11.5) : 0;
+    const bodyWidth = hasQr ? cardW - qrMm - 5 : cardW - 4;
+
     // Body text
-    doc.setTextColor(template.text_color || '#1E1B2E');
-    let ty = y + 12;
+    let ty = y + 11.2;
     if (template.show_profile) {
-      doc.setFontSize(7.2);
-      doc.text(`${v.profile_name}${v.validity_text ? ` · ${v.validity_text}` : ''}`.slice(0, 26), x + 2, ty);
-      ty += 4.5;
-    }
-    if (template.show_username) {
-      doc.setFontSize(8.5);
-      doc.text(`${v.no_password ? 'Kode' : 'User'}: ${v.username}`.slice(0, 24), x + 2, ty);
-      ty += 4.5;
-    }
-    if (template.show_password && !v.no_password) {
-      doc.setFontSize(8.5);
-      doc.text(`Pass: ${v.password}`.slice(0, 24), x + 2, ty);
-      ty += 4.5;
-    }
-    if (template.show_contact && cardH >= 30) {
-      doc.setFontSize(6);
-      doc.text((template.contact_text || '').slice(0, 34), x + 2, y + cardH - 2);
+      doc.setTextColor(colors.primary_color);
+      doc.setFontSize(6.8);
+      doc.text(`${v.profile_name}${template.show_validity && durationLabel ? ` · ${durationLabel}` : ''}`.slice(0, 26), x + 2, ty);
+      ty += 3.8;
     }
 
-    const qr = qrImages[i];
-    if (qr && template.qr_position !== 'hidden') {
-      const qrMm = Math.min(14, cardH - 11);
-      doc.addImage(qr, 'PNG', x + cardW - qrMm - 2, y + 9.5, qrMm, qrMm);
+    doc.setTextColor(colors.text_color);
+    if (isSingle) {
+      if (template.show_username) {
+        doc.setFillColor(codeBoxBg);
+        doc.setDrawColor(codeBoxBorder);
+        doc.roundedRect(x + 2, ty - 2.3, bodyWidth, 7.2, 1, 1, 'FD');
+        doc.setFontSize(5.5);
+        doc.setTextColor(colors.primary_color);
+        doc.text('KODE VOUCHER', x + 2 + bodyWidth / 2, ty - 0.1, { align: 'center' });
+        doc.setFontSize(10.5);
+        doc.setTextColor(colors.text_color);
+        doc.text(String(v.username || '').slice(0, 18), x + 2 + bodyWidth / 2, ty + 3.6, { align: 'center' });
+        ty += 6.8;
+      }
+    } else {
+      if (template.show_username) {
+        doc.setFontSize(8);
+        doc.text(`User: ${v.username}`.slice(0, 24), x + 2, ty);
+        ty += 4;
+      }
+      if (template.show_password && !v.no_password) {
+        doc.setFontSize(8);
+        doc.text(`Pass: ${v.password}`.slice(0, 24), x + 2, ty);
+        ty += 4;
+      }
+    }
+
+    if (template.show_instructions && template.instructions_text && ty < y + cardH - 4) {
+      doc.setFontSize(5.5);
+      doc.setTextColor(mutedText);
+      doc.text(template.instructions_text.slice(0, 38), x + 2, ty + 1.5);
+    }
+
+    if (template.show_contact && cardH >= 30) {
+      doc.setFontSize(5.8);
+      doc.setTextColor(mutedText);
+      doc.text((template.contact_text || '').slice(0, 34), x + 2, y + cardH - 1.8);
+    }
+
+    if (hasQr) {
+      doc.addImage(qr, 'PNG', x + cardW - qrMm - 2, y + 9.2, qrMm, qrMm);
     }
   }
 

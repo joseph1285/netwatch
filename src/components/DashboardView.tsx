@@ -56,6 +56,10 @@ import {
   type DashboardWidgetConfigItem,
   type WidgetSize,
 } from './WidgetCustomizerModal';
+import {
+  MikrotikInterfaceTrafficWidget,
+  type MikrotikInterfacePreference,
+} from './MikrotikInterfaceTrafficWidget';
 
 interface OverviewResponse {
   range: string;
@@ -171,18 +175,19 @@ const DEFAULT_NETWORK_WIDGETS: DashboardWidgetConfigItem[] = [
   { id: 'kpiBandwidthDownload', title: 'KPI: Bandwidth Download', group: 'KPI Utama', visible: true, order: 6, size: 'sm', allowedSizes: ['sm', 'md'] },
   { id: 'kpiBandwidthUpload', title: 'KPI: Bandwidth Upload', group: 'KPI Utama', visible: true, order: 7, size: 'sm', allowedSizes: ['sm', 'md'] },
   { id: 'bandwidthTraffic', title: 'Traffic Jaringan (Download vs Upload)', group: 'Grafik Jaringan', visible: true, order: 8, size: 'full', allowedSizes: ['md', 'lg', 'full'] },
-  { id: 'quickAccess', title: 'Akses Cepat Operasional', group: 'Panel Operasional', visible: false, order: 9, size: 'md', allowedSizes: ['md', 'lg', 'full'] },
-  { id: 'recentActivity', title: 'Aktivitas & Alert Terbaru', group: 'Panel Operasional', visible: false, order: 10, size: 'md', allowedSizes: ['md', 'lg', 'full'] },
-  { id: 'networkHealthOverview', title: 'Status Perangkat Jaringan', group: 'Perangkat & Latensi', visible: true, order: 11, size: 'full', allowedSizes: ['md', 'lg', 'full'] },
-  { id: 'externalLatency', title: 'Latensi DNS & Platform Populer', group: 'Perangkat & Latensi', visible: true, order: 12, size: 'full', allowedSizes: ['md', 'lg', 'full'] },
-  { id: 'networkLatencyChart', title: 'Grafik Latensi Jaringan (RTT)', group: 'Grafik Jaringan', visible: true, order: 13, size: 'md', allowedSizes: ['md', 'lg', 'full'] },
-  { id: 'packetLoss', title: 'Tingkat Packet Loss', group: 'Grafik Jaringan', visible: true, order: 14, size: 'md', allowedSizes: ['md', 'lg', 'full'] },
-  { id: 'uploadDownload', title: 'Perbandingan Upload & Download', group: 'Grafik Jaringan', visible: true, order: 15, size: 'md', allowedSizes: ['md', 'lg', 'full'] },
-  { id: 'cpuUtilization', title: 'Utilisasi CPU Fleet', group: 'Grafik Sistem', visible: true, order: 16, size: 'md', allowedSizes: ['md', 'lg', 'full'] },
-  { id: 'ramUtilization', title: 'Utilisasi Memori (RAM)', group: 'Grafik Sistem', visible: true, order: 17, size: 'md', allowedSizes: ['md', 'lg', 'full'] },
-  { id: 'deviceAvailability', title: 'Ketersediaan Perangkat', group: 'Grafik Sistem', visible: true, order: 18, size: 'md', allowedSizes: ['md', 'lg', 'full'] },
-  { id: 'serverPerformance', title: 'Performa Server Linux', group: 'Ringkasan Sistem', visible: true, order: 19, size: 'md', allowedSizes: ['md', 'full'] },
-  { id: 'alertSummary', title: 'Ringkasan Alert Aktif', group: 'Ringkasan Sistem', visible: true, order: 20, size: 'md', allowedSizes: ['md', 'full'] },
+  { id: 'mikrotikInterfaceTraffic', title: 'Monitor Trafik Interface MikroTik (ether1–ether10)', group: 'Grafik Jaringan', visible: true, order: 9, size: 'full', allowedSizes: ['md', 'lg', 'full'] },
+  { id: 'quickAccess', title: 'Akses Cepat Operasional', group: 'Panel Operasional', visible: false, order: 10, size: 'md', allowedSizes: ['md', 'lg', 'full'] },
+  { id: 'recentActivity', title: 'Aktivitas & Alert Terbaru', group: 'Panel Operasional', visible: false, order: 11, size: 'md', allowedSizes: ['md', 'lg', 'full'] },
+  { id: 'networkHealthOverview', title: 'Status Perangkat Jaringan', group: 'Perangkat & Latensi', visible: true, order: 12, size: 'full', allowedSizes: ['md', 'lg', 'full'] },
+  { id: 'externalLatency', title: 'Latensi DNS & Platform Populer', group: 'Perangkat & Latensi', visible: true, order: 13, size: 'full', allowedSizes: ['md', 'lg', 'full'] },
+  { id: 'networkLatencyChart', title: 'Grafik Latensi Jaringan (RTT)', group: 'Grafik Jaringan', visible: true, order: 14, size: 'md', allowedSizes: ['md', 'lg', 'full'] },
+  { id: 'packetLoss', title: 'Tingkat Packet Loss', group: 'Grafik Jaringan', visible: true, order: 15, size: 'md', allowedSizes: ['md', 'lg', 'full'] },
+  { id: 'uploadDownload', title: 'Perbandingan Upload & Download', group: 'Grafik Jaringan', visible: true, order: 16, size: 'md', allowedSizes: ['md', 'lg', 'full'] },
+  { id: 'cpuUtilization', title: 'Utilisasi CPU Fleet', group: 'Grafik Sistem', visible: true, order: 17, size: 'md', allowedSizes: ['md', 'lg', 'full'] },
+  { id: 'ramUtilization', title: 'Utilisasi Memori (RAM)', group: 'Grafik Sistem', visible: true, order: 18, size: 'md', allowedSizes: ['md', 'lg', 'full'] },
+  { id: 'deviceAvailability', title: 'Ketersediaan Perangkat', group: 'Grafik Sistem', visible: true, order: 19, size: 'md', allowedSizes: ['md', 'lg', 'full'] },
+  { id: 'serverPerformance', title: 'Performa Server Linux', group: 'Ringkasan Sistem', visible: true, order: 20, size: 'md', allowedSizes: ['md', 'full'] },
+  { id: 'alertSummary', title: 'Ringkasan Alert Aktif', group: 'Ringkasan Sistem', visible: true, order: 21, size: 'md', allowedSizes: ['md', 'full'] },
 ];
 
 const TIME_RANGES: Array<{ value: TimeRange; label: string }> = [
@@ -248,20 +253,38 @@ export function DashboardView() {
   const { data: widgetData } = useQuery({
     queryKey: ['dashboard-widgets', 'network_overview'],
     queryFn: () =>
-      apiFetch<{ dashboardKey: string; widgets: DashboardWidgetConfigItem[] }>(
-        '/api/dashboard/widgets/network_overview'
-      ),
+      apiFetch<{
+        dashboardKey: string;
+        widgets: DashboardWidgetConfigItem[];
+        preferences?: Record<string, Record<string, unknown>>;
+      }>('/api/dashboard/widgets/network_overview'),
+  });
+
+  const saveWidgetPreferenceMutation = useMutation({
+    mutationFn: (payload: { widgetId: string; settings: MikrotikInterfacePreference }) =>
+      apiFetch<{
+        dashboardKey: string;
+        widgets: DashboardWidgetConfigItem[];
+        preferences?: Record<string, Record<string, unknown>>;
+      }>('/api/dashboard/widgets/network_overview/preferences', {
+        method: 'PUT',
+        body: JSON.stringify(payload),
+      }),
+    onSuccess: (res) => {
+      queryClient.setQueryData(['dashboard-widgets', 'network_overview'], res);
+    },
   });
 
   const saveWidgetsMutation = useMutation({
     mutationFn: (nextWidgets: DashboardWidgetConfigItem[]) =>
-      apiFetch<{ dashboardKey: string; widgets: DashboardWidgetConfigItem[] }>(
-        '/api/dashboard/widgets/network_overview',
-        {
-          method: 'PUT',
-          body: JSON.stringify({ widgets: nextWidgets }),
-        }
-      ),
+      apiFetch<{
+        dashboardKey: string;
+        widgets: DashboardWidgetConfigItem[];
+        preferences?: Record<string, Record<string, unknown>>;
+      }>('/api/dashboard/widgets/network_overview', {
+        method: 'PUT',
+        body: JSON.stringify({ widgets: nextWidgets }),
+      }),
     onSuccess: (res) => {
       queryClient.setQueryData(['dashboard-widgets', 'network_overview'], res);
       setShowCustomize(false);
@@ -278,10 +301,11 @@ export function DashboardView() {
 
   const resetWidgetsMutation = useMutation({
     mutationFn: () =>
-      apiFetch<{ dashboardKey: string; widgets: DashboardWidgetConfigItem[] }>(
-        '/api/dashboard/widgets/network_overview/reset',
-        { method: 'POST', body: JSON.stringify({}) }
-      ),
+      apiFetch<{
+        dashboardKey: string;
+        widgets: DashboardWidgetConfigItem[];
+        preferences?: Record<string, Record<string, unknown>>;
+      }>('/api/dashboard/widgets/network_overview/reset', { method: 'POST', body: JSON.stringify({}) }),
     onSuccess: (res) => {
       queryClient.setQueryData(['dashboard-widgets', 'network_overview'], res);
       setShowCustomize(false);
@@ -618,6 +642,23 @@ export function DashboardView() {
               </ResponsiveContainer>
             )}
           </ChartCard>
+        );
+      case 'mikrotikInterfaceTraffic':
+        return (
+          <MikrotikInterfaceTrafficWidget
+            theme={theme}
+            savedPreference={
+              (widgetData?.preferences?.mikrotikInterfaceTraffic as
+                | MikrotikInterfacePreference
+                | undefined) || undefined
+            }
+            onSavePreference={(settings) =>
+              saveWidgetPreferenceMutation.mutate({
+                widgetId: 'mikrotikInterfaceTraffic',
+                settings,
+              })
+            }
+          />
         );
       case 'quickAccess':
         return (

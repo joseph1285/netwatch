@@ -1,4 +1,6 @@
 import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
 import { Router, type Request, type Response } from 'express';
 import ExcelJS from 'exceljs';
 import { jsPDF } from 'jspdf';
@@ -11,8 +13,10 @@ import {
   deleteHotspotUserOnRouter,
   disconnectAllHotspotActiveSessions,
   disconnectHotspotActiveSession,
+  expireSinceCreatedVouchers,
   fetchHotspotServersAndPools,
   fetchMikrotikHotspotActiveSessions,
+  inspectRouterHotspotAuth,
   logHotspotHistory,
   resetHotspotUserCountersOnRouter,
   resolveHotspotRouter,
@@ -30,6 +34,149 @@ function escapeHtml(raw: string): string {
     .replace(/>/g, '&gt;')
     .replace(/"/g, '&quot;')
     .replace(/'/g, '&#39;');
+}
+
+const HOTSPOT_LOGO_URL_PREFIX = '/uploads/hotspot-logos/';
+const SAFE_LOGO_FILENAME_RE = /^logo-\d+-[a-f0-9]+\.(png|jpg|jpeg|webp|gif)$/;
+const SAFE_HEX_COLOR_RE = /^#[0-9a-fA-F]{6}$/;
+
+function getHotspotLogoDir(): string {
+  const dir = process.env.HOTSPOT_LOGO_DIR
+    ? path.resolve(process.env.HOTSPOT_LOGO_DIR)
+    : path.resolve(process.cwd(), 'data', 'uploads', 'hotspot-logos');
+  fs.mkdirSync(dir, { recursive: true, mode: 0o755 });
+  return dir;
+}
+
+function detectImageTypeFromBuffer(buf: Buffer): { ext: 'png' | 'jpg' | 'webp' | 'gif'; mime: string } | null {
+  if (buf.length < 12) return null;
+  // PNG: 89 50 4E 47 0D 0A 1A 0A
+  if (
+    buf[0] === 0x89 &&
+    buf[1] === 0x50 &&
+    buf[2] === 0x4e &&
+    buf[3] === 0x47 &&
+    buf[4] === 0x0d &&
+    buf[5] === 0x0a &&
+    buf[6] === 0x1a &&
+    buf[7] === 0x0a
+  ) {
+    return { ext: 'png', mime: 'image/png' };
+  }
+  // JPEG: FF D8 FF
+  if (buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) {
+    return { ext: 'jpg', mime: 'image/jpeg' };
+  }
+  // GIF: GIF87a / GIF89a
+  const gifHead = buf.subarray(0, 6).toString('ascii');
+  if (gifHead === 'GIF87a' || gifHead === 'GIF89a') {
+    return { ext: 'gif', mime: 'image/gif' };
+  }
+  // WEBP: RIFF....WEBP
+  if (buf.subarray(0, 4).toString('ascii') === 'RIFF' && buf.subarray(8, 12).toString('ascii') === 'WEBP') {
+    return { ext: 'webp', mime: 'image/webp' };
+  }
+  return null;
+}
+
+function isValidSafeLogoUrl(url: string): boolean {
+  if (!url) return true;
+  if (!url.startsWith(HOTSPOT_LOGO_URL_PREFIX)) return false;
+  const filename = url.slice(HOTSPOT_LOGO_URL_PREFIX.length);
+  return SAFE_LOGO_FILENAME_RE.test(filename);
+}
+
+function isValidRasterDataUrl(dataUrl: string): boolean {
+  if (!dataUrl) return true;
+  return /^data:image\/(png|jpeg|jpg|webp|gif);base64,[A-Za-z0-9+/=]+$/.test(dataUrl);
+}
+
+function resolveLogoFileSafely(filename: string): string | null {
+  if (!SAFE_LOGO_FILENAME_RE.test(filename)) return null;
+  const baseDir = getHotspotLogoDir();
+  const resolved = path.resolve(baseDir, filename);
+  if (!resolved.startsWith(baseDir + path.sep)) return null;
+  return resolved;
+}
+
+async function deleteUnusedLogoFile(logoUrl: string, excludingTemplateId?: number): Promise<void> {
+  if (!logoUrl || !logoUrl.startsWith(HOTSPOT_LOGO_URL_PREFIX)) return;
+  const filename = logoUrl.slice(HOTSPOT_LOGO_URL_PREFIX.length);
+  const filePath = resolveLogoFileSafely(filename);
+  if (!filePath) return;
+
+  const refRow = excludingTemplateId
+    ? await db.queryOne<{ cnt: number }>(
+        'SELECT COUNT(*) as cnt FROM hotspot_voucher_templates WHERE logo_url = $1 AND id != $2',
+        [logoUrl, excludingTemplateId]
+      )
+    : await db.queryOne<{ cnt: number }>(
+        'SELECT COUNT(*) as cnt FROM hotspot_voucher_templates WHERE logo_url = $1',
+        [logoUrl]
+      );
+  if (Number(refRow?.cnt || 0) === 0 && fs.existsSync(filePath)) {
+    fs.unlinkSync(filePath);
+  }
+}
+
+interface VoucherPriceColorRule {
+  price: number;
+  label: string;
+  primary_color: string;
+  secondary_color: string;
+  background_color: string;
+  border_color: string;
+  text_color: string;
+}
+
+function sanitizeHexColor(raw: unknown, fallback: string): string {
+  const val = String(raw || '').trim();
+  return SAFE_HEX_COLOR_RE.test(val) ? val : fallback;
+}
+
+function sanitizePriceColorRules(input: unknown): VoucherPriceColorRule[] {
+  let list: unknown[] = [];
+  if (Array.isArray(input)) {
+    list = input;
+  } else if (typeof input === 'string' && input.trim()) {
+    try {
+      const parsed = JSON.parse(input);
+      if (Array.isArray(parsed)) list = parsed;
+    } catch {
+      list = [];
+    }
+  }
+  const seenPrices = new Set<number>();
+  const out: VoucherPriceColorRule[] = [];
+  for (const item of list.slice(0, 30)) {
+    if (!item || typeof item !== 'object') continue;
+    const rec = item as Record<string, unknown>;
+    const price = Math.max(0, Math.round(Number(rec.price)));
+    if (!Number.isFinite(price) || seenPrices.has(price)) continue;
+    seenPrices.add(price);
+    out.push({
+      price,
+      label: String(rec.label || '').trim().slice(0, 48),
+      primary_color: sanitizeHexColor(rec.primary_color, '#2563EB'),
+      secondary_color: sanitizeHexColor(rec.secondary_color, sanitizeHexColor(rec.primary_color, '#3B82F6')),
+      background_color: sanitizeHexColor(rec.background_color, '#FFFFFF'),
+      border_color: sanitizeHexColor(rec.border_color, '#93C5FD'),
+      text_color: sanitizeHexColor(rec.text_color, '#0F172A'),
+    });
+  }
+  return out.sort((a, b) => a.price - b.price);
+}
+
+function serializeTemplateRow<T extends Record<string, unknown>>(row: T | null | undefined): (T & { price_colors: VoucherPriceColorRule[] }) | null {
+  if (!row) return null;
+  const priceColors = sanitizePriceColorRules(row.price_colors_json);
+  return {
+    ...row,
+    logo_url: String(row.logo_url || ''),
+    use_price_colors: row.use_price_colors === 0 ? 0 : 1,
+    price_colors_json: JSON.stringify(priceColors),
+    price_colors: priceColors,
+  };
 }
 
 function sanitizeSafeHttpUrl(rawUrl: string, fallback = 'http://hotspot.local/login'): string {
@@ -72,7 +219,9 @@ function computeRemainingTime(row: {
   limit_uptime?: string;
   uptime_used?: string;
   expires_at?: string | null;
+  first_used_at?: string | null;
   validity_text?: string;
+  validity_mode?: string;
 }): string {
   if (row.status === 'expired') return 'Kedaluwarsa';
   if (row.status === 'disabled') return 'Nonaktif';
@@ -87,13 +236,89 @@ function computeRemainingTime(row: {
   const usedSec = parseRouterOsUptime(row.uptime_used || '');
   if (limitSec > 0) {
     const left = Math.max(0, limitSec - usedSec);
-    return left <= 0 ? 'Kedaluwarsa' : formatSecondsDuration(left);
+    if (left <= 0) return 'Kedaluwarsa';
+    if (row.validity_mode !== 'since_created' && !row.first_used_at) {
+      return `${formatSecondsDuration(left)} (sejak login)`;
+    }
+    return formatSecondsDuration(left);
   }
 
   if (row.validity_text) {
-    return `${row.validity_text} (sejak login)`;
+    return row.validity_mode === 'since_created'
+      ? `${row.validity_text}`
+      : `${row.validity_text} (sejak login)`;
   }
   return 'Unlimited';
+}
+
+function buildSingleCodeMikrotikLoginHtml(brandName = 'WiFi Hotspot'): string {
+  const safeBrand = escapeHtml(brandName);
+  return `<!doctype html>
+<html lang="id">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Login WiFi - ${safeBrand}</title>
+  <style>
+    *{box-sizing:border-box}
+    body{font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;background:linear-gradient(135deg,#130d21,#1f1436);color:#f4effa;display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0;padding:18px}
+    .card{max-width:400px;width:100%;background:#181226;border:1px solid #34294b;border-radius:18px;padding:28px 24px;box-shadow:0 20px 50px rgba(0,0,0,.35)}
+    .badge{display:inline-block;padding:4px 10px;border-radius:999px;background:rgba(147,51,234,.2);color:#d8b4fe;font-size:11px;font-weight:700;letter-spacing:.06em;text-transform:uppercase;margin-bottom:10px}
+    h1{font-size:21px;margin:0 0 6px}
+    p{font-size:13px;color:#b5a8c9;margin:0 0 18px;line-height:1.5}
+    .err{background:rgba(220,38,38,.16);border:1px solid rgba(248,113,113,.4);color:#fecaca;border-radius:10px;padding:10px 12px;font-size:12px;margin-bottom:14px}
+    label{display:block;font-size:12px;font-weight:600;color:#d8b4fe;margin-bottom:6px}
+    input[type=text]{width:100%;background:#120d1d;border:1px solid #3b2e58;color:#fff;border-radius:12px;padding:13px 14px;font-size:18px;font-weight:700;letter-spacing:.12em;text-align:center;outline:none}
+    input[type=text]:focus{border-color:#9333ea;box-shadow:0 0 0 3px rgba(147,51,234,.25)}
+    button{width:100%;margin-top:14px;background:linear-gradient(90deg,#9333ea,#ec4899);color:#fff;border:0;border-radius:12px;padding:13px 16px;font-weight:700;font-size:14px;cursor:pointer}
+    .hint{margin-top:14px;font-size:11px;color:#9d8fb5;text-align:center}
+  </style>
+</head>
+<body>
+  <form name="sendin" action="$(link-login-only)" method="post" style="display:none">
+    <input type="hidden" name="username" />
+    <input type="hidden" name="password" />
+    <input type="hidden" name="dst" value="$(link-orig)" />
+    <input type="hidden" name="popup" value="true" />
+  </form>
+  $(if chap-id)
+  <script type="text/javascript" src="/md5.js"></script>
+  $(endif)
+  <div class="card">
+    <div class="badge">Hotspot Login</div>
+    <h1>${safeBrand}</h1>
+    <p>Masukkan <strong>1 Kode Voucher</strong> Anda untuk terhubung ke jaringan internet WiFi.</p>
+    $(if error)<div class="err">$(error)</div>$(endif)
+    <form name="login" action="$(link-login-only)" method="post" onsubmit="return doSingleCodeLogin();">
+      <input type="hidden" name="dst" value="$(link-orig)" />
+      <input type="hidden" name="popup" value="true" />
+      <label for="voucherInput">Kode Voucher</label>
+      <input id="voucherInput" name="voucher_code" type="text" value="$(username)" placeholder="Masukkan kode voucher" autocomplete="off" autofocus required />
+      <input type="hidden" name="username" id="hiddenUser" />
+      <input type="hidden" name="password" id="hiddenPass" />
+      <button type="submit">Hubungkan WiFi Sekarang</button>
+    </form>
+    <div class="hint">Cukup masukkan 1 kode voucher — tidak perlu username &amp; password terpisah.</div>
+  </div>
+  <script>
+    function doSingleCodeLogin() {
+      var code = (document.getElementById('voucherInput').value || '').trim();
+      if (!code) return false;
+      document.getElementById('hiddenUser').value = code;
+      document.getElementById('hiddenPass').value = code;
+      $(if chap-id)
+      if (typeof hexMD5 === 'function') {
+        document.sendin.username.value = code;
+        document.sendin.password.value = hexMD5('$(chap-id)' + code + '$(chap-challenge)');
+        document.sendin.submit();
+        return false;
+      }
+      $(endif)
+      return true;
+    }
+  </script>
+</body>
+</html>`;
 }
 
 function generateRandomCode(length: number, mode: string): string {
@@ -161,17 +386,22 @@ hotspotPublicRouter.get('/hotspot-qr/:token', async (req: Request, res: Response
     return;
   }
 
+  await expireSinceCreatedVouchers().catch(() => {});
+
   const voucher = await db.queryOne<{
     id: number;
     router_id: number;
     username: string;
     password: string;
+    same_user_pass: number;
     no_password: number;
     profile_name: string;
     status: string;
     is_disabled: number;
+    expires_at: string | null;
+    validity_mode: string;
   }>(
-    `SELECT id, router_id, username, password, no_password, profile_name, status, is_disabled
+    `SELECT id, router_id, username, password, same_user_pass, no_password, profile_name, status, is_disabled, expires_at, validity_mode
      FROM hotspot_vouchers
      WHERE qr_token = $1`,
     [token]
@@ -202,7 +432,12 @@ hotspotPublicRouter.get('/hotspot-qr/:token', async (req: Request, res: Response
   const redirectDst = String(settings?.qr_redirect_dst || '');
   const brand = escapeHtml(billing?.isp_name || 'Khalifa Hotspot');
   const escapedUser = escapeHtml(voucher.username);
-  const escapedPass = escapeHtml(voucher.no_password ? '' : voucher.password || '');
+  const resolvedPass = voucher.no_password
+    ? ''
+    : voucher.same_user_pass
+      ? voucher.username
+      : voucher.password || voucher.username;
+  const escapedPass = escapeHtml(resolvedPass);
   const escapedProfile = escapeHtml(voucher.profile_name);
   const escapedAction = escapeHtml(loginUrl);
   const escapedDst = escapeHtml(redirectDst);
@@ -243,6 +478,292 @@ hotspotPublicRouter.get('/hotspot-qr/:token', async (req: Request, res: Response
 </html>`);
 });
 
+// Public Single-Code Hotspot Login Portal (1 Input Field -> username = code & password = code)
+async function renderSingleCodeHotspotPortal(req: Request, res: Response) {
+  const routerIdParam = req.params.routerId ? Number(req.params.routerId) : req.query.routerId ? Number(req.query.routerId) : null;
+  const targetRouter = await resolveHotspotRouter(routerIdParam && Number.isFinite(routerIdParam) ? routerIdParam : null).catch(() => null);
+  const settings = targetRouter
+    ? ((await getOrCreateRouterHotspotSettings(targetRouter.id)) as {
+        hotspot_login_url?: string;
+        qr_redirect_dst?: string;
+        hotspot_dns_name?: string;
+      } | null)
+    : null;
+
+  const billing = await db.queryOne<{ isp_name: string }>('SELECT isp_name FROM billing_settings WHERE id = 1').catch(() => null);
+  const brand = escapeHtml(billing?.isp_name || 'Khalifa WiFi Hotspot');
+
+  const rawLinkLogin = String(req.query['link-login-only'] || req.query['link-login'] || settings?.hotspot_login_url || 'http://hotspot.local/login');
+  const loginAction = sanitizeSafeHttpUrl(rawLinkLogin, 'http://hotspot.local/login');
+  const dstRaw = String(req.query.dst || req.query['link-orig'] || settings?.qr_redirect_dst || '');
+  const dstSafe = dstRaw ? sanitizeSafeHttpUrl(dstRaw, '') : '';
+  const chapId = String(req.query['chap-id'] || '');
+  const chapChallenge = String(req.query['chap-challenge'] || '');
+  const errorMsg = String(req.query.error || '');
+
+  res.type('text/html; charset=utf-8').send(`<!doctype html>
+<html lang="id">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Login Hotspot - ${brand}</title>
+  <style>
+    *{box-sizing:border-box}
+    body{font-family:system-ui,-apple-system,Segoe UI,Roboto,sans-serif;background:linear-gradient(145deg,#120d1d,#201438);color:#f4effa;display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0;padding:18px}
+    .card{max-width:410px;width:100%;background:#181226;border:1px solid #34294b;border-radius:20px;padding:28px 24px;box-shadow:0 24px 60px rgba(0,0,0,.4)}
+    .badge{display:inline-flex;align-items:center;gap:6px;padding:4px 10px;border-radius:999px;background:rgba(147,51,234,.2);color:#d8b4fe;font-size:11px;font-weight:700;letter-spacing:.06em;text-transform:uppercase;margin-bottom:10px}
+    h1{font-size:22px;margin:0 0 6px}
+    p{font-size:13px;color:#b5a8c9;margin:0 0 18px;line-height:1.55}
+    .alert{border-radius:12px;padding:10px 12px;font-size:12px;margin-bottom:14px;display:none}
+    .alert.show{display:block}
+    .alert.err{background:rgba(220,38,38,.16);border:1px solid rgba(248,113,113,.45);color:#fecaca}
+    .alert.info{background:rgba(147,51,234,.16);border:1px solid rgba(192,132,252,.4);color:#e9d5ff}
+    label{display:block;font-size:12px;font-weight:600;color:#d8b4fe;margin-bottom:6px}
+    input[type=text]{width:100%;background:#120d1d;border:1.5px solid #3b2e58;color:#fff;border-radius:12px;padding:14px;font-size:19px;font-weight:700;letter-spacing:.12em;text-align:center;outline:none}
+    input[type=text]:focus{border-color:#9333ea;box-shadow:0 0 0 3px rgba(147,51,234,.25)}
+    button{width:100%;margin-top:14px;background:linear-gradient(90deg,#9333ea,#ec4899);color:#fff;border:0;border-radius:12px;padding:13px 16px;font-weight:700;font-size:14px;cursor:pointer}
+    button:disabled{opacity:.65;cursor:wait}
+    .foot{margin-top:16px;font-size:11px;color:#9d8fb5;text-align:center;line-height:1.5}
+  </style>
+</head>
+<body>
+  <div class="card">
+    <div class="badge">WiFi Hotspot · 1 Kode Voucher</div>
+    <h1>${brand}</h1>
+    <p>Masukkan <strong>1 kode voucher</strong> Anda di bawah ini. Sistem akan memproses login MikroTik secara otomatis.</p>
+    <div id="errBox" class="alert err ${errorMsg ? 'show' : ''}">${escapeHtml(errorMsg)}</div>
+    <div id="infoBox" class="alert info"></div>
+    <form id="portalForm">
+      <label for="voucherCode">Kode Voucher</label>
+      <input id="voucherCode" name="voucher_code" type="text" placeholder="Contoh: 849201" autocomplete="off" autofocus required />
+      <button id="submitBtn" type="submit">Masuk &amp; Hubungkan Internet</button>
+    </form>
+    <form id="mtForm" method="POST" action="${escapeHtml(loginAction)}" style="display:none">
+      <input type="hidden" name="username" id="mtUser" />
+      <input type="hidden" name="password" id="mtPass" />
+      <input type="hidden" name="dst" id="mtDst" value="${escapeHtml(dstSafe)}" />
+      <input type="hidden" name="popup" value="true" />
+    </form>
+    <div class="foot">Cukup ketik 1 kode voucher saja — username &amp; password disinkronkan otomatis tanpa mengubah konfigurasi autentikasi router.</div>
+  </div>
+  <script>
+    (function(){
+      var chapId = ${JSON.stringify(chapId)};
+      var chapChallenge = ${JSON.stringify(chapChallenge)};
+      var routerId = ${JSON.stringify(targetRouter?.id ?? null)};
+      var fallbackAction = ${JSON.stringify(loginAction)};
+
+      function md5cycle(x, k) {
+        var a = x[0], b = x[1], c = x[2], d = x[3];
+        a = ff(a, b, c, d, k[0], 7, -680876936); d = ff(d, a, b, c, k[1], 12, -389564586); c = ff(c, d, a, b, k[2], 17, 606105819); b = ff(b, c, d, a, k[3], 22, -1044525330);
+        a = ff(a, b, c, d, k[4], 7, -176418897); d = ff(d, a, b, c, k[5], 12, 1200080426); c = ff(c, d, a, b, k[6], 17, -1473231341); b = ff(b, c, d, a, k[7], 22, -45705983);
+        a = ff(a, b, c, d, k[8], 7, 1770035416); d = ff(d, a, b, c, k[9], 12, -1958414417); c = ff(c, d, a, b, k[10], 17, -42063); b = ff(b, c, d, a, k[11], 22, -1990404162);
+        a = ff(a, b, c, d, k[12], 7, 1804603682); d = ff(d, a, b, c, k[13], 12, -40341101); c = ff(c, d, a, b, k[14], 17, -1502002290); b = ff(b, c, d, a, k[15], 22, 1236535329);
+        a = gg(a, b, c, d, k[1], 5, -165796510); d = gg(d, a, b, c, k[6], 9, -1069501632); c = gg(c, d, a, b, k[11], 14, 643717713); b = gg(b, c, d, a, k[0], 20, -373897302);
+        a = gg(a, b, c, d, k[5], 5, -701558691); d = gg(d, a, b, c, k[10], 9, 38016083); c = gg(c, d, a, b, k[15], 14, -660478335); b = gg(b, c, d, a, k[4], 20, -405537848);
+        a = gg(a, b, c, d, k[9], 5, 568446438); d = gg(d, a, b, c, k[14], 9, -1019803690); c = gg(c, d, a, b, k[3], 14, -187363961); b = gg(b, c, d, a, k[8], 20, 1163531501);
+        a = gg(a, b, c, d, k[13], 5, -1444681467); d = gg(d, a, b, c, k[2], 9, -51403784); c = gg(c, d, a, b, k[7], 14, 1735328473); b = gg(b, c, d, a, k[12], 20, -1926607734);
+        a = hh(a, b, c, d, k[5], 4, -378558); d = hh(d, a, b, c, k[8], 11, -2022574463); c = hh(c, d, a, b, k[11], 16, 1839030562); b = hh(b, c, d, a, k[14], 23, -35309556);
+        a = hh(a, b, c, d, k[1], 4, -1530992060); d = hh(d, a, b, c, k[4], 11, 1272893353); c = hh(c, d, a, b, k[7], 16, -155497632); b = hh(b, c, d, a, k[10], 23, -1094730640);
+        a = hh(a, b, c, d, k[13], 4, 681279174); d = hh(d, a, b, c, k[0], 11, -358537222); c = hh(c, d, a, b, k[3], 16, -722521979); b = hh(b, c, d, a, k[6], 23, 76029189);
+        a = hh(a, b, c, d, k[9], 4, -640364487); d = hh(d, a, b, c, k[12], 11, -421815835); c = hh(c, d, a, b, k[15], 16, 530742520); b = hh(b, c, d, a, k[2], 23, -995338651);
+        a = ii(a, b, c, d, k[0], 6, -198630844); d = ii(d, a, b, c, k[7], 10, 1126891415); c = ii(c, d, a, b, k[14], 15, -1416354905); b = ii(b, c, d, a, k[5], 21, -57434055);
+        a = ii(a, b, c, d, k[12], 6, 1700485571); d = ii(d, a, b, c, k[3], 10, -1894986606); c = ii(c, d, a, b, k[10], 15, -1051523); b = ii(b, c, d, a, k[1], 21, -2054922799);
+        a = ii(a, b, c, d, k[8], 6, 1873313359); d = ii(d, a, b, c, k[15], 10, -30611744); c = ii(c, d, a, b, k[6], 15, -1560198380); b = ii(b, c, d, a, k[13], 21, 1309151649);
+        a = ii(a, b, c, d, k[4], 6, -145523070); d = ii(d, a, b, c, k[11], 10, -1120210379); c = ii(c, d, a, b, k[2], 15, 718787259); b = ii(b, c, d, a, k[9], 21, -343485551);
+        x[0] = add32(a, x[0]); x[1] = add32(b, x[1]); x[2] = add32(c, x[2]); x[3] = add32(d, x[3]);
+      }
+      function cmn(q, a, b, x, s, t) { a = add32(add32(a, q), add32(x, t)); return add32((a << s) | (a >>> (32 - s)), b); }
+      function ff(a, b, c, d, x, s, t) { return cmn((b & c) | ((~b) & d), a, b, x, s, t); }
+      function gg(a, b, c, d, x, s, t) { return cmn((b & d) | (c & (~d)), a, b, x, s, t); }
+      function hh(a, b, c, d, x, s, t) { return cmn(b ^ c ^ d, a, b, x, s, t); }
+      function ii(a, b, c, d, x, s, t) { return cmn(c ^ (b | (~d)), a, b, x, s, t); }
+      function add32(a, b) { return (a + b) & 0xFFFFFFFF; }
+      function md51(s) {
+        var n = s.length, state = [1732584193, -271733879, -1732584194, 271733878], i;
+        for (i = 64; i <= n; i += 64) { md5cycle(state, md5blk(s.substring(i - 64, i))); }
+        s = s.substring(i - 64);
+        var tail = [0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,0];
+        for (i = 0; i < s.length; i++) tail[i >> 2] |= s.charCodeAt(i) << ((i % 4) << 3);
+        tail[i >> 2] |= 0x80 << ((i % 4) << 3);
+        if (i > 55) { md5cycle(state, tail); for (i = 0; i < 16; i++) tail[i] = 0; }
+        tail[14] = n * 8; md5cycle(state, tail); return state;
+      }
+      function md5blk(s) {
+        var blks = [], i;
+        for (i = 0; i < 64; i += 4) blks[i >> 2] = s.charCodeAt(i) + (s.charCodeAt(i+1) << 8) + (s.charCodeAt(i+2) << 16) + (s.charCodeAt(i+3) << 24);
+        return blks;
+      }
+      var hexChr = '0123456789abcdef'.split('');
+      function rhex(n) { var s = ''; for (var j = 0; j < 4; j++) s += hexChr[(n >> (j * 8 + 4)) & 0x0F] + hexChr[(n >> (j * 8)) & 0x0F]; return s; }
+      function hexMD5(s) { var a = md51(s); return rhex(a[0]) + rhex(a[1]) + rhex(a[2]) + rhex(a[3]); }
+
+      var form = document.getElementById('portalForm');
+      var errBox = document.getElementById('errBox');
+      var infoBox = document.getElementById('infoBox');
+      var btn = document.getElementById('submitBtn');
+      form.addEventListener('submit', function(ev) {
+        ev.preventDefault();
+        var code = (document.getElementById('voucherCode').value || '').trim();
+        if (!code) return;
+        errBox.classList.remove('show');
+        infoBox.classList.remove('show');
+        btn.disabled = true;
+        btn.textContent = 'Memeriksa voucher...';
+
+        fetch('/hotspot-login/prepare', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ code: code, router_id: routerId })
+        })
+        .then(function(r) { return r.json().then(function(d){ return { ok: r.ok, data: d }; }); })
+        .then(function(res) {
+          if (!res.ok) {
+            errBox.textContent = res.data.error || 'Voucher tidak valid atau sudah kedaluwarsa.';
+            errBox.classList.add('show');
+            btn.disabled = false;
+            btn.textContent = 'Masuk & Hubungkan Internet';
+            return;
+          }
+          var uname = res.data.username || code;
+          var rawPass = res.data.password !== undefined ? res.data.password : code;
+          var finalPass = (chapId && chapChallenge) ? hexMD5(chapId + rawPass + chapChallenge) : rawPass;
+          document.getElementById('mtUser').value = uname;
+          document.getElementById('mtPass').value = finalPass;
+          var mtForm = document.getElementById('mtForm');
+          mtForm.action = (fallbackAction && fallbackAction !== 'http://hotspot.local/login') ? fallbackAction : (res.data.loginUrl || fallbackAction);
+          if (!document.getElementById('mtDst').value && res.data.redirectDst) {
+            document.getElementById('mtDst').value = res.data.redirectDst;
+          }
+          infoBox.textContent = 'Kode valid (' + (res.data.profileName || 'Hotspot') + '). Menghubungkan ke MikroTik...';
+          infoBox.classList.add('show');
+          mtForm.submit();
+        })
+        .catch(function() {
+          document.getElementById('mtUser').value = code;
+          document.getElementById('mtPass').value = (chapId && chapChallenge) ? hexMD5(chapId + code + chapChallenge) : code;
+          document.getElementById('mtForm').submit();
+        });
+      });
+    })();
+  </script>
+</body>
+</html>`);
+}
+
+hotspotPublicRouter.get('/hotspot-login', renderSingleCodeHotspotPortal);
+hotspotPublicRouter.get('/hotspot-login/:routerId', renderSingleCodeHotspotPortal);
+
+hotspotPublicRouter.get('/uploads/hotspot-logos/:filename', (req: Request, res: Response) => {
+  const filename = String(req.params.filename || '').trim();
+  const filePath = resolveLogoFileSafely(filename);
+  if (!filePath || !fs.existsSync(filePath)) {
+    res.status(404).json({ error: 'Logo tidak ditemukan' });
+    return;
+  }
+  const ext = path.extname(filename).toLowerCase();
+  const mime =
+    ext === '.png'
+      ? 'image/png'
+      : ext === '.jpg' || ext === '.jpeg'
+        ? 'image/jpeg'
+        : ext === '.webp'
+          ? 'image/webp'
+          : ext === '.gif'
+            ? 'image/gif'
+            : 'application/octet-stream';
+  res.setHeader('Content-Type', mime);
+  res.setHeader('X-Content-Type-Options', 'nosniff');
+  res.setHeader('Cache-Control', 'public, max-age=86400');
+  res.sendFile(filePath);
+});
+
+hotspotPublicRouter.post('/hotspot-login/prepare', async (req: Request, res: Response) => {
+  const code = String(req.body?.code || '').trim();
+  const routerId = req.body?.router_id ? Number(req.body.router_id) : null;
+  if (!code || code.length > 64) {
+    res.status(400).json({ error: 'Kode voucher wajib diisi.' });
+    return;
+  }
+
+  await expireSinceCreatedVouchers(routerId).catch(() => {});
+
+  const voucher = routerId && Number.isFinite(routerId)
+    ? await db.queryOne<{
+        id: number;
+        router_id: number;
+        username: string;
+        password: string;
+        same_user_pass: number;
+        no_password: number;
+        profile_name: string;
+        validity_text: string;
+        validity_mode: string;
+        status: string;
+        is_disabled: number;
+      }>(
+        `SELECT id, router_id, username, password, same_user_pass, no_password, profile_name, validity_text, validity_mode, status, is_disabled
+         FROM hotspot_vouchers WHERE router_id = $1 AND username = $2 LIMIT 1`,
+        [routerId, code]
+      )
+    : await db.queryOne<{
+        id: number;
+        router_id: number;
+        username: string;
+        password: string;
+        same_user_pass: number;
+        no_password: number;
+        profile_name: string;
+        validity_text: string;
+        validity_mode: string;
+        status: string;
+        is_disabled: number;
+      }>(
+        `SELECT id, router_id, username, password, same_user_pass, no_password, profile_name, validity_text, validity_mode, status, is_disabled
+         FROM hotspot_vouchers WHERE username = $1 ORDER BY id DESC LIMIT 1`,
+        [code]
+      );
+
+  if (voucher && (voucher.is_disabled || voucher.status === 'disabled')) {
+    res.status(403).json({ error: 'Kode voucher ini sedang dinonaktifkan.' });
+    return;
+  }
+  if (voucher && voucher.status === 'expired') {
+    res.status(403).json({ error: 'Masa berlaku kode voucher ini sudah kedaluwarsa.' });
+    return;
+  }
+
+  const resolvedRouter = await resolveHotspotRouter(voucher?.router_id ?? routerId ?? null).catch(() => null);
+  const settings = resolvedRouter
+    ? ((await getOrCreateRouterHotspotSettings(resolvedRouter.id)) as {
+        hotspot_login_url?: string;
+        qr_redirect_dst?: string;
+      } | null)
+    : null;
+
+  const loginUrl = sanitizeSafeHttpUrl(String(settings?.hotspot_login_url || 'http://hotspot.local/login'));
+  const redirectDst = String(settings?.qr_redirect_dst || '');
+
+  // Single-code resolution: username = code, password = code (or empty if explicitly configured no_password)
+  const resolvedPassword = voucher
+    ? voucher.no_password
+      ? ''
+      : voucher.same_user_pass
+        ? voucher.username
+        : voucher.password || voucher.username
+    : code;
+
+  res.json({
+    ok: true,
+    username: voucher?.username || code,
+    password: resolvedPassword,
+    profileName: voucher?.profile_name || 'Hotspot',
+    validityText: voucher?.validity_text || '',
+    loginUrl,
+    redirectDst,
+  });
+});
+
 // =====================================================================
 // AUTHENTICATED HOTSPOT API ROUTES
 // =====================================================================
@@ -256,6 +777,7 @@ router.get('/billing/hotspot/dashboard', requirePermission('hotspot:read'), asyn
   const includeLive = req.query.live === '1' || req.query.live === 'true';
 
   const routerIdNum = routerIdParam !== 'all' ? Number(routerIdParam) : null;
+  await expireSinceCreatedVouchers(routerIdNum).catch(() => {});
   const routerFilterSql = routerIdNum && Number.isFinite(routerIdNum) ? 'WHERE router_id = $1' : '';
   const routerFilterParams = routerIdNum && Number.isFinite(routerIdNum) ? [routerIdNum] : [];
 
@@ -543,6 +1065,20 @@ router.get('/billing/hotspot/router-resources', requirePermission('hotspot:read'
   res.json({ routerId: target.id, routerName: target.name, ...resources });
 });
 
+router.get('/billing/hotspot/router-auth-info', requirePermission('hotspot:read'), async (req, res) => {
+  const routerId = req.query.routerId ? Number(req.query.routerId) : null;
+  const target = await resolveHotspotRouter(routerId);
+  const billing = await db.queryOne<{ isp_name: string }>('SELECT isp_name FROM billing_settings WHERE id = 1').catch(() => null);
+  const authInfo = await inspectRouterHotspotAuth(target.id, 'settings_inspect');
+  const proto = req.protocol || 'http';
+  const hostHeader = req.get('host') || `localhost:${process.env.ACTIVE_APP_PORT || 3000}`;
+  res.json({
+    ...authInfo,
+    portalUrl: `${proto}://${hostHeader}/hotspot-login/${target.id}`,
+    loginHtmlTemplate: buildSingleCodeMikrotikLoginHtml(billing?.isp_name || target.name),
+  });
+});
+
 // --- 3. MANAJEMEN PROFIL HOTSPOT ---
 router.get('/billing/hotspot/profiles', requirePermission('hotspot:read'), async (req, res) => {
   const routerId = req.query.routerId ? Number(req.query.routerId) : null;
@@ -764,7 +1300,7 @@ router.post('/billing/hotspot/users', requirePermission('hotspot:vouchers'), asy
   res.status(201).json(out.createdVouchers[0]);
 });
 
-// --- 6. GENERATOR VOUCHER ---
+// --- 6. GENERATOR VOUCHER (SINGLE CODE DEFAULT) ---
 router.post('/billing/hotspot/vouchers/generate', requirePermission('hotspot:vouchers'), async (req: AuthenticatedRequest, res) => {
   const b = req.body || {};
   const target = await resolveHotspotRouter(b.router_id ? Number(b.router_id) : null);
@@ -773,21 +1309,29 @@ router.post('/billing/hotspot/vouchers/generate', requirePermission('hotspot:vou
   const profileName = String(b.profile_name || 'default').trim() || 'default';
   const server = String(b.server || 'all').trim() || 'all';
   const prefix = String(b.prefix || '').trim();
-  const charMode = String(b.char_mode || 'mixed');
+  const charMode = String(b.char_mode || 'numbers');
   const generationMode = b.generation_mode === 'sequential' ? 'sequential' : 'random';
   const isPin = Boolean(b.is_pin);
   const noPassword = !isPin && Boolean(b.no_password);
-  const sameUserPass = isPin ? true : Boolean(b.same_user_pass);
+  // Default to Mikhmon-style single-code voucher (username === password)
+  const sameUserPass = noPassword ? false : b.same_user_pass === undefined ? true : Boolean(b.same_user_pass);
   const usernameLength = Math.min(20, Math.max(3, Math.round(Number(b.username_length || 6))));
-  const passwordLength = Math.min(20, Math.max(3, Math.round(Number(b.password_length || 6))));
+  const passwordLength = Math.min(20, Math.max(3, Math.round(Number(b.password_length || usernameLength))));
   const seqStart = Math.max(1, Math.round(Number(b.seq_start || 1)));
   const commentDate = String(b.created_date || new Date().toISOString().slice(0, 10));
   const batchCode = `VCH-${new Date().toISOString().slice(0, 10).replace(/-/g, '')}-${crypto.randomBytes(2).toString('hex').toUpperCase()}`;
   const rawComment = String(b.comment || '').trim();
   const comment = rawComment ? `${rawComment} | ${batchCode} (${commentDate})` : `${batchCode} (${commentDate})`;
 
-  const profRow = await db.queryOne<{ id: number; selling_price: number; validity: string; session_timeout: string }>(
-    'SELECT id, selling_price, validity, session_timeout FROM hotspot_profiles WHERE router_id = $1 AND name = $2',
+  const profRow = await db.queryOne<{
+    id: number;
+    selling_price: number;
+    validity: string;
+    validity_mode: string;
+    session_timeout: string;
+    shared_users: number;
+  }>(
+    'SELECT id, selling_price, validity, validity_mode, session_timeout, shared_users FROM hotspot_profiles WHERE router_id = $1 AND name = $2',
     [target.id, profileName]
   );
 
@@ -795,12 +1339,22 @@ router.post('/billing/hotspot/vouchers/generate', requirePermission('hotspot:vou
     b.selling_price !== undefined && b.selling_price !== ''
       ? Math.max(0, Math.round(Number(b.selling_price)))
       : Number(profRow?.selling_price || 0);
-  const limitUptime = String(b.limit_uptime || profRow?.session_timeout || '').trim();
+  const validityMode: 'first_login' | 'since_created' =
+    b.validity_mode === 'since_created' || (b.validity_mode === undefined && profRow?.validity_mode === 'since_created')
+      ? 'since_created'
+      : 'first_login';
+  const sessionTimeout = String(
+    b.session_timeout !== undefined ? b.session_timeout : (profRow?.session_timeout || '')
+  ).trim();
+  const limitUptime = String(
+    b.limit_uptime !== undefined ? b.limit_uptime : (sessionTimeout || profRow?.session_timeout || '')
+  ).trim();
   const limitBytesTotal =
     Number(b.limit_bytes_mb || 0) > 0
       ? Math.round(Number(b.limit_bytes_mb) * 1024 * 1024)
       : Math.max(0, Math.round(Number(b.limit_bytes_total || 0)));
-  const validityText = String(b.validity_text || profRow?.validity || limitUptime || '').trim();
+  const validityText = String(b.validity_text || profRow?.validity || sessionTimeout || limitUptime || '').trim();
+  const sharedUsers = Math.max(1, Math.round(Number(b.shared_users || profRow?.shared_users || 1)));
 
   // Preload existing usernames to guarantee zero duplicate creation inside batch
   const existingDb = await db.query<{ username: string }>(
@@ -852,6 +1406,9 @@ router.post('/billing/hotspot/vouchers/generate', requirePermission('hotspot:vou
       generationMode,
       sellingPrice,
       validityText,
+      validityMode,
+      sessionTimeout,
+      sharedUsers,
       batchCode,
       source: 'generator',
     });
@@ -879,6 +1436,7 @@ router.post('/billing/hotspot/vouchers/generate', requirePermission('hotspot:vou
 // --- 7. DAFTAR & KELOLA VOUCHER ---
 router.get('/billing/hotspot/vouchers', requirePermission('hotspot:read'), async (req, res) => {
   const routerId = req.query.routerId ? Number(req.query.routerId) : null;
+  await expireSinceCreatedVouchers(routerId && Number.isFinite(routerId) ? routerId : null).catch(() => {});
   const status = String(req.query.status || 'all').trim();
   const profile = String(req.query.profile || 'all').trim();
   const batchCode = String(req.query.batchCode || '').trim();
@@ -1183,9 +1741,96 @@ router.delete('/billing/hotspot/users/:id', requirePermission('hotspot:vouchers'
 });
 
 // --- 8. PENGATURAN DESAIN VOUCHER ---
+router.post('/billing/hotspot/logo', requirePermission('hotspot:design'), async (req: AuthenticatedRequest, res) => {
+  const b = req.body || {};
+  const dataUrl = String(b.dataUrl || b.data_url || '').trim();
+  const match = /^data:image\/(?:png|jpeg|jpg|webp|gif);base64,([A-Za-z0-9+/=]+)$/i.exec(dataUrl);
+  if (!match) {
+    res.status(400).json({ error: 'Format logo tidak valid. Gunakan gambar PNG, JPG, WEBP, atau GIF.' });
+    return;
+  }
+
+  const buffer = Buffer.from(match[1], 'base64');
+  if (buffer.length === 0 || buffer.length > 2 * 1024 * 1024) {
+    res.status(400).json({ error: 'Ukuran logo maksimal 2 MB.' });
+    return;
+  }
+
+  const detected = detectImageTypeFromBuffer(buffer);
+  if (!detected) {
+    res.status(400).json({ error: 'Isi file gambar tidak dikenali atau bukan PNG/JPG/WEBP/GIF valid.' });
+    return;
+  }
+
+  const filename = `logo-${Date.now()}-${crypto.randomBytes(6).toString('hex')}.${detected.ext}`;
+  const filePath = resolveLogoFileSafely(filename);
+  if (!filePath) {
+    res.status(500).json({ error: 'Gagal menyiapkan lokasi penyimpanan logo.' });
+    return;
+  }
+
+  fs.writeFileSync(filePath, buffer, { mode: 0o644 });
+  const logoUrl = `${HOTSPOT_LOGO_URL_PREFIX}${filename}`;
+  const templateId = b.template_id ? Number(b.template_id) : null;
+  const applyToEmpty = b.apply_to_empty !== false;
+
+  if (templateId && Number.isFinite(templateId)) {
+    const prev = await db.queryOne<{ id: number; logo_url?: string }>(
+      'SELECT id, logo_url FROM hotspot_voucher_templates WHERE id = $1',
+      [templateId]
+    );
+    if (prev) {
+      await db.run(
+        `UPDATE hotspot_voucher_templates
+         SET logo_url = $1, logo_data_url = '',
+             logo_position = CASE WHEN logo_position = 'hidden' THEN 'left' ELSE logo_position END,
+             updated_at = CURRENT_TIMESTAMP
+         WHERE id = $2`,
+        [logoUrl, templateId]
+      );
+      if (applyToEmpty) {
+        await db.run(
+          `UPDATE hotspot_voucher_templates
+           SET logo_url = $1, updated_at = CURRENT_TIMESTAMP
+           WHERE id != $2 AND (logo_url IS NULL OR logo_url = '') AND (logo_data_url IS NULL OR logo_data_url = '')`,
+          [logoUrl, templateId]
+        );
+      }
+      if (prev.logo_url && prev.logo_url !== logoUrl) {
+        await deleteUnusedLogoFile(prev.logo_url, templateId).catch(() => {});
+      }
+    }
+  }
+
+  await writeAuditLog(req, 'UPLOAD_VOUCHER_LOGO', 'hotspot_voucher_template', templateId || 0, `Upload logo voucher permanen: ${filename}`);
+  res.status(201).json({ ok: true, logo_url: logoUrl, filename });
+});
+
+router.delete('/billing/hotspot/templates/:id/logo', requirePermission('hotspot:design'), async (req: AuthenticatedRequest, res) => {
+  const id = Number(req.params.id);
+  const existing = await db.queryOne<{ id: number; logo_url?: string }>(
+    'SELECT id, logo_url FROM hotspot_voucher_templates WHERE id = $1',
+    [id]
+  );
+  if (!existing) {
+    res.status(404).json({ error: 'Template desain voucher tidak ditemukan' });
+    return;
+  }
+  await db.run(
+    `UPDATE hotspot_voucher_templates SET logo_url = '', logo_data_url = '', updated_at = CURRENT_TIMESTAMP WHERE id = $1`,
+    [id]
+  );
+  if (existing.logo_url) {
+    await deleteUnusedLogoFile(existing.logo_url, id).catch(() => {});
+  }
+  await writeAuditLog(req, 'DELETE_VOUCHER_LOGO', 'hotspot_voucher_template', id, `Hapus logo pada template voucher #${id}`);
+  const updated = await db.queryOne<Record<string, unknown>>('SELECT * FROM hotspot_voucher_templates WHERE id = $1', [id]);
+  res.json(serializeTemplateRow(updated));
+});
+
 router.get('/billing/hotspot/templates', requirePermission('hotspot:read'), async (_req, res) => {
-  const rows = await db.query('SELECT * FROM hotspot_voucher_templates ORDER BY is_default DESC, id ASC');
-  res.json(rows);
+  const rows = await db.query<Record<string, unknown>>('SELECT * FROM hotspot_voucher_templates ORDER BY is_default DESC, id ASC');
+  res.json(rows.map((r) => serializeTemplateRow(r)));
 });
 
 router.post('/billing/hotspot/templates', requirePermission('hotspot:design'), async (req: AuthenticatedRequest, res) => {
@@ -1195,11 +1840,19 @@ router.post('/billing/hotspot/templates', requirePermission('hotspot:design'), a
     res.status(400).json({ error: 'Nama template wajib diisi' });
     return;
   }
-  const logoData = String(b.logo_data_url || '');
-  if (logoData && !logoData.startsWith('data:image/')) {
-    res.status(400).json({ error: 'Format logo harus berupa data URL gambar valid' });
+  const logoUrl = String(b.logo_url || '').trim();
+  const logoData = String(b.logo_data_url || '').trim();
+  if (!isValidSafeLogoUrl(logoUrl)) {
+    res.status(400).json({ error: 'Path logo tidak valid' });
     return;
   }
+  if (!isValidRasterDataUrl(logoData)) {
+    res.status(400).json({ error: 'Format logo harus berupa gambar PNG, JPG, WEBP, atau GIF valid' });
+    return;
+  }
+  const priceColors = sanitizePriceColorRules(b.price_colors ?? b.price_colors_json);
+  const priceColorsJson = JSON.stringify(priceColors);
+  const usePriceColors = b.use_price_colors === 0 || b.use_price_colors === false ? 0 : 1;
 
   const newId = await db.transaction(async () => {
     if (b.is_default) {
@@ -1207,26 +1860,28 @@ router.post('/billing/hotspot/templates', requirePermission('hotspot:design'), a
     }
     const ins = await db.run(
       `INSERT INTO hotspot_voucher_templates (
-        name, preset_key, is_default, business_name, logo_data_url, voucher_title,
+        name, preset_key, is_default, business_name, logo_url, logo_data_url, voucher_title,
         primary_color, secondary_color, background_color, text_color,
         paper_size, custom_paper_width_mm, custom_paper_height_mm,
         voucher_width_mm, voucher_height_mm, columns_count, rows_count,
         gap_mm, vouchers_per_page, border_width, border_color, border_radius,
         font_family, font_size_px, logo_position, qr_position,
         show_username, show_password, show_profile, show_price, show_validity,
-        show_contact, show_instructions, contact_text, instructions_text
-      ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28,$29,$30,$31,$32,$33,$34,$35)`,
+        show_contact, show_instructions, contact_text, instructions_text,
+        use_price_colors, price_colors_json
+      ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28,$29,$30,$31,$32,$33,$34,$35,$36,$37,$38)`,
       [
         name,
         String(b.preset_key || 'modern'),
         b.is_default ? 1 : 0,
         String(b.business_name || 'Khalifa Network').trim(),
-        logoData,
+        logoUrl,
+        logoUrl ? '' : logoData,
         String(b.voucher_title || 'VOUCHER WIFI HOTSPOT').trim(),
-        String(b.primary_color || '#9333EA'),
-        String(b.secondary_color || '#EC4899'),
-        String(b.background_color || '#FFFFFF'),
-        String(b.text_color || '#1E1B2E'),
+        sanitizeHexColor(b.primary_color, '#9333EA'),
+        sanitizeHexColor(b.secondary_color, '#EC4899'),
+        sanitizeHexColor(b.background_color, '#FFFFFF'),
+        sanitizeHexColor(b.text_color, '#1E1B2E'),
         String(b.paper_size || 'A4'),
         Number(b.custom_paper_width_mm || 210),
         Number(b.custom_paper_height_mm || 297),
@@ -1237,7 +1892,7 @@ router.post('/billing/hotspot/templates', requirePermission('hotspot:design'), a
         Number(b.gap_mm ?? 3),
         Math.max(1, Number(b.vouchers_per_page || 21)),
         Math.max(0, Number(b.border_width ?? 1)),
-        String(b.border_color || '#D8B4FE'),
+        sanitizeHexColor(b.border_color, '#D8B4FE'),
         Math.max(0, Number(b.border_radius ?? 8)),
         String(b.font_family || 'Plus Jakarta Sans'),
         Math.max(7, Math.min(20, Number(b.font_size_px || 10))),
@@ -1252,29 +1907,42 @@ router.post('/billing/hotspot/templates', requirePermission('hotspot:design'), a
         b.show_instructions === 0 || b.show_instructions === false ? 0 : 1,
         String(b.contact_text || 'CS: 0812-0000-0000'),
         String(b.instructions_text || 'Hubungkan WiFi, lalu masukkan kode atau scan QR.'),
+        usePriceColors,
+        priceColorsJson,
       ]
     );
     return ins.lastInsertId;
   });
 
   await writeAuditLog(req, 'CREATE_VOUCHER_TEMPLATE', 'hotspot_voucher_template', newId, `Simpan template desain voucher ${name}`);
-  const row = await db.queryOne('SELECT * FROM hotspot_voucher_templates WHERE id = $1', [newId]);
-  res.status(201).json(row);
+  const row = await db.queryOne<Record<string, unknown>>('SELECT * FROM hotspot_voucher_templates WHERE id = $1', [newId]);
+  res.status(201).json(serializeTemplateRow(row));
 });
 
 router.put('/billing/hotspot/templates/:id', requirePermission('hotspot:design'), async (req: AuthenticatedRequest, res) => {
   const id = Number(req.params.id);
-  const existing = await db.queryOne('SELECT id FROM hotspot_voucher_templates WHERE id = $1', [id]);
+  const existing = await db.queryOne<{ id: number; logo_url?: string }>(
+    'SELECT id, logo_url FROM hotspot_voucher_templates WHERE id = $1',
+    [id]
+  );
   if (!existing) {
     res.status(404).json({ error: 'Template desain voucher tidak ditemukan' });
     return;
   }
   const b = req.body || {};
-  const logoData = String(b.logo_data_url || '');
-  if (logoData && !logoData.startsWith('data:image/')) {
-    res.status(400).json({ error: 'Format logo harus berupa data URL gambar valid' });
+  const logoUrl = String(b.logo_url || '').trim();
+  const logoData = String(b.logo_data_url || '').trim();
+  if (!isValidSafeLogoUrl(logoUrl)) {
+    res.status(400).json({ error: 'Path logo tidak valid' });
     return;
   }
+  if (!isValidRasterDataUrl(logoData)) {
+    res.status(400).json({ error: 'Format logo harus berupa gambar PNG, JPG, WEBP, atau GIF valid' });
+    return;
+  }
+  const priceColors = sanitizePriceColorRules(b.price_colors ?? b.price_colors_json);
+  const priceColorsJson = JSON.stringify(priceColors);
+  const usePriceColors = b.use_price_colors === 0 || b.use_price_colors === false ? 0 : 1;
 
   await db.transaction(async () => {
     if (b.is_default) {
@@ -1282,27 +1950,29 @@ router.put('/billing/hotspot/templates/:id', requirePermission('hotspot:design')
     }
     await db.run(
       `UPDATE hotspot_voucher_templates SET
-        name = $1, preset_key = $2, is_default = $3, business_name = $4, logo_data_url = $5, voucher_title = $6,
-        primary_color = $7, secondary_color = $8, background_color = $9, text_color = $10,
-        paper_size = $11, custom_paper_width_mm = $12, custom_paper_height_mm = $13,
-        voucher_width_mm = $14, voucher_height_mm = $15, columns_count = $16, rows_count = $17,
-        gap_mm = $18, vouchers_per_page = $19, border_width = $20, border_color = $21, border_radius = $22,
-        font_family = $23, font_size_px = $24, logo_position = $25, qr_position = $26,
-        show_username = $27, show_password = $28, show_profile = $29, show_price = $30, show_validity = $31,
-        show_contact = $32, show_instructions = $33, contact_text = $34, instructions_text = $35,
+        name = $1, preset_key = $2, is_default = $3, business_name = $4, logo_url = $5, logo_data_url = $6, voucher_title = $7,
+        primary_color = $8, secondary_color = $9, background_color = $10, text_color = $11,
+        paper_size = $12, custom_paper_width_mm = $13, custom_paper_height_mm = $14,
+        voucher_width_mm = $15, voucher_height_mm = $16, columns_count = $17, rows_count = $18,
+        gap_mm = $19, vouchers_per_page = $20, border_width = $21, border_color = $22, border_radius = $23,
+        font_family = $24, font_size_px = $25, logo_position = $26, qr_position = $27,
+        show_username = $28, show_password = $29, show_profile = $30, show_price = $31, show_validity = $32,
+        show_contact = $33, show_instructions = $34, contact_text = $35, instructions_text = $36,
+        use_price_colors = $37, price_colors_json = $38,
         updated_at = CURRENT_TIMESTAMP
-       WHERE id = $36`,
+       WHERE id = $39`,
       [
         String(b.name || 'Template Voucher').trim(),
         String(b.preset_key || 'modern'),
         b.is_default ? 1 : 0,
         String(b.business_name || 'Khalifa Network').trim(),
-        logoData,
+        logoUrl,
+        logoUrl ? '' : logoData,
         String(b.voucher_title || 'VOUCHER WIFI HOTSPOT').trim(),
-        String(b.primary_color || '#9333EA'),
-        String(b.secondary_color || '#EC4899'),
-        String(b.background_color || '#FFFFFF'),
-        String(b.text_color || '#1E1B2E'),
+        sanitizeHexColor(b.primary_color, '#9333EA'),
+        sanitizeHexColor(b.secondary_color, '#EC4899'),
+        sanitizeHexColor(b.background_color, '#FFFFFF'),
+        sanitizeHexColor(b.text_color, '#1E1B2E'),
         String(b.paper_size || 'A4'),
         Number(b.custom_paper_width_mm || 210),
         Number(b.custom_paper_height_mm || 297),
@@ -1313,7 +1983,7 @@ router.put('/billing/hotspot/templates/:id', requirePermission('hotspot:design')
         Number(b.gap_mm ?? 3),
         Math.max(1, Number(b.vouchers_per_page || 21)),
         Math.max(0, Number(b.border_width ?? 1)),
-        String(b.border_color || '#D8B4FE'),
+        sanitizeHexColor(b.border_color, '#D8B4FE'),
         Math.max(0, Number(b.border_radius ?? 8)),
         String(b.font_family || 'Plus Jakarta Sans'),
         Math.max(7, Math.min(20, Number(b.font_size_px || 10))),
@@ -1328,14 +1998,20 @@ router.put('/billing/hotspot/templates/:id', requirePermission('hotspot:design')
         b.show_instructions === 0 || b.show_instructions === false ? 0 : 1,
         String(b.contact_text || 'CS: 0812-0000-0000'),
         String(b.instructions_text || 'Hubungkan WiFi, lalu masukkan kode atau scan QR.'),
+        usePriceColors,
+        priceColorsJson,
         id,
       ]
     );
   });
 
+  if (existing.logo_url && existing.logo_url !== logoUrl) {
+    await deleteUnusedLogoFile(existing.logo_url, id).catch(() => {});
+  }
+
   await writeAuditLog(req, 'UPDATE_VOUCHER_TEMPLATE', 'hotspot_voucher_template', id, `Update template desain voucher #${id}`);
-  const row = await db.queryOne('SELECT * FROM hotspot_voucher_templates WHERE id = $1', [id]);
-  res.json(row);
+  const row = await db.queryOne<Record<string, unknown>>('SELECT * FROM hotspot_voucher_templates WHERE id = $1', [id]);
+  res.json(serializeTemplateRow(row));
 });
 
 router.delete('/billing/hotspot/templates/:id', requirePermission('hotspot:design'), async (req: AuthenticatedRequest, res) => {
@@ -1345,7 +2021,14 @@ router.delete('/billing/hotspot/templates/:id', requirePermission('hotspot:desig
     res.status(400).json({ error: 'Minimal 1 template desain voucher harus tersedia.' });
     return;
   }
+  const existing = await db.queryOne<{ id: number; logo_url?: string }>(
+    'SELECT id, logo_url FROM hotspot_voucher_templates WHERE id = $1',
+    [id]
+  );
   await db.run('DELETE FROM hotspot_voucher_templates WHERE id = $1', [id]);
+  if (existing?.logo_url) {
+    await deleteUnusedLogoFile(existing.logo_url, id).catch(() => {});
+  }
   await writeAuditLog(req, 'DELETE_VOUCHER_TEMPLATE', 'hotspot_voucher_template', id, `Hapus template desain voucher #${id}`);
   res.json({ ok: true });
 });
@@ -1409,8 +2092,15 @@ router.post('/billing/hotspot/sales', requirePermission('hotspot:sell'), async (
   const sellMode = String(b.sell_mode || 'auto_or_existing'); // 'existing' | 'auto_generate' | 'auto_or_existing'
   const actor = req.auth?.username || 'kasir';
 
-  const profRow = await db.queryOne<{ id: number; selling_price: number; validity: string; session_timeout: string }>(
-    'SELECT id, selling_price, validity, session_timeout FROM hotspot_profiles WHERE router_id = $1 AND name = $2',
+  const profRow = await db.queryOne<{
+    id: number;
+    selling_price: number;
+    validity: string;
+    validity_mode: string;
+    session_timeout: string;
+    shared_users: number;
+  }>(
+    'SELECT id, selling_price, validity, validity_mode, session_timeout, shared_users FROM hotspot_profiles WHERE router_id = $1 AND name = $2',
     [target.id, profileName]
   );
 
@@ -1450,7 +2140,7 @@ router.post('/billing/hotspot/sales', requirePermission('hotspot:sell'), async (
     return;
   }
 
-  // Step 2: generate missing vouchers directly on MikroTik if needed
+  // Step 2: generate missing vouchers directly on MikroTik if needed (Single Code default)
   const missingQty = quantity - selectedVouchers.length;
   if (missingQty > 0) {
     const batchCode = `POS-${new Date().toISOString().slice(0, 10).replace(/-/g, '')}-${crypto.randomBytes(2).toString('hex').toUpperCase()}`;
@@ -1459,31 +2149,34 @@ router.post('/billing/hotspot/sales', requirePermission('hotspot:sell'), async (
       [target.id]
     );
     const usedNames = new Set(existingDb.map((r) => r.username.toLowerCase()));
-    const prefix = String(b.prefix || 'V').trim();
+    const prefix = String(b.prefix || '').trim();
     const inputs: VoucherGenerateUserInput[] = [];
     let guard = 0;
     while (inputs.length < missingQty && guard < missingQty * 20) {
       guard++;
-      const uname = `${prefix}${generateRandomCode(6, 'mixed')}`;
+      const uname = `${prefix}${generateRandomCode(6, 'numbers')}`;
       if (usedNames.has(uname.toLowerCase())) continue;
       usedNames.add(uname.toLowerCase());
       inputs.push({
         username: uname,
-        password: generateRandomCode(5, 'numbers'),
+        password: uname,
         profileName,
         profileId: profRow?.id ?? null,
         server: String(b.server || 'all'),
         limitUptime: profRow?.session_timeout || '',
         limitBytesTotal: 0,
         comment: `POS ${batchCode}`,
-        sameUserPass: false,
+        sameUserPass: true,
         isPin: false,
         noPassword: false,
         prefix,
-        charMode: 'mixed',
+        charMode: 'numbers',
         generationMode: 'random',
         sellingPrice: unitPrice,
         validityText: profRow?.validity || profRow?.session_timeout || '',
+        validityMode: profRow?.validity_mode === 'since_created' ? 'since_created' : 'first_login',
+        sessionTimeout: profRow?.session_timeout || '',
+        sharedUsers: Math.max(1, Number(profRow?.shared_users || 1)),
         batchCode,
         source: 'generator',
       });

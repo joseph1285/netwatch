@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Save, Shield, Wifi } from 'lucide-react';
+import { Copy, Download, ExternalLink, KeyRound, Save, Shield, Wifi } from 'lucide-react';
 import { apiFetch } from '../../../lib/api';
 import { Button, Input, Panel, Select, useToast } from '../../ui';
 import {
@@ -14,6 +14,23 @@ interface SettingsResponse {
   router: { id: number; name: string; host: string; status: string; identity: string } | null;
   settings: HotspotSettingsItem | null;
   suggestedBaseUrl?: string;
+}
+
+interface RouterAuthInfoResponse {
+  routerId: number;
+  routerName: string;
+  servers: Array<{ name: string; interface: string; addressPool: string; profile: string; disabled: boolean }>;
+  hotspotProfiles: Array<{
+    name: string;
+    hotspotAddress: string;
+    dnsName: string;
+    htmlDirectory: string;
+    loginBy: string[];
+    httpCookieLifetime: string;
+    useRadius: boolean;
+  }>;
+  portalUrl: string;
+  loginHtmlTemplate: string;
 }
 
 export function HotspotSettingsView() {
@@ -40,6 +57,13 @@ export function HotspotSettingsView() {
     queryKey: ['billing', 'hotspot', 'profiles', routerId],
     queryFn: () => apiFetch<HotspotProfileItem[]>(`/api/billing/hotspot/profiles?routerId=${routerId}`),
     enabled: Boolean(routerId),
+  });
+
+  const { data: authInfo, isLoading: loadingAuthInfo } = useQuery({
+    queryKey: ['billing', 'hotspot', 'router-auth-info', routerId],
+    queryFn: () => apiFetch<RouterAuthInfoResponse>(`/api/billing/hotspot/router-auth-info?routerId=${routerId}`),
+    enabled: Boolean(routerId),
+    retry: false,
   });
 
   const [form, setForm] = useState<HotspotSettingsItem>({
@@ -78,15 +102,36 @@ export function HotspotSettingsView() {
     onError: (err) => toast({ tone: 'error', title: 'Gagal Menyimpan Pengaturan', message: (err as Error).message }),
   });
 
+  const portalUrl =
+    authInfo?.portalUrl ||
+    `${data?.suggestedBaseUrl || ''}/hotspot-login${routerId ? `/${routerId}` : ''}`;
+
+  const handleCopy = (text: string, label: string) => {
+    if (!text) return;
+    void navigator.clipboard?.writeText(text).then(() => {
+      toast({ tone: 'success', title: `${label} disalin` });
+    });
+  };
+
+  const handleDownloadLoginHtml = () => {
+    if (!authInfo?.loginHtmlTemplate) return;
+    const blob = new Blob([authInfo.loginHtmlTemplate], { type: 'text/html;charset=utf-8' });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = 'login.html';
+    a.click();
+    URL.revokeObjectURL(a.href);
+  };
+
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="text-lg font-display font-bold text-[#241B32] dark:text-[#F4EFFA]">
-            Pengaturan Hotspot &amp; QR Code Login
+            Pengaturan Hotspot, Portal 1-Kode &amp; QR Code Login
           </h1>
           <p className="text-xs text-[#766B83] dark:text-[#9D8FB5]">
-            Konfigurasi DNS login MikroTik, mekanisme QR Code aman, dan interval pemantauan per router
+            Konfigurasi DNS login MikroTik, portal login 1 kode voucher, status autentikasi router, dan QR Code aman
           </p>
         </div>
 
@@ -194,20 +239,87 @@ export function HotspotSettingsView() {
           </div>
         </Panel>
 
-        <Panel className="xl:col-span-5 p-5 space-y-3 text-xs">
-          <div className="flex items-center gap-2 font-semibold text-sm">
-            <Shield className="h-4 w-4 text-[#9333EA]" />
-            Keamanan QR Code &amp; Walled Garden MikroTik
-          </div>
-          <p className="text-[#766B83] leading-relaxed">
-            Pada mode <strong>Safe Token Bridge</strong>, QR Code pada kartu voucher hanya memuat token acak (<code className="font-mono">/hotspot-qr/&lt;token&gt;</code>) sehingga username &amp; password voucher tidak pernah muncul di URL publik atau riwayat browser. Saat pelanggan memindai QR, server mengirim formulir POST otomatis langsung ke URL login MikroTik.
-          </p>
-          <div className="rounded-xl border border-[#E9E2F0] dark:border-[#2B223D] bg-[#F7F5FA] dark:bg-[#120D1D] p-3 space-y-1.5">
-            <div className="font-medium flex items-center gap-1.5">
-              <Wifi className="h-3.5 w-3.5 text-[#9333EA]" />
-              Perintah Walled Garden MikroTik (jika memakai Safe Bridge):
+        <div className="xl:col-span-5 space-y-4">
+          {/* Single Code Login Portal & MikroTik Template */}
+          <Panel className="p-5 space-y-3 text-xs">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2 font-semibold text-sm">
+                <KeyRound className="h-4 w-4 text-[#9333EA]" />
+                Portal Login Hotspot 1 Kode Voucher
+              </div>
+              <a
+                href={portalUrl}
+                target="_blank"
+                rel="noreferrer"
+                className="inline-flex items-center gap-1 text-[#9333EA] hover:underline font-medium"
+              >
+                <span>Buka Portal</span>
+                <ExternalLink className="h-3 w-3" />
+              </a>
             </div>
-            <pre className="font-mono text-[11px] overflow-x-auto whitespace-pre-wrap text-[#241B32] dark:text-[#E9D5FF]">
+            <p className="text-[#766B83] leading-relaxed">
+              Pelanggan cukup memasukkan <strong>1 kode voucher</strong> pada portal login; sistem otomatis mengisi <code className="font-mono">username = kode</code> dan <code className="font-mono">password = kode</code> (mendukung HTTP PAP &amp; HTTP CHAP MD5 MikroTik tanpa mengubah konfigurasi autentikasi router yang ada).
+            </p>
+
+            <div className="flex items-center gap-2">
+              <Input readOnly value={portalUrl} className="font-mono text-[11px]" />
+              <Button variant="secondary" size="sm" onClick={() => handleCopy(portalUrl, 'URL Portal')}>
+                <Copy className="h-3.5 w-3.5" />
+              </Button>
+            </div>
+
+            {authInfo && (
+              <div className="rounded-xl border border-[#E9E2F0] dark:border-[#2B223D] bg-[#F7F5FA] dark:bg-[#120D1D] p-3 space-y-2">
+                <div className="font-medium text-[11px] flex items-center justify-between">
+                  <span>Status Autentikasi Router (Read-Only)</span>
+                  <span className="text-[#16A34A] font-semibold">Aman / Tidak Diubah</span>
+                </div>
+                {authInfo.hotspotProfiles.length === 0 ? (
+                  <div className="text-[11px] text-[#766B83]">Belum ada Server Profile Hotspot terdeteksi.</div>
+                ) : (
+                  <div className="space-y-1.5">
+                    {authInfo.hotspotProfiles.map((hp) => (
+                      <div key={hp.name} className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
+                        <span className="font-semibold">{hp.name} ({hp.dnsName || hp.hotspotAddress || 'no-dns'})</span>
+                        <span className="font-mono text-[#9333EA]">{hp.loginBy.join(', ')}</span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+                <div className="flex flex-wrap gap-2 pt-1">
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    onClick={() => handleCopy(authInfo.loginHtmlTemplate, 'Kode login.html')}
+                  >
+                    <Copy className="h-3.5 w-3.5" /> Salin login.html (1 Kode)
+                  </Button>
+                  <Button variant="secondary" size="sm" onClick={handleDownloadLoginHtml}>
+                    <Download className="h-3.5 w-3.5" /> Unduh login.html
+                  </Button>
+                </div>
+              </div>
+            )}
+            {loadingAuthInfo && (
+              <div className="text-[11px] text-[#766B83]">Memeriksa konfigurasi autentikasi MikroTik...</div>
+            )}
+          </Panel>
+
+          {/* Safe Bridge & Walled Garden */}
+          <Panel className="p-5 space-y-3 text-xs">
+            <div className="flex items-center gap-2 font-semibold text-sm">
+              <Shield className="h-4 w-4 text-[#9333EA]" />
+              Keamanan QR Code &amp; Walled Garden MikroTik
+            </div>
+            <p className="text-[#766B83] leading-relaxed">
+              Pada mode <strong>Safe Token Bridge</strong>, QR Code pada kartu voucher hanya memuat token acak (<code className="font-mono">/hotspot-qr/&lt;token&gt;</code>) sehingga kode voucher tidak pernah muncul di URL publik atau riwayat browser.
+            </p>
+            <div className="rounded-xl border border-[#E9E2F0] dark:border-[#2B223D] bg-[#F7F5FA] dark:bg-[#120D1D] p-3 space-y-1.5">
+              <div className="font-medium flex items-center gap-1.5">
+                <Wifi className="h-3.5 w-3.5 text-[#9333EA]" />
+                Perintah Walled Garden MikroTik (jika memakai Portal/Safe Bridge):
+              </div>
+              <pre className="font-mono text-[11px] overflow-x-auto whitespace-pre-wrap text-[#241B32] dark:text-[#E9D5FF]">
 {`/ip hotspot walled-garden
 add dst-host=${(() => {
   try {
@@ -216,9 +328,10 @@ add dst-host=${(() => {
     return 'netwatch-host';
   }
 })()} action=allow`}
-            </pre>
-          </div>
-        </Panel>
+              </pre>
+            </div>
+          </Panel>
+        </div>
       </div>
     </div>
   );

@@ -2,6 +2,12 @@ import { Router } from 'express';
 import { db } from '../db/index.ts';
 import { requireAuth } from '../middleware/auth.ts';
 import { jobQueue } from '../queue/index.ts';
+import {
+  fetchMikrotikEthernetInterfaces,
+  getMikrotikInterfaceTraffic,
+  listMikrotikMonitorRouters,
+  type TrafficWindowKey,
+} from '../collectors/mikrotikInterfaceMonitor.ts';
 
 const router = Router();
 router.use(requireAuth);
@@ -333,6 +339,53 @@ router.get('/monitoring', async (_req, res) => {
   } catch (err) {
     console.error('Monitoring status error:', err);
     res.status(500).json({ error: 'Failed to load monitoring engine logs' });
+  }
+});
+
+// Live MikroTik Ethernet Interface Monitoring (Read-Only)
+router.get('/monitoring/mikrotik-interfaces/routers', async (_req, res) => {
+  try {
+    const rows = await listMikrotikMonitorRouters();
+    res.json(
+      rows.map(({ encryptedPassword: _ep, username: _un, ...safe }) => safe)
+    );
+  } catch (err) {
+    console.error('List MikroTik monitor routers error:', err);
+    res.status(500).json({ error: 'Gagal memuat daftar router MikroTik' });
+  }
+});
+
+router.get('/monitoring/mikrotik-interfaces', async (req, res) => {
+  try {
+    const routerKey = req.query.routerKey ? String(req.query.routerKey).trim() : undefined;
+    const refresh = req.query.refresh === '1' || req.query.refresh === 'true';
+    const data = await fetchMikrotikEthernetInterfaces(routerKey, refresh);
+    res.json(data);
+  } catch (err) {
+    console.error('List MikroTik interfaces error:', err);
+    res.status(500).json({ error: 'Gagal membaca daftar interface MikroTik' });
+  }
+});
+
+router.get('/monitoring/mikrotik-interfaces/traffic', async (req, res) => {
+  try {
+    const routerKey = req.query.routerKey ? String(req.query.routerKey).trim() : undefined;
+    const interfaceName = String(req.query.interface || 'ether1').trim();
+    const rawWindow = String(req.query.window || '5m').trim();
+    const windowKey: TrafficWindowKey =
+      rawWindow === '1m' || rawWindow === '5m' || rawWindow === '15m' || rawWindow === '1h'
+        ? rawWindow
+        : '5m';
+
+    const snapshot = await getMikrotikInterfaceTraffic({
+      routerKey,
+      interfaceName,
+      window: windowKey,
+    });
+    res.json(snapshot);
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : 'Gagal membaca trafik interface MikroTik';
+    res.status(400).json({ error: msg });
   }
 });
 

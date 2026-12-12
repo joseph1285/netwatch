@@ -234,6 +234,16 @@ class NetWatchDatabase {
         const hotspotSql = fs.readFileSync(hotspotMigrationPath, 'utf8');
         await this.pgPool.query(hotspotSql);
       }
+      const hotspotSingleCodePath = path.resolve(process.cwd(), 'db/migrations/010_hotspot_single_code_validity.sql');
+      if (fs.existsSync(hotspotSingleCodePath)) {
+        const hotspotSingleSql = fs.readFileSync(hotspotSingleCodePath, 'utf8');
+        await this.pgPool.query(hotspotSingleSql);
+      }
+      const hotspotDesignColorsPath = path.resolve(process.cwd(), 'db/migrations/011_hotspot_voucher_design_price_colors.sql');
+      if (fs.existsSync(hotspotDesignColorsPath)) {
+        const hotspotDesignSql = fs.readFileSync(hotspotDesignColorsPath, 'utf8');
+        await this.pgPool.query(hotspotDesignSql);
+      }
     } else if (this.sqliteDb) {
       this.sqliteDb.exec(`
         CREATE TABLE IF NOT EXISTS users (

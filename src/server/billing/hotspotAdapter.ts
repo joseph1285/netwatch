@@ -25,6 +25,7 @@ export interface HotspotProfilePayload {
   mac_cookie_timeout?: string;
   address_pool?: string;
   validity?: string;
+  validity_mode?: 'first_login' | 'since_created';
   expired_mode?: string;
   selling_price?: number;
   cost_price?: number;
@@ -67,6 +68,9 @@ export interface VoucherGenerateUserInput {
   generationMode: string;
   sellingPrice: number;
   validityText: string;
+  validityMode?: 'first_login' | 'since_created';
+  sessionTimeout?: string;
+  sharedUsers?: number;
   batchCode: string;
   source?: 'generator' | 'manual' | 'mikrotik_sync';
 }
@@ -256,6 +260,98 @@ export function deriveVoucherStatus(params: {
     return 'used';
   }
   return 'available';
+}
+
+export async function inspectRouterHotspotAuth(
+  routerId: number,
+  actor = 'system'
+): Promise<{
+  routerId: number;
+  routerName: string;
+  servers: Array<{ name: string; interface: string; addressPool: string; profile: string; disabled: boolean }>;
+  hotspotProfiles: Array<{
+    name: string;
+    hotspotAddress: string;
+    dnsName: string;
+    htmlDirectory: string;
+    loginBy: string[];
+    httpCookieLifetime: string;
+    useRadius: boolean;
+  }>;
+}> {
+  const router = await resolveHotspotRouter(routerId);
+  return runRouterCommand(
+    router,
+    '/ip/hotspot/print + /ip/hotspot/profile/print (read-only)',
+    actor,
+    async (client) => {
+      const hsRows = await client.command(['/ip/hotspot/print']).catch(() => []);
+      const profRows = await client.command(['/ip/hotspot/profile/print']).catch(() => []);
+
+      const servers = hsRows
+        .filter((r) => Boolean(r.name))
+        .map((r) => ({
+          name: r.name,
+          interface: r.interface || '',
+          addressPool: r['address-pool'] || 'none',
+          profile: r.profile || 'default',
+          disabled: r.disabled === 'true' || r.disabled === 'yes',
+        }));
+
+      const hotspotProfiles = profRows
+        .filter((p) => Boolean(p.name))
+        .map((p) => ({
+          name: p.name,
+          hotspotAddress: p['hotspot-address'] || '',
+          dnsName: p['dns-name'] || '',
+          htmlDirectory: p['html-directory'] || 'hotspot',
+          loginBy: String(p['login-by'] || 'http-chap')
+            .split(',')
+            .map((s) => s.trim())
+            .filter(Boolean),
+          httpCookieLifetime: p['http-cookie-lifetime'] || '',
+          useRadius: p['use-radius'] === 'true' || p['use-radius'] === 'yes',
+        }));
+
+      return {
+        routerId: router.id,
+        routerName: router.name,
+        servers,
+        hotspotProfiles,
+      };
+    },
+    1
+  );
+}
+
+export async function expireSinceCreatedVouchers(routerId?: number | null): Promise<number> {
+  const nowIso = new Date().toISOString();
+  const cond = routerId && Number.isFinite(routerId) ? 'AND router_id = $2' : '';
+  const params: unknown[] = routerId && Number.isFinite(routerId) ? [nowIso, routerId] : [nowIso];
+  const rows = await db.query<{ id: number; expires_at: string }>(
+    `SELECT id, expires_at
+     FROM hotspot_vouchers
+     WHERE validity_mode = 'since_created'
+       AND expires_at IS NOT NULL
+       AND expires_at != ''
+       AND status NOT IN ('expired', 'disabled')
+       ${cond}`,
+    params
+  );
+
+  const nowMs = Date.now();
+  let updated = 0;
+  for (const r of rows) {
+    const expMs = new Date(r.expires_at).getTime();
+    if (Number.isFinite(expMs) && expMs <= nowMs) {
+      await db.run(
+        `UPDATE hotspot_vouchers SET status = 'expired', updated_at = CURRENT_TIMESTAMP WHERE id = $1`,
+        [r.id]
+      );
+      updated++;
+    }
+  }
+  return updated;
 }
 
 export async function fetchHotspotServersAndPools(
@@ -470,6 +566,8 @@ export async function saveHotspotProfileOnRouter(
   const parentQueue = String(payload.parent_queue || 'none').trim() || 'none';
   const transparentProxy = payload.transparent_proxy ? 'yes' : 'no';
   const validity = String(payload.validity || '').trim();
+  const validityMode: 'first_login' | 'since_created' =
+    payload.validity_mode === 'since_created' ? 'since_created' : 'first_login';
   const expiredMode = String(payload.expired_mode || 'rem').trim();
   const sellingPrice = Math.max(0, Math.round(Number(payload.selling_price || 0)));
   const costPrice = Math.max(0, Math.round(Number(payload.cost_price || 0)));
@@ -531,9 +629,9 @@ export async function saveHotspotProfileOnRouter(
         mikrotik_id = $1, name = $2, rate_limit = $3, bandwidth_method = $4, parent_queue = $5,
         shared_users = $6, session_timeout = $7, idle_timeout = $8, keepalive_timeout = $9,
         status_autorefresh = $10, transparent_proxy = $11, mac_cookie_timeout = $12, address_pool = $13,
-        validity = $14, expired_mode = $15, selling_price = $16, cost_price = $17, lock_user = $18,
-        on_login_script = $19, on_logout_script = $20, last_synced_at = $21, updated_at = CURRENT_TIMESTAMP
-       WHERE id = $22`,
+        validity = $14, validity_mode = $15, expired_mode = $16, selling_price = $17, cost_price = $18, lock_user = $19,
+        on_login_script = $20, on_logout_script = $21, last_synced_at = $22, updated_at = CURRENT_TIMESTAMP
+       WHERE id = $23`,
       [
         mikrotikId,
         name,
@@ -549,6 +647,7 @@ export async function saveHotspotProfileOnRouter(
         macCookieTimeout,
         addressPool,
         validity,
+        validityMode,
         expiredMode,
         sellingPrice,
         costPrice,
@@ -564,9 +663,9 @@ export async function saveHotspotProfileOnRouter(
       `INSERT INTO hotspot_profiles (
         router_id, mikrotik_id, name, rate_limit, bandwidth_method, parent_queue,
         shared_users, session_timeout, idle_timeout, keepalive_timeout, status_autorefresh,
-        transparent_proxy, mac_cookie_timeout, address_pool, validity, expired_mode,
+        transparent_proxy, mac_cookie_timeout, address_pool, validity, validity_mode, expired_mode,
         selling_price, cost_price, lock_user, on_login_script, on_logout_script, last_synced_at
-      ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22)`,
+      ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23)`,
       [
         router.id,
         mikrotikId,
@@ -583,6 +682,7 @@ export async function saveHotspotProfileOnRouter(
         macCookieTimeout,
         addressPool,
         validity,
+        validityMode,
         expiredMode,
         sellingPrice,
         costPrice,
@@ -698,13 +798,20 @@ export async function fetchMikrotikHotspotActiveSessions(
   const nowIso = new Date().toISOString();
   for (const s of sessions) {
     if (!s.username) continue;
-    const dbRow = await db.queryOne<{ id: number; first_used_at: string | null; validity_text: string; status: string }>(
-      'SELECT id, first_used_at, validity_text, status FROM hotspot_vouchers WHERE router_id = $1 AND username = $2',
+    const dbRow = await db.queryOne<{
+      id: number;
+      first_used_at: string | null;
+      expires_at: string | null;
+      validity_text: string;
+      validity_mode: string;
+      status: string;
+    }>(
+      'SELECT id, first_used_at, expires_at, validity_text, validity_mode, status FROM hotspot_vouchers WHERE router_id = $1 AND username = $2',
       [router.id, s.username]
     );
     if (dbRow) {
       const firstUsed = dbRow.first_used_at || nowIso;
-      const expiresAt = computeExpiresAtIso(firstUsed, dbRow.validity_text);
+      const expiresAt = dbRow.expires_at || computeExpiresAtIso(firstUsed, dbRow.validity_text);
       const wasActive = dbRow.status === 'active';
       await db.run(
         `UPDATE hotspot_vouchers SET
@@ -920,8 +1027,16 @@ export async function syncHotspotUsersFromRouter(
     if (uname) activeByUser.set(uname, a);
   }
 
-  const profiles = await db.query<{ id: number; name: string; selling_price: number; validity: string }>(
-    'SELECT id, name, selling_price, validity FROM hotspot_profiles WHERE router_id = $1',
+  const profiles = await db.query<{
+    id: number;
+    name: string;
+    selling_price: number;
+    validity: string;
+    validity_mode: string;
+    session_timeout: string;
+    shared_users: number;
+  }>(
+    'SELECT id, name, selling_price, validity, validity_mode, session_timeout, shared_users FROM hotspot_profiles WHERE router_id = $1',
     [router.id]
   );
   const profileByName = new Map(profiles.map((p) => [p.name, p]));
@@ -956,17 +1071,24 @@ export async function syncHotspotUsersFromRouter(
       first_used_at: string | null;
       expires_at: string | null;
       validity_text: string;
+      validity_mode: string;
       selling_price: number;
-    }>('SELECT id, first_used_at, expires_at, validity_text, selling_price FROM hotspot_vouchers WHERE router_id = $1 AND username = $2', [
+      created_at: string;
+    }>('SELECT id, first_used_at, expires_at, validity_text, validity_mode, selling_price, created_at FROM hotspot_vouchers WHERE router_id = $1 AND username = $2', [
       router.id,
       username,
     ]);
 
     const usedSecs = parseRouterOsUptime(uptimeUsed);
     const hasUsage = isActive || usedSecs > 0 || bytesIn > 0 || bytesOut > 0;
+    const validityMode = (existing?.validity_mode || profMeta?.validity_mode || 'first_login') as 'first_login' | 'since_created';
     const firstUsedAt = existing?.first_used_at || (hasUsage ? nowIso : null);
     const validityText = existing?.validity_text || profMeta?.validity || limitUptime;
-    const expiresAt = existing?.expires_at || computeExpiresAtIso(firstUsedAt, validityText);
+    const expiresAt =
+      existing?.expires_at ||
+      (validityMode === 'since_created'
+        ? computeExpiresAtIso(existing?.created_at || nowIso, validityText)
+        : computeExpiresAtIso(firstUsedAt, validityText));
 
     const status = deriveVoucherStatus({
       isDisabled,
@@ -980,6 +1102,8 @@ export async function syncHotspotUsersFromRouter(
       expiresAt,
       validityText,
     });
+
+    const isSameUserPass = Boolean(password && password === username);
 
     if (existing) {
       await db.run(
@@ -1029,10 +1153,11 @@ export async function syncHotspotUsersFromRouter(
       await db.run(
         `INSERT INTO hotspot_vouchers (
           router_id, profile_id, profile_name, mikrotik_id, source, server,
-          username, password, no_password, comment, limit_uptime, limit_bytes_total,
-          selling_price, validity_text, qr_token, status, is_disabled,
+          username, password, same_user_pass, no_password, comment, limit_uptime, limit_bytes_total,
+          selling_price, validity_text, validity_mode, session_timeout, shared_users,
+          qr_token, status, is_disabled,
           first_used_at, expires_at, uptime_used, bytes_in, bytes_out, mac_address, last_ip, created_by
-        ) VALUES ($1,$2,$3,$4,'mikrotik_sync',$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24)`,
+        ) VALUES ($1,$2,$3,$4,'mikrotik_sync',$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28)`,
         [
           router.id,
           profMeta?.id ?? null,
@@ -1041,12 +1166,16 @@ export async function syncHotspotUsersFromRouter(
           server,
           username,
           password,
+          isSameUserPass ? 1 : 0,
           password === '' ? 1 : 0,
           comment,
           limitUptime,
           limitBytesTotal,
           profMeta?.selling_price || 0,
           validityText,
+          validityMode,
+          profMeta?.session_timeout || limitUptime || '',
+          Math.max(1, Number(profMeta?.shared_users || 1)),
           generateQrToken(),
           status,
           isDisabled ? 1 : 0,
@@ -1145,15 +1274,25 @@ export async function createHotspotUsersBatchOnRouter(
     return { results, skipped };
   }, 1);
 
+  const nowIso = new Date().toISOString();
   const createdIds: number[] = [];
   for (const { input, mikrotikId } of addedEntries.results) {
+    const validityMode: 'first_login' | 'since_created' =
+      input.validityMode === 'since_created' ? 'since_created' : 'first_login';
+    const validityText = input.validityText || input.sessionTimeout || input.limitUptime || '';
+    const initialExpiresAt =
+      validityMode === 'since_created' ? computeExpiresAtIso(nowIso, validityText) : null;
+    const sessionTimeout = input.sessionTimeout || input.limitUptime || '';
+    const sharedUsers = Math.max(1, Number(input.sharedUsers || 1));
+
     const ins = await db.run(
       `INSERT INTO hotspot_vouchers (
         router_id, profile_id, profile_name, mikrotik_id, source, server,
         username, password, same_user_pass, is_pin, no_password, prefix, char_mode, generation_mode,
         comment, limit_uptime, limit_bytes_total, selling_price, validity_text,
+        validity_mode, session_timeout, shared_users, expires_at,
         qr_token, status, is_disabled, batch_code, created_by
-      ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,'available',0,$21,$22)`,
+      ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,'available',0,$25,$26)`,
       [
         router.id,
         input.profileId ?? null,
@@ -1173,7 +1312,11 @@ export async function createHotspotUsersBatchOnRouter(
         input.limitUptime || '',
         Math.max(0, Number(input.limitBytesTotal || 0)),
         Math.max(0, Math.round(Number(input.sellingPrice || 0))),
-        input.validityText || '',
+        validityText,
+        validityMode,
+        sessionTimeout,
+        sharedUsers,
+        initialExpiresAt,
         generateQrToken(),
         input.batchCode || '',
         actor,
@@ -1383,7 +1526,14 @@ export async function resetHotspotUserCountersOnRouter(
     username: string;
     profile_name: string;
     is_disabled: number;
-  }>('SELECT id, router_id, username, profile_name, is_disabled FROM hotspot_vouchers WHERE id = $1', [voucherId]);
+    validity_mode: string;
+    validity_text: string;
+    session_timeout: string;
+    limit_uptime: string;
+  }>(
+    'SELECT id, router_id, username, profile_name, is_disabled, validity_mode, validity_text, session_timeout, limit_uptime FROM hotspot_vouchers WHERE id = $1',
+    [voucherId]
+  );
 
   if (!existing) {
     throw new Error('Voucher / user Hotspot tidak ditemukan.');
@@ -1406,19 +1556,27 @@ export async function resetHotspotUserCountersOnRouter(
   });
 
   const nextStatus = existing.is_disabled ? 'disabled' : 'available';
+  const nextExpiresAt =
+    existing.validity_mode === 'since_created'
+      ? computeExpiresAtIso(
+          new Date().toISOString(),
+          existing.validity_text || existing.session_timeout || existing.limit_uptime || ''
+        )
+      : null;
+
   await db.run(
     `UPDATE hotspot_vouchers SET
       status = $1,
       first_used_at = NULL,
-      expires_at = NULL,
+      expires_at = $2,
       uptime_used = '0s',
       bytes_in = 0,
       bytes_out = 0,
       mac_address = '',
       last_ip = '',
       updated_at = CURRENT_TIMESTAMP
-     WHERE id = $2`,
-    [nextStatus, existing.id]
+     WHERE id = $3`,
+    [nextStatus, nextExpiresAt, existing.id]
   );
 
   await logHotspotHistory({

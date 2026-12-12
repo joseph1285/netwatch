@@ -40,6 +40,7 @@ const EMPTY_FORM = {
   mac_cookie_timeout: '3d',
   address_pool: 'none',
   validity: '1d',
+  validity_mode: 'first_login' as 'first_login' | 'since_created',
   expired_mode: 'rem',
   selling_price: 5000,
   cost_price: 0,
@@ -154,6 +155,7 @@ export function HotspotProfilesView() {
       mac_cookie_timeout: p.mac_cookie_timeout || '',
       address_pool: p.address_pool || 'none',
       validity: p.validity || '',
+      validity_mode: (p.validity_mode === 'since_created' ? 'since_created' : 'first_login') as 'first_login' | 'since_created',
       expired_mode: p.expired_mode || 'rem',
       selling_price: Number(p.selling_price || 0),
       cost_price: Number(p.cost_price || 0),
@@ -250,7 +252,9 @@ export function HotspotProfilesView() {
                     <td className="px-4 py-3 text-center font-mono tabular-nums">{p.shared_users}</td>
                     <td className="px-4 py-3 font-mono text-[11px]">
                       <div>Sess: {p.session_timeout || '-'}</div>
-                      <div className="text-[#766B83]">Valid: {p.validity || '-'} ({p.expired_mode})</div>
+                      <div className="text-[#766B83]">
+                        Valid: {p.validity || '-'} · {p.validity_mode === 'since_created' ? 'Sejak Dibuat' : 'Sejak Login'}
+                      </div>
                     </td>
                     <td className="px-4 py-3 text-[11px]">
                       <div>Proxy: {p.transparent_proxy ? 'Ya' : 'Tidak'}</div>
@@ -411,6 +415,16 @@ export function HotspotProfilesView() {
                 onChange={(e) => setForm({ ...form, validity: e.target.value })}
                 placeholder="Contoh: 1d, 6h, 30d"
               />
+            </div>
+            <div>
+              <label className="block font-medium mb-1">Mode Hitung Masa Berlaku</label>
+              <Select
+                value={form.validity_mode}
+                onChange={(e) => setForm({ ...form, validity_mode: e.target.value as 'first_login' | 'since_created' })}
+              >
+                <option value="first_login">Sejak Login Pertama</option>
+                <option value="since_created">Sejak Voucher Dibuat</option>
+              </Select>
             </div>
             <div>
               <label className="block font-medium mb-1">Mode Kedaluwarsa</label>

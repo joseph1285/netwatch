@@ -35,6 +35,7 @@ import {
   formatDateTimeId,
   formatRp,
   HotspotStatusBadge,
+  isSingleCodeVoucher,
   useHasPermission,
   useHotspotRouters,
   VoucherPrintSheetModal,
@@ -317,8 +318,8 @@ export function HotspotVouchersView() {
                     <th className="px-3 py-3 text-center w-9">
                       <input type="checkbox" checked={allVisibleSelected} onChange={toggleAll} className="accent-[#9333EA]" />
                     </th>
-                    <th className="text-left px-3 py-3 font-medium">Username</th>
-                    <th className="text-left px-3 py-3 font-medium">Password</th>
+                    <th className="text-left px-3 py-3 font-medium">Kode / Username</th>
+                    <th className="text-left px-3 py-3 font-medium">Password / Mode</th>
                     <th className="text-left px-3 py-3 font-medium">Profil</th>
                     <th className="text-right px-3 py-3 font-medium">Harga Jual</th>
                     <th className="text-left px-3 py-3 font-medium">Dibuat</th>
@@ -330,7 +331,9 @@ export function HotspotVouchersView() {
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-[#E9E2F0] dark:divide-[#2B223D]">
-                  {items.map((v) => (
+                  {items.map((v) => {
+                    const isSingle = isSingleCodeVoucher(v);
+                    return (
                     <tr key={v.id} className="hover:bg-[#F7F5FA]/60 dark:hover:bg-[#241B38]/40">
                       <td className="px-3 py-2.5 text-center">
                         <input
@@ -349,13 +352,28 @@ export function HotspotVouchersView() {
                         {v.batch_code && <div className="text-[10px] text-[#766B83] font-mono">{v.batch_code}</div>}
                       </td>
                       <td className="px-3 py-2.5 font-mono">
-                        {v.no_password ? '-' : showPass ? v.password : '••••••'}
+                        {v.no_password ? (
+                          <span className="text-[11px] text-[#766B83]">Tanpa Sandi</span>
+                        ) : isSingle ? (
+                          <span className="text-[11px] font-sans text-[#9333EA] dark:text-[#C084FC] font-medium">
+                            Kode Tunggal
+                          </span>
+                        ) : showPass ? (
+                          v.password
+                        ) : (
+                          '••••••'
+                        )}
                       </td>
                       <td className="px-3 py-2.5 font-medium">{v.profile_name}</td>
                       <td className="px-3 py-2.5 text-right font-mono tabular-nums">{formatRp(v.selling_price)}</td>
                       <td className="px-3 py-2.5 text-[11px] text-[#766B83]">{formatDateTimeId(v.created_at)}</td>
                       <td className="px-3 py-2.5 text-[11px] text-[#766B83]">{formatDateTimeId(v.first_used_at)}</td>
-                      <td className="px-3 py-2.5 font-mono text-[11px]">{v.remaining_time || v.validity_text || 'Unlimited'}</td>
+                      <td className="px-3 py-2.5 font-mono text-[11px]">
+                        <div>{v.remaining_time || v.validity_text || 'Unlimited'}</div>
+                        <div className="text-[10px] font-sans text-[#766B83]">
+                          {v.validity_mode === 'since_created' ? 'Sejak Dibuat' : 'Sejak Login'}
+                        </div>
+                      </td>
                       <td className="px-3 py-2.5"><HotspotStatusBadge status={v.status} /></td>
                       <td className="px-3 py-2.5 text-[11px]">{v.router_name}</td>
                       <td className="px-3 py-2.5 text-right">
@@ -413,7 +431,8 @@ export function HotspotVouchersView() {
                         </div>
                       </td>
                     </tr>
-                  ))}
+                    );
+                  })}
                 </tbody>
               </table>
             </div>
@@ -438,9 +457,25 @@ export function HotspotVouchersView() {
                 className="border border-[#E9E2F0]"
               />
               <div className="flex-1 space-y-1.5 min-w-0">
-                <div><span className="text-[#766B83]">Username:</span> <strong className="font-mono">{detailTarget.username}</strong></div>
-                <div><span className="text-[#766B83]">Password:</span> <strong className="font-mono">{detailTarget.no_password ? 'Tanpa Password' : detailTarget.password}</strong></div>
+                {isSingleCodeVoucher(detailTarget) ? (
+                  <div>
+                    <span className="text-[#766B83]">Kode Voucher (Tunggal):</span>{' '}
+                    <strong className="font-mono text-sm text-[#9333EA]">{detailTarget.username}</strong>
+                  </div>
+                ) : (
+                  <>
+                    <div><span className="text-[#766B83]">Username:</span> <strong className="font-mono">{detailTarget.username}</strong></div>
+                    <div><span className="text-[#766B83]">Password:</span> <strong className="font-mono">{detailTarget.no_password ? 'Tanpa Password' : detailTarget.password}</strong></div>
+                  </>
+                )}
                 <div><span className="text-[#766B83]">Profil:</span> <strong>{detailTarget.profile_name}</strong></div>
+                <div>
+                  <span className="text-[#766B83]">Masa Berlaku:</span>{' '}
+                  <strong>{detailTarget.validity_text || detailTarget.limit_uptime || 'Unlimited'}</strong>{' '}
+                  <span className="text-[#766B83]">
+                    ({detailTarget.validity_mode === 'since_created' ? 'Sejak Dibuat' : 'Sejak Login Pertama'})
+                  </span>
+                </div>
                 <div><span className="text-[#766B83]">Harga Jual:</span> <strong className="font-mono">{formatRp(detailTarget.selling_price)}</strong></div>
                 <div><span className="text-[#766B83]">Uptime / Trafik:</span> <strong className="font-mono">{detailTarget.uptime_used} · DL {formatBytes(detailTarget.bytes_out)} / UL {formatBytes(detailTarget.bytes_in)}</strong></div>
                 <div className="text-[11px] text-[#766B83] break-all">
