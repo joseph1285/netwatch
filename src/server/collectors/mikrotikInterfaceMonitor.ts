@@ -215,7 +215,8 @@ export async function listMikrotikMonitorRouters(): Promise<MonitorRouterEntry[]
      FROM devices d
      LEFT JOIN device_credentials dc ON dc.device_id = d.id
      WHERE d.device_type IN ('mikrotik_router', 'mikrotik_switch')
-        OR d.monitoring_protocol IN ('routeros_api', 'routeros_api_ssl', 'snmp_v2c', 'snmp_v3')
+        OR d.monitoring_protocol IN ('routeros_api', 'routeros_api_ssl')
+        OR LOWER(COALESCE(d.vendor, '')) LIKE '%mikrotik%'
      ORDER BY d.id ASC`
   );
 
@@ -235,7 +236,7 @@ export async function listMikrotikMonitorRouters(): Promise<MonitorRouterEntry[]
     `SELECT r.*, rc.username, rc.encrypted_password
      FROM routers r
      LEFT JOIN router_credentials rc ON rc.router_id = r.id
-     WHERE r.is_active = 1
+     WHERE COALESCE(r.is_active, 1) = 1
      ORDER BY r.is_default DESC, r.id ASC`
   );
 
@@ -271,9 +272,14 @@ export async function listMikrotikMonitorRouters(): Promise<MonitorRouterEntry[]
     const existing = byHostPort.get(key);
     if (existing) {
       existing.billingRouterId = r.id;
-      if (!existing.encryptedPassword && r.encrypted_password) {
-        existing.encryptedPassword = r.encrypted_password;
+      const existingIsApi =
+        existing.protocol === 'routeros_api' || existing.protocol === 'routeros_api_ssl';
+      if (!existingIsApi || (!existing.encryptedPassword && r.encrypted_password)) {
+        existing.protocol = r.use_tls ? 'routeros_api_ssl' : 'routeros_api';
+        existing.useTls = Boolean(r.use_tls);
+        existing.apiPort = apiPort;
         existing.username = r.username || existing.username;
+        existing.encryptedPassword = r.encrypted_password || existing.encryptedPassword;
       }
       continue;
     }

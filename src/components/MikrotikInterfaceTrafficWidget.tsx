@@ -176,14 +176,24 @@ export function MikrotikInterfaceTrafficWidget({
     return () => document.removeEventListener('visibilitychange', onVis);
   }, []);
 
-  const { data: routersData, isLoading: loadingRouters } = useQuery({
+  const {
+    data: routersData,
+    isLoading: loadingRouters,
+    isFetching: fetchingRouters,
+    refetch: refetchRouters,
+  } = useQuery({
     queryKey: ['mikrotik-monitor-routers'],
     queryFn: () =>
-      apiFetch<{ routers: MonitorRouterEntry[] }>('/api/monitoring/mikrotik-interfaces/routers'),
+      apiFetch<MonitorRouterEntry[] | { routers: MonitorRouterEntry[] }>(
+        '/api/monitoring/mikrotik-interfaces/routers'
+      ),
     refetchInterval: tabVisible ? 30000 : false,
   });
 
-  const routers = routersData?.routers || [];
+  const routers = useMemo(
+    () => (Array.isArray(routersData) ? routersData : routersData?.routers || []),
+    [routersData]
+  );
 
   const activeRouterKey = useMemo(() => {
     if (routers.length === 0) return '';
@@ -258,6 +268,7 @@ export function MikrotikInterfaceTrafficWidget({
   };
 
   const handleManualRefresh = () => {
+    void refetchRouters();
     if (!activeRouterKey) return;
     void apiFetch(
       `/api/monitoring/mikrotik-interfaces?routerKey=${encodeURIComponent(
@@ -292,7 +303,9 @@ export function MikrotikInterfaceTrafficWidget({
   );
   const resolvedStatus = trafficData?.status || currentSlot?.status || 'offline';
   const resolvedStatusLabel =
-    trafficData?.statusLabel || currentSlot?.statusLabel || 'Memeriksa...';
+    trafficData?.statusLabel ||
+    currentSlot?.statusLabel ||
+    (!loadingRouters && routers.length === 0 ? 'Belum Terhubung' : 'Memeriksa...');
   const statusStyles = getStatusStyles(resolvedStatus);
 
   const uploadBpsText =
@@ -392,10 +405,10 @@ export function MikrotikInterfaceTrafficWidget({
             variant="secondary"
             size="sm"
             onClick={handleManualRefresh}
-            disabled={!activeRouterKey || fetchingTraffic}
-            title="Perbarui status interface & trafik sekarang"
+            disabled={fetchingRouters || fetchingTraffic}
+            title="Perbarui daftar router, status interface & trafik sekarang"
           >
-            <RefreshCw className={`h-3.5 w-3.5 ${fetchingTraffic ? 'animate-spin' : ''}`} />
+            <RefreshCw className={`h-3.5 w-3.5 ${fetchingRouters || fetchingTraffic ? 'animate-spin' : ''}`} />
             <span>Segarkan</span>
           </Button>
         </div>
