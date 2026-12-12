@@ -38,7 +38,6 @@ function escapeHtml(raw: string): string {
 
 const HOTSPOT_LOGO_URL_PREFIX = '/uploads/hotspot-logos/';
 const SAFE_LOGO_FILENAME_RE = /^logo-\d+-[a-f0-9]+\.(png|jpg|jpeg|webp|gif)$/;
-const SAFE_HEX_COLOR_RE = /^#[0-9a-fA-F]{6}$/;
 
 function getHotspotLogoDir(): string {
   const dir = process.env.HOTSPOT_LOGO_DIR
@@ -131,7 +130,11 @@ interface VoucherPriceColorRule {
 
 function sanitizeHexColor(raw: unknown, fallback: string): string {
   const val = String(raw || '').trim();
-  return SAFE_HEX_COLOR_RE.test(val) ? val : fallback;
+  if (/^#[0-9a-fA-F]{6}$/.test(val)) return val.toUpperCase();
+  if (/^#[0-9a-fA-F]{3}$/.test(val)) {
+    return `#${val[1]}${val[1]}${val[2]}${val[2]}${val[3]}${val[3]}`.toUpperCase();
+  }
+  return fallback;
 }
 
 function sanitizePriceColorRules(input: unknown): VoucherPriceColorRule[] {
@@ -1905,8 +1908,8 @@ router.post('/billing/hotspot/templates', requirePermission('hotspot:design'), a
         b.show_validity === 0 || b.show_validity === false ? 0 : 1,
         b.show_contact === 0 || b.show_contact === false ? 0 : 1,
         b.show_instructions === 0 || b.show_instructions === false ? 0 : 1,
-        String(b.contact_text || 'CS: 0812-0000-0000'),
-        String(b.instructions_text || 'Hubungkan WiFi, lalu masukkan kode atau scan QR.'),
+        b.contact_text !== undefined ? String(b.contact_text) : 'CS: 0812-0000-0000',
+        b.instructions_text !== undefined ? String(b.instructions_text) : 'Hubungkan WiFi, lalu masukkan kode atau scan QR.',
         usePriceColors,
         priceColorsJson,
       ]
@@ -1996,8 +1999,8 @@ router.put('/billing/hotspot/templates/:id', requirePermission('hotspot:design')
         b.show_validity === 0 || b.show_validity === false ? 0 : 1,
         b.show_contact === 0 || b.show_contact === false ? 0 : 1,
         b.show_instructions === 0 || b.show_instructions === false ? 0 : 1,
-        String(b.contact_text || 'CS: 0812-0000-0000'),
-        String(b.instructions_text || 'Hubungkan WiFi, lalu masukkan kode atau scan QR.'),
+        b.contact_text !== undefined ? String(b.contact_text) : 'CS: 0812-0000-0000',
+        b.instructions_text !== undefined ? String(b.instructions_text) : 'Hubungkan WiFi, lalu masukkan kode atau scan QR.',
         usePriceColors,
         priceColorsJson,
         id,

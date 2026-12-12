@@ -1,10 +1,24 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Check, Download, Image as ImageIcon, Palette, Plus, Printer, Save, Sparkles, Trash2, Upload } from 'lucide-react';
+import {
+  AlertCircle,
+  Check,
+  Download,
+  Image as ImageIcon,
+  Palette,
+  Plus,
+  Printer,
+  RotateCcw,
+  Save,
+  Sparkles,
+  Trash2,
+  Upload,
+} from 'lucide-react';
 import { apiFetch } from '../../../lib/api';
 import {
   Button,
   ConfirmDialog,
+  ErrorState,
   Input,
   Panel,
   Select,
@@ -85,8 +99,60 @@ function normalizeTemplateForDraft(tpl: HotspotTemplateItem): HotspotTemplateIte
     logo_url: tpl.logo_url || '',
     border_color: tpl.border_color || '#D8B4FE',
     use_price_colors: tpl.use_price_colors === 0 ? 0 : 1,
-    price_colors: parsePriceColorRules(tpl),
+    price_colors: parsePriceColorRules(tpl).map((r) => ({ ...r })),
   };
+}
+
+function buildComparableSnapshot(tpl: HotspotTemplateItem | null): string {
+  if (!tpl) return '';
+  const norm = normalizeTemplateForDraft(tpl);
+  return JSON.stringify({
+    name: norm.name,
+    business_name: norm.business_name,
+    voucher_title: norm.voucher_title,
+    is_default: norm.is_default ? 1 : 0,
+    logo_url: norm.logo_url || '',
+    logo_data_url: norm.logo_data_url || '',
+    primary_color: norm.primary_color,
+    secondary_color: norm.secondary_color,
+    background_color: norm.background_color,
+    border_color: norm.border_color,
+    text_color: norm.text_color,
+    paper_size: norm.paper_size,
+    custom_paper_width_mm: Number(norm.custom_paper_width_mm || 210),
+    custom_paper_height_mm: Number(norm.custom_paper_height_mm || 297),
+    voucher_width_mm: Number(norm.voucher_width_mm || 62),
+    voucher_height_mm: Number(norm.voucher_height_mm || 36),
+    columns_count: Number(norm.columns_count || 3),
+    rows_count: Number(norm.rows_count || 7),
+    gap_mm: Number(norm.gap_mm ?? 3),
+    vouchers_per_page: Number(norm.vouchers_per_page || 21),
+    border_width: Number(norm.border_width ?? 1),
+    border_radius: Number(norm.border_radius ?? 8),
+    font_family: norm.font_family,
+    font_size_px: Number(norm.font_size_px || 10),
+    logo_position: norm.logo_position,
+    qr_position: norm.qr_position,
+    show_username: norm.show_username ? 1 : 0,
+    show_password: norm.show_password ? 1 : 0,
+    show_profile: norm.show_profile ? 1 : 0,
+    show_price: norm.show_price ? 1 : 0,
+    show_validity: norm.show_validity ? 1 : 0,
+    show_contact: norm.show_contact ? 1 : 0,
+    show_instructions: norm.show_instructions ? 1 : 0,
+    contact_text: norm.contact_text ?? '',
+    instructions_text: norm.instructions_text ?? '',
+    use_price_colors: norm.use_price_colors === 0 ? 0 : 1,
+    price_colors: (norm.price_colors || []).map((r) => ({
+      price: Number(r.price || 0),
+      label: r.label || '',
+      primary_color: r.primary_color,
+      secondary_color: r.secondary_color,
+      background_color: r.background_color,
+      border_color: r.border_color,
+      text_color: r.text_color,
+    })),
+  });
 }
 
 export function HotspotDesignerView() {
@@ -95,10 +161,11 @@ export function HotspotDesignerView() {
   const canDesign = useHasPermission('hotspot:design');
   const logoInputRef = useRef<HTMLInputElement | null>(null);
 
-  const { data: templates = [] } = useQuery({
+  const templatesQuery = useQuery({
     queryKey: ['billing', 'hotspot', 'templates'],
     queryFn: () => apiFetch<HotspotTemplateItem[]>('/api/billing/hotspot/templates'),
   });
+  const templates = templatesQuery.data ?? [];
 
   const [selectedId, setSelectedId] = useState<number>(0);
   const [draft, setDraft] = useState<HotspotTemplateItem | null>(null);
@@ -119,6 +186,16 @@ export function HotspotDesignerView() {
     setDraft(normalizeTemplateForDraft(tpl));
   };
 
+  const savedSelectedTemplate = useMemo(
+    () => templates.find((t) => t.id === draft?.id) || null,
+    [templates, draft?.id]
+  );
+
+  const isDirty = useMemo(() => {
+    if (!draft || !savedSelectedTemplate) return false;
+    return buildComparableSnapshot(draft) !== buildComparableSnapshot(savedSelectedTemplate);
+  }, [draft, savedSelectedTemplate]);
+
   const saveMut = useMutation({
     mutationFn: (tpl: HotspotTemplateItem) =>
       apiFetch<HotspotTemplateItem>(`/api/billing/hotspot/templates/${tpl.id}`, {
@@ -130,8 +207,16 @@ export function HotspotDesignerView() {
         }),
       }),
     onSuccess: (updated) => {
+      const norm = normalizeTemplateForDraft(updated);
+      setDraft(norm);
+      qc.setQueryData<HotspotTemplateItem[]>(['billing', 'hotspot', 'templates'], (old) => {
+        if (!Array.isArray(old)) return [norm];
+        return old.map((t) => {
+          if (t.id === norm.id) return norm;
+          return norm.is_default ? { ...t, is_default: 0 } : t;
+        });
+      });
       toast({ tone: 'success', title: 'Desain Voucher Disimpan', message: `Desain '${updated.name}' berhasil disimpan permanen.` });
-      setDraft(normalizeTemplateForDraft(updated));
       void qc.invalidateQueries({ queryKey: ['billing', 'hotspot', 'templates'] });
     },
     onError: (err) => toast({ tone: 'error', title: 'Gagal Menyimpan Desain', message: (err as Error).message }),
@@ -150,9 +235,13 @@ export function HotspotDesignerView() {
         }),
       }),
     onSuccess: (created) => {
+      const norm = normalizeTemplateForDraft(created);
+      setSelectedId(norm.id);
+      setDraft(norm);
+      qc.setQueryData<HotspotTemplateItem[]>(['billing', 'hotspot', 'templates'], (old) =>
+        Array.isArray(old) ? [...old, norm] : [norm]
+      );
       toast({ tone: 'success', title: 'Template Baru Dibuat', message: `Template '${created.name}' ditambahkan.` });
-      setSelectedId(created.id);
-      setDraft(normalizeTemplateForDraft(created));
       void qc.invalidateQueries({ queryKey: ['billing', 'hotspot', 'templates'] });
     },
     onError: (err) => toast({ tone: 'error', title: 'Gagal Membuat Template', message: (err as Error).message }),
@@ -160,7 +249,10 @@ export function HotspotDesignerView() {
 
   const deleteMut = useMutation({
     mutationFn: (id: number) => apiFetch(`/api/billing/hotspot/templates/${id}`, { method: 'DELETE' }),
-    onSuccess: () => {
+    onSuccess: (_res, id) => {
+      qc.setQueryData<HotspotTemplateItem[]>(['billing', 'hotspot', 'templates'], (old) =>
+        Array.isArray(old) ? old.filter((t) => t.id !== id) : []
+      );
       toast({ tone: 'success', title: 'Template Dihapus' });
       setDeleteConfirm(false);
       setSelectedId(0);
@@ -179,7 +271,7 @@ export function HotspotDesignerView() {
           apply_to_empty: true,
         }),
       }),
-    onSuccess: (res) => {
+    onSuccess: (res, vars) => {
       setDraft((prev) =>
         prev
           ? {
@@ -189,6 +281,22 @@ export function HotspotDesignerView() {
               logo_position: prev.logo_position === 'hidden' ? 'left' : prev.logo_position,
             }
           : prev
+      );
+      qc.setQueryData<HotspotTemplateItem[]>(['billing', 'hotspot', 'templates'], (old) =>
+        Array.isArray(old)
+          ? old.map((t) =>
+              t.id === vars.templateId
+                ? {
+                    ...t,
+                    logo_url: res.logo_url,
+                    logo_data_url: '',
+                    logo_position: t.logo_position === 'hidden' ? 'left' : t.logo_position,
+                  }
+                : !t.logo_url && !t.logo_data_url
+                  ? { ...t, logo_url: res.logo_url }
+                  : t
+            )
+          : old
       );
       toast({
         tone: 'success',
@@ -215,11 +323,40 @@ export function HotspotDesignerView() {
             }
           : prev
       );
+      qc.setQueryData<HotspotTemplateItem[]>(['billing', 'hotspot', 'templates'], (old) =>
+        Array.isArray(old)
+          ? old.map((t) => (t.id === updated.id ? { ...t, logo_url: updated.logo_url || '', logo_data_url: '' } : t))
+          : old
+      );
       toast({ tone: 'success', title: 'Logo Dihapus', message: 'Logo usaha berhasil dihapus dari template.' });
       void qc.invalidateQueries({ queryKey: ['billing', 'hotspot', 'templates'] });
     },
     onError: (err) => toast({ tone: 'error', title: 'Gagal Menghapus Logo', message: (err as Error).message }),
   });
+
+  const handleSave = () => {
+    if (!draft) return;
+    if (!canDesign) {
+      toast({
+        tone: 'warning',
+        title: 'Akses Terbatas',
+        message: 'Akun Anda tidak memiliki izin untuk mengubah desain voucher.',
+      });
+      return;
+    }
+    if (!draft.name.trim()) {
+      toast({ tone: 'error', title: 'Nama Template Wajib Diisi', message: 'Masukkan nama template sebelum menyimpan.' });
+      return;
+    }
+    saveMut.mutate(draft);
+  };
+
+  const handleReset = () => {
+    if (savedSelectedTemplate) {
+      setDraft(normalizeTemplateForDraft(savedSelectedTemplate));
+      toast({ tone: 'info', title: 'Perubahan Dibatalkan', message: 'Pengaturan dikembalikan ke versi terakhir yang tersimpan.' });
+    }
+  };
 
   const handleLogoUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -352,7 +489,27 @@ export function HotspotDesignerView() {
     setDraft({ ...draft, price_colors: next });
   };
 
+  if (templatesQuery.isError) {
+    return (
+      <ErrorState
+        title="Gagal Memuat Template Desain Voucher"
+        message={templatesQuery.error instanceof Error ? templatesQuery.error.message : 'Terjadi kesalahan saat mengambil data template.'}
+        onRetry={() => void templatesQuery.refetch()}
+      />
+    );
+  }
+
   if (!draft) {
+    if (!templatesQuery.isLoading && templates.length === 0) {
+      return (
+        <Panel className="p-8 text-center space-y-3">
+          <p className="text-xs text-[#766B83]">Belum ada template desain voucher tersedia.</p>
+          <Button variant="secondary" size="sm" onClick={() => void templatesQuery.refetch()}>
+            Muat Ulang Template
+          </Button>
+        </Panel>
+      );
+    }
     return <Panel className="p-8 text-center text-xs text-[#766B83]">Memuat template desain voucher...</Panel>;
   }
 
@@ -373,6 +530,7 @@ export function HotspotDesignerView() {
 
         <div className="flex flex-wrap items-center gap-2">
           <Button
+            type="button"
             variant="secondary"
             size="sm"
             onClick={() => void exportVouchersToPdf(previewVouchers, draft, null, `preview-${draft.preset_key}.pdf`)}
@@ -381,6 +539,7 @@ export function HotspotDesignerView() {
             Unduh PDF Preview
           </Button>
           <Button
+            type="button"
             variant="secondary"
             size="sm"
             onClick={() => void printVouchersViaIframe(previewVouchers, draft, null)}
@@ -388,20 +547,37 @@ export function HotspotDesignerView() {
             <Printer className="h-3.5 w-3.5" />
             Cetak Preview
           </Button>
-          {canDesign && (
-            <>
-              <Button variant="secondary" size="sm" onClick={() => createMut.mutate(draft)} disabled={createMut.isPending}>
-                <Plus className="h-3.5 w-3.5" />
-                Duplikat Baru
-              </Button>
-              <Button variant="primary" size="sm" onClick={() => saveMut.mutate(draft)} disabled={saveMut.isPending}>
-                <Save className="h-3.5 w-3.5" />
-                {saveMut.isPending ? 'Menyimpan...' : 'Simpan Desain'}
-              </Button>
-            </>
-          )}
+          <Button
+            type="button"
+            variant="secondary"
+            size="sm"
+            onClick={() => createMut.mutate(draft)}
+            disabled={!canDesign || createMut.isPending}
+            title={!canDesign ? 'Membutuhkan izin Desain Voucher' : undefined}
+          >
+            <Plus className="h-3.5 w-3.5" />
+            Duplikat Baru
+          </Button>
+          <Button
+            type="button"
+            variant="primary"
+            size="sm"
+            onClick={handleSave}
+            disabled={!canDesign || saveMut.isPending}
+            title={!canDesign ? 'Membutuhkan izin Desain Voucher' : undefined}
+          >
+            <Save className="h-3.5 w-3.5" />
+            {saveMut.isPending ? 'Menyimpan...' : 'Simpan Desain'}
+          </Button>
         </div>
       </div>
+
+      {!canDesign && (
+        <div className="rounded-xl border border-amber-200 dark:border-amber-800/60 bg-amber-50 dark:bg-amber-950/30 px-4 py-2.5 text-xs text-amber-800 dark:text-amber-300 flex items-center gap-2">
+          <AlertCircle className="h-4 w-4 shrink-0" />
+          <span>Mode hanya lihat: akun Anda belum memiliki izin untuk mengubah atau menyimpan desain voucher.</span>
+        </div>
+      )}
 
       {/* Template Switcher Bar */}
       <Panel className="p-3 flex flex-wrap items-center gap-2">
@@ -429,27 +605,49 @@ export function HotspotDesignerView() {
         })}
       </Panel>
 
-      <div className="grid grid-cols-1 xl:grid-cols-12 gap-4">
-        {/* Editor Controls */}
-        <Panel className="xl:col-span-5 p-5 space-y-4 text-xs max-h-[78vh] overflow-y-auto">
-          <div className="flex items-center justify-between">
-            <h3 className="text-sm font-semibold">Konfigurasi Visual &amp; Kertas</h3>
-            {canDesign && templates.length > 1 && (
-              <Button variant="ghost" size="sm" onClick={() => setDeleteConfirm(true)} className="text-[#DC2626]">
-                <Trash2 className="h-3.5 w-3.5" /> Hapus
-              </Button>
-            )}
-          </div>
+      <div className="grid grid-cols-1 xl:grid-cols-12 gap-4 items-start">
+        {/* Editor Controls with Pinned Bottom Save Bar */}
+        <Panel className="xl:col-span-5 flex flex-col xl:max-h-[80vh] overflow-hidden text-xs">
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              handleSave();
+            }}
+            className="flex flex-col flex-1 min-h-0"
+          >
+            <div className="px-5 py-3.5 border-b border-[#E9E2F0] dark:border-[#2B223D] flex items-center justify-between gap-2 shrink-0">
+              <div className="flex items-center gap-2 min-w-0">
+                <h3 className="text-sm font-semibold truncate">Konfigurasi Visual &amp; Kertas</h3>
+                {isDirty ? (
+                  <span className="inline-flex items-center gap-1 text-[11px] font-medium text-[#D97706] dark:text-amber-400 whitespace-nowrap">
+                    <span className="h-1.5 w-1.5 rounded-full bg-[#F59E0B]" />
+                    Belum disimpan
+                  </span>
+                ) : (
+                  <span className="inline-flex items-center gap-1 text-[11px] font-medium text-[#16A34A] dark:text-emerald-400 whitespace-nowrap">
+                    <span className="h-1.5 w-1.5 rounded-full bg-[#16A34A]" />
+                    Tersimpan
+                  </span>
+                )}
+              </div>
+              {canDesign && templates.length > 1 && (
+                <Button type="button" variant="ghost" size="sm" onClick={() => setDeleteConfirm(true)} className="text-[#DC2626]">
+                  <Trash2 className="h-3.5 w-3.5" /> Hapus
+                </Button>
+              )}
+            </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-            <div>
-              <label className="block font-medium mb-1">Nama Template</label>
-              <Input value={draft.name} onChange={(e) => setDraft({ ...draft, name: e.target.value })} />
-            </div>
-            <div>
-              <label className="block font-medium mb-1">Nama Usaha / WiFi</label>
-              <Input value={draft.business_name} onChange={(e) => setDraft({ ...draft, business_name: e.target.value })} />
-            </div>
+            <div className="p-5 space-y-4 overflow-y-auto flex-1 min-h-0">
+              <fieldset disabled={!canDesign} className="space-y-4 disabled:opacity-75">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div>
+                    <label className="block font-medium mb-1">Nama Template</label>
+                    <Input value={draft.name} onChange={(e) => setDraft({ ...draft, name: e.target.value })} />
+                  </div>
+                  <div>
+                    <label className="block font-medium mb-1">Nama Usaha / WiFi</label>
+                    <Input value={draft.business_name} onChange={(e) => setDraft({ ...draft, business_name: e.target.value })} />
+                  </div>
 
             <div className="sm:col-span-2">
               <label className="block font-medium mb-1">Judul Kartu Voucher</label>
@@ -929,6 +1127,34 @@ export function HotspotDesignerView() {
               <span className="font-medium">Jadikan Template Default saat Cetak Voucher</span>
             </label>
           </div>
+              </fieldset>
+            </div>
+
+            {/* Pinned Bottom Save Bar */}
+            <div className="px-5 py-3.5 border-t border-[#E9E2F0] dark:border-[#2B223D] bg-[#FAF8FC] dark:bg-[#140F20] flex flex-wrap items-center justify-between gap-2 shrink-0">
+              <span className="text-[11px] text-[#766B83] dark:text-[#9D8FB5]">
+                {isDirty ? 'Ada perubahan yang belum disimpan' : 'Semua perubahan tersimpan'}
+              </span>
+              <div className="flex items-center gap-2">
+                {isDirty && canDesign && (
+                  <Button type="button" variant="ghost" size="sm" onClick={handleReset} disabled={saveMut.isPending}>
+                    <RotateCcw className="h-3.5 w-3.5" />
+                    Reset
+                  </Button>
+                )}
+                <Button
+                  type="submit"
+                  variant="primary"
+                  size="sm"
+                  disabled={!canDesign || saveMut.isPending}
+                  title={!canDesign ? 'Membutuhkan izin Desain Voucher' : undefined}
+                >
+                  <Save className="h-3.5 w-3.5" />
+                  {saveMut.isPending ? 'Menyimpan...' : 'Simpan Desain'}
+                </Button>
+              </div>
+            </div>
+          </form>
         </Panel>
 
         {/* Live Preview Canvas */}
