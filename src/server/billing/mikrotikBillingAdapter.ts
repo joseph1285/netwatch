@@ -1,3 +1,4 @@
+import net from 'node:net';
 import { db } from '../db/index.ts';
 import { decryptSecret, isValidTargetHost } from '../crypto.ts';
 import {
@@ -17,6 +18,9 @@ export interface RouterConfigRow {
   isolir_pppoe_profile: string;
   isolir_hotspot_profile: string;
   isolir_address_list: string;
+  bypass_address_list?: string;
+  static_isolir_method?: string;
+  isolir_billing_hosts?: string;
   isolir_method: string;
   is_default: number | boolean;
   is_active: number | boolean;
@@ -619,12 +623,412 @@ async function withRetry<T>(fn: () => Promise<T>, maxAttempts = 2): Promise<T> {
   throw lastErr;
 }
 
+const MANAGED_FIREWALL_PREFIX = 'NETWATCH-AUTO-ISOLIR:';
+const BILLING_ALLOW_LIST_NAME = 'NETWATCH-BILLING-ALLOW';
+
+export function normalizeAndValidateStaticIp(rawIp: string): {
+  valid: boolean;
+  ip: string;
+  family: 'ipv4' | 'ipv6';
+  error?: string;
+} {
+  const trimmed = String(rawIp || '').trim();
+  if (!trimmed) {
+    return { valid: false, ip: '', family: 'ipv4', error: 'IP Address statis pelanggan belum diisi.' };
+  }
+
+  let ipPart = trimmed;
+  if (trimmed.includes('/')) {
+    const [addr, prefixStr, extra] = trimmed.split('/');
+    if (extra !== undefined) {
+      return { valid: false, ip: '', family: 'ipv4', error: `Format IP Static '${trimmed}' tidak valid.` };
+    }
+    const ver = net.isIP(addr);
+    const prefix = Number(prefixStr);
+    if (ver === 4 && prefix === 32) {
+      ipPart = addr;
+    } else if (ver === 6 && prefix === 128) {
+      ipPart = addr;
+    } else {
+      return {
+        valid: false,
+        ip: '',
+        family: ver === 6 ? 'ipv6' : 'ipv4',
+        error: `IP Static '${trimmed}' harus berupa IP host tunggal (tanpa subnet lebar seperti /24 agar tidak mengisolir pelanggan lain).`,
+      };
+    }
+  }
+
+  const familyNum = net.isIP(ipPart);
+  if (familyNum === 0) {
+    return { valid: false, ip: '', family: 'ipv4', error: `Format IP Static '${trimmed}' tidak valid.` };
+  }
+
+  if (familyNum === 4) {
+    const octets = ipPart.split('.').map(Number);
+    if (
+      ipPart === '0.0.0.0' ||
+      ipPart === '255.255.255.255' ||
+      octets[0] === 127 ||
+      (octets[0] >= 224 && octets[0] <= 239)
+    ) {
+      return {
+        valid: false,
+        ip: '',
+        family: 'ipv4',
+        error: `IP '${ipPart}' adalah IP loopback/broadcast/multicast dan tidak dapat diisolir.`,
+      };
+    }
+    return { valid: true, ip: ipPart, family: 'ipv4' };
+  }
+
+  const lower = ipPart.toLowerCase();
+  if (lower === '::' || lower === '::1' || lower.startsWith('ff')) {
+    return {
+      valid: false,
+      ip: '',
+      family: 'ipv6',
+      error: `IP IPv6 '${ipPart}' adalah IP loopback/multicast/unspecified dan tidak dapat diisolir.`,
+    };
+  }
+  return { valid: true, ip: ipPart, family: 'ipv6' };
+}
+
+function parseBillingAllowHosts(raw: string): Array<{ entry: string; family: 'ipv4' | 'ipv6' }> {
+  const tokens = String(raw || '')
+    .split(/[\s,;]+/)
+    .map((t) => t.trim())
+    .filter(Boolean);
+
+  const out: Array<{ entry: string; family: 'ipv4' | 'ipv6' }> = [];
+  const seen = new Set<string>();
+  for (const token of tokens) {
+    if (seen.has(token)) continue;
+    if (token.includes('/')) {
+      const [addr, pfxStr, extra] = token.split('/');
+      if (extra !== undefined) continue;
+      const ver = net.isIP(addr);
+      const pfx = Number(pfxStr);
+      if (!Number.isInteger(pfx)) continue;
+      if (ver === 4 && pfx >= 8 && pfx <= 32) {
+        seen.add(token);
+        out.push({ entry: token, family: 'ipv4' });
+      } else if (ver === 6 && pfx >= 32 && pfx <= 128) {
+        seen.add(token);
+        out.push({ entry: token, family: 'ipv6' });
+      }
+    } else {
+      const ver = net.isIP(token);
+      if (ver === 4 || ver === 6) {
+        seen.add(token);
+        out.push({ entry: token, family: ver === 6 ? 'ipv6' : 'ipv4' });
+      }
+    }
+  }
+  return out;
+}
+
+interface FirewallSyncSummary {
+  isolirList: string;
+  bypassList: string;
+  ipv4RulesCreated: number;
+  ipv4RulesVerified: number;
+  ipv6Enabled: boolean;
+  ipv6RulesVerified: number;
+  ipv6ActiveAddresses: number;
+  billingHostsSynced: number;
+}
+
+async function syncAddressListSet(
+  client: RouterOsApiClient,
+  basePath: '/ip/firewall/address-list' | '/ipv6/firewall/address-list',
+  listName: string,
+  desiredEntries: string[],
+  commentTag: string
+): Promise<void> {
+  const existing = await client.command([`${basePath}/print`, `?list=${listName}`]).catch(() => []);
+  const managed = existing.filter((e) => (e.comment || '').startsWith(MANAGED_FIREWALL_PREFIX));
+  const desiredSet = new Set(desiredEntries);
+
+  for (const row of managed) {
+    const addr = (row.address || '').trim();
+    if (!desiredSet.has(addr) && row['.id']) {
+      await client.command([`${basePath}/remove`, `=.id=${row['.id']}`]).catch(() => {});
+    }
+  }
+
+  const currentAddrs = new Set(existing.map((e) => (e.address || '').trim()));
+  for (const entry of desiredEntries) {
+    if (!currentAddrs.has(entry)) {
+      await client.command([
+        `${basePath}/add`,
+        `=list=${listName}`,
+        `=address=${entry}`,
+        `=comment=${commentTag}`,
+      ]);
+    }
+  }
+}
+
+async function ensureFilterRulesForFamily(
+  client: RouterOsApiClient,
+  family: 'ipv4' | 'ipv6',
+  isolirList: string,
+  bypassList: string,
+  hasBillingAllowEntries: boolean
+): Promise<{ created: number; verified: number }> {
+  const filterPath = family === 'ipv6' ? '/ipv6/firewall/filter' : '/ip/firewall/filter';
+  const tagPrefix = family === 'ipv6' ? `${MANAGED_FIREWALL_PREFIX}V6-` : MANAGED_FIREWALL_PREFIX;
+
+  const desiredSpecs: Array<{
+    comment: string;
+    attrs: Record<string, string>;
+  }> = [
+    {
+      comment: `${tagPrefix}BYPASS`,
+      attrs: {
+        chain: 'forward',
+        'src-address-list': bypassList,
+        action: 'accept',
+      },
+    },
+    {
+      comment: `${tagPrefix}DNS-UDP`,
+      attrs: {
+        chain: 'forward',
+        'src-address-list': isolirList,
+        protocol: 'udp',
+        'dst-port': '53',
+        action: 'accept',
+      },
+    },
+    {
+      comment: `${tagPrefix}DNS-TCP`,
+      attrs: {
+        chain: 'forward',
+        'src-address-list': isolirList,
+        protocol: 'tcp',
+        'dst-port': '53',
+        action: 'accept',
+      },
+    },
+  ];
+
+  if (hasBillingAllowEntries) {
+    desiredSpecs.push({
+      comment: `${tagPrefix}BILLING-ALLOW`,
+      attrs: {
+        chain: 'forward',
+        'src-address-list': isolirList,
+        'dst-address-list': BILLING_ALLOW_LIST_NAME,
+        action: 'accept',
+      },
+    });
+  }
+
+  desiredSpecs.push({
+    comment: `${tagPrefix}DROP-FORWARD`,
+    attrs: {
+      chain: 'forward',
+      'src-address-list': isolirList,
+      action: 'drop',
+    },
+  });
+
+  const existingAll = await client.command([`${filterPath}/print`]);
+  const desiredComments = new Set(desiredSpecs.map((d) => d.comment));
+  const managedRows = existingAll.filter((r) => (r.comment || '').startsWith(tagPrefix));
+  const adminForwardRows = existingAll.filter(
+    (r) => !(r.comment || '').startsWith(MANAGED_FIREWALL_PREFIX) && (r.chain || '') === 'forward'
+  );
+  const firstAdminForwardId = adminForwardRows[0]?.['.id'] || '';
+
+  // Remove stale or duplicate app-managed rules ONLY (never touch administrator rules!)
+  const seenComment = new Set<string>();
+  for (const row of managedRows) {
+    const c = row.comment || '';
+    if (!row['.id']) continue;
+    if (!desiredComments.has(c) || seenComment.has(c)) {
+      await client.command([`${filterPath}/remove`, `=.id=${row['.id']}`]);
+      continue;
+    }
+    seenComment.add(c);
+  }
+
+  const afterClean = await client.command([`${filterPath}/print`]);
+  const byComment = new Map<string, Record<string, string>>();
+  for (const r of afterClean) {
+    if ((r.comment || '').startsWith(tagPrefix)) {
+      byComment.set(r.comment, r);
+    }
+  }
+
+  let created = 0;
+  for (const spec of desiredSpecs) {
+    const cur = byComment.get(spec.comment);
+    if (!cur) {
+      const cmdWords = [
+        `${filterPath}/add`,
+        ...Object.entries(spec.attrs).map(([k, v]) => `=${k}=${v}`),
+        `=comment=${spec.comment}`,
+        '=disabled=no',
+      ];
+      if (firstAdminForwardId) {
+        cmdWords.push(`=place-before=${firstAdminForwardId}`);
+      }
+      await client.command(cmdWords);
+      created++;
+    } else if (cur['.id']) {
+      // Keep list names and enabled state synchronized if admin updated Address List names in settings
+      const needsUpdate =
+        cur.disabled === 'true' ||
+        cur.disabled === 'yes' ||
+        Object.entries(spec.attrs).some(([k, v]) => (cur[k] || '') !== v);
+      if (needsUpdate) {
+        await client.command([
+          `${filterPath}/set`,
+          `=.id=${cur['.id']}`,
+          ...Object.entries(spec.attrs).map(([k, v]) => `=${k}=${v}`),
+          '=disabled=no',
+        ]);
+      }
+    }
+  }
+
+  const finalRows = await client.command([`${filterPath}/print`]);
+  const verified = finalRows.filter(
+    (r) => desiredComments.has(r.comment || '') && r.disabled !== 'true' && r.disabled !== 'yes'
+  ).length;
+
+  return { created, verified };
+}
+
+async function ensureStaticIsolirFirewallRules(
+  client: RouterOsApiClient,
+  router: RouterConfigRow
+): Promise<FirewallSyncSummary> {
+  const isolirList = (router.isolir_address_list || 'ISOLIR-STATIC').trim() || 'ISOLIR-STATIC';
+  const bypassList = (router.bypass_address_list || 'BYPASS-ISOLIR').trim() || 'BYPASS-ISOLIR';
+  const billingHosts = parseBillingAllowHosts(router.isolir_billing_hosts || '');
+  const v4Hosts = billingHosts.filter((h) => h.family === 'ipv4').map((h) => h.entry);
+  const v6Hosts = billingHosts.filter((h) => h.family === 'ipv6').map((h) => h.entry);
+
+  await syncAddressListSet(
+    client,
+    '/ip/firewall/address-list',
+    BILLING_ALLOW_LIST_NAME,
+    v4Hosts,
+    `${MANAGED_FIREWALL_PREFIX}BILLING-HOST`
+  );
+
+  const v4Res = await ensureFilterRulesForFamily(client, 'ipv4', isolirList, bypassList, v4Hosts.length > 0);
+
+  let ipv6Enabled = false;
+  let ipv6RulesVerified = 0;
+  let ipv6ActiveAddresses = 0;
+  try {
+    const v6Addrs = await client.command(['/ipv6/address/print']);
+    ipv6Enabled = true;
+    ipv6ActiveAddresses = v6Addrs.filter((a) => a.disabled !== 'true' && a.disabled !== 'yes').length;
+    await syncAddressListSet(
+      client,
+      '/ipv6/firewall/address-list',
+      BILLING_ALLOW_LIST_NAME,
+      v6Hosts,
+      `${MANAGED_FIREWALL_PREFIX}BILLING-HOST`
+    );
+    const v6Res = await ensureFilterRulesForFamily(client, 'ipv6', isolirList, bypassList, v6Hosts.length > 0);
+    ipv6RulesVerified = v6Res.verified;
+  } catch {
+    // RouterOS has IPv6 package disabled or unavailable — IPv6 bypass is not possible
+    ipv6Enabled = false;
+  }
+
+  return {
+    isolirList,
+    bypassList,
+    ipv4RulesCreated: v4Res.created,
+    ipv4RulesVerified: v4Res.verified,
+    ipv6Enabled,
+    ipv6RulesVerified,
+    ipv6ActiveAddresses,
+    billingHostsSynced: billingHosts.length,
+  };
+}
+
+async function clearActiveConnectionsForIp(
+  client: RouterOsApiClient,
+  ip: string,
+  family: 'ipv4' | 'ipv6'
+): Promise<number> {
+  const connPath = family === 'ipv6' ? '/ipv6/firewall/connection' : '/ip/firewall/connection';
+  const matchesIp = (val: string | undefined): boolean => {
+    const v = (val || '').trim();
+    if (!v) return false;
+    if (family === 'ipv6') {
+      return v === ip || v.startsWith(`[${ip}]:`) || v.startsWith(`${ip}:`);
+    }
+    return v === ip || v.startsWith(`${ip}:`);
+  };
+
+  let removed = 0;
+  try {
+    const conns = await client.command([`${connPath}/print`]);
+    for (const c of conns) {
+      if (c['.id'] && (matchesIp(c['src-address']) || matchesIp(c['dst-address']))) {
+        await client.command([`${connPath}/remove`, `=.id=${c['.id']}`]).catch(() => {});
+        removed++;
+      }
+    }
+  } catch (err) {
+    console.warn('[MikroTik Static Isolir] Warning clearing active connections:', err);
+  }
+  return removed;
+}
+
+export async function syncRouterStaticIsolirFirewall(routerId: number): Promise<{
+  ok: boolean;
+  routerId: number;
+  routerName: string;
+  summary?: FirewallSyncSummary;
+  error?: string;
+}> {
+  const router = await getRouterWithCreds(routerId);
+  if (!router) {
+    return { ok: false, routerId, routerName: '', error: 'Router MikroTik tidak ditemukan' };
+  }
+  const password = router.encrypted_password ? decryptSecret(router.encrypted_password) : '';
+  let client: RouterOsApiClient | null = null;
+  try {
+    const conn = await connectRouterClient({
+      host: router.host,
+      apiPort: router.api_port || (router.use_tls ? 8729 : 8728),
+      useTls: Boolean(router.use_tls),
+      username: router.username || 'admin',
+      password,
+    });
+    client = conn.client;
+    const summary = await ensureStaticIsolirFirewallRules(client, router);
+    return { ok: true, routerId: router.id, routerName: router.name, summary };
+  } catch (err) {
+    return {
+      ok: false,
+      routerId: router.id,
+      routerName: router.name,
+      error: err instanceof Error ? err.message : 'Gagal menerapkan rule firewall IP Static di MikroTik',
+    };
+  } finally {
+    client?.close();
+  }
+}
+
 export async function executeMikrotikIsolation(params: {
   action: 'isolate' | 'unisolate';
   routerId: number;
   serviceType: 'pppoe' | 'hotspot' | 'static_ip';
   pppoeUsername: string;
   ipAddress: string;
+  customerId?: number;
   normalProfileOverride?: string;
   isolirProfileOverride?: string;
 }): Promise<IsolationExecResult> {
@@ -805,49 +1209,153 @@ export async function executeMikrotikIsolation(params: {
           }
         }
 
-        // static_ip via firewall address-list
-        if (!params.ipAddress) {
-          throw Object.assign(new Error('IP Address statis pelanggan belum diisi.'), { nonRetryable: true });
+        // static_ip via MikroTik Firewall Address List (IPv4 & IPv6)
+        const ipCheck = normalizeAndValidateStaticIp(params.ipAddress);
+        if (!ipCheck.valid) {
+          throw Object.assign(new Error(ipCheck.error || 'IP Address statis pelanggan tidak valid.'), {
+            nonRetryable: true,
+          });
         }
-        const listName = router.isolir_address_list || 'ISOLIR_PELANGGAN';
+        const cleanIp = ipCheck.ip;
+        const listName = (router.isolir_address_list || 'ISOLIR-STATIC').trim() || 'ISOLIR-STATIC';
+        const addrListPath = ipCheck.family === 'ipv6' ? '/ipv6/firewall/address-list' : '/ip/firewall/address-list';
+        const addedAddressIds: string[] = [];
+
         if (params.action === 'isolate') {
-          const existing = await client
-            .command(['/ip/firewall/address-list/print', `?list=${listName}`, `?address=${params.ipAddress}`])
+          let fwSummary: FirewallSyncSummary | null = null;
+          try {
+            fwSummary = await ensureStaticIsolirFirewallRules(client, router);
+          } catch (fwErr) {
+            throw new Error(
+              `Gagal memastikan rule firewall isolir di router ${router.name}: ${
+                fwErr instanceof Error ? fwErr.message : String(fwErr)
+              }`
+            );
+          }
+
+          if (ipCheck.family === 'ipv6' && !fwSummary.ipv6Enabled) {
+            throw Object.assign(
+              new Error(`Router ${router.name} tidak mengaktifkan paket IPv6 untuk mengisolir IP '${cleanIp}'.`),
+              { nonRetryable: true }
+            );
+          }
+
+          const matchesListEntry = (e: Record<string, string>) => {
+            const eList = (e.list || '').trim();
+            const eAddr = (e.address || '').trim();
+            const addrNorm = eAddr.endsWith('/32') ? eAddr.slice(0, -3) : eAddr.endsWith('/128') ? eAddr.slice(0, -4) : eAddr;
+            return eList === listName && addrNorm === cleanIp;
+          };
+
+          const existingRaw = await client
+            .command([`${addrListPath}/print`, `?list=${listName}`, `?address=${cleanIp}`])
             .catch(() => []);
+          const existing = existingRaw.filter(matchesListEntry);
+
           if (existing.length === 0) {
             await client.command([
-              '/ip/firewall/address-list/add',
+              `${addrListPath}/add`,
               `=list=${listName}`,
-              `=address=${params.ipAddress}`,
-              `=comment=KHALIFA-ISOLIR:${params.pppoeUsername || params.ipAddress}`,
+              `=address=${cleanIp}`,
+              `=comment=NETWATCH-ISOLIR-STATIC:cust=${params.customerId || 0}:ip=${cleanIp}`,
             ]);
+          } else {
+            // Idempotent & anti-duplicate: enable first entry and remove any extra duplicates for same list + IP
+            const first = existing[0];
+            if (first['.id'] && (first.disabled === 'true' || first.disabled === 'yes')) {
+              await client.command([`${addrListPath}/set`, `=.id=${first['.id']}`, '=disabled=no']);
+            }
+            for (const dup of existing.slice(1)) {
+              if (dup['.id']) {
+                await client.command([`${addrListPath}/remove`, `=.id=${dup['.id']}`]).catch(() => {});
+              }
+            }
           }
+
+          // Verify entry is present & enabled on MikroTik
+          const verifiedRaw = await client.command([
+            `${addrListPath}/print`,
+            `?list=${listName}`,
+            `?address=${cleanIp}`,
+          ]);
+          const verifiedEntries = verifiedRaw.filter(matchesListEntry);
+          const activeVerified = verifiedEntries.filter((e) => e.disabled !== 'true' && e.disabled !== 'yes');
+          if (activeVerified.length === 0) {
+            for (const entry of verifiedEntries) {
+              if (entry['.id']) addedAddressIds.push(entry['.id']);
+            }
+            if (addedAddressIds.length > 0 && existing.length === 0) {
+              for (const aid of addedAddressIds) {
+                await client.command([`${addrListPath}/remove`, `=.id=${aid}`]).catch(() => {});
+              }
+            }
+            throw new Error(
+              `Verifikasi gagal: IP '${cleanIp}' tidak ditemukan aktif pada Address List '${listName}' di router ${router.name}.`
+            );
+          }
+
+          // Terminate active tracked connections so isolated customer cannot bypass via existing sessions
+          const droppedConns = await clearActiveConnectionsForIp(client, cleanIp, ipCheck.family);
+          const ipv6Note =
+            ipCheck.family === 'ipv4'
+              ? fwSummary.ipv6Enabled
+                ? ` IPv6 dievaluasi aktif (${fwSummary.ipv6RulesVerified} rule IPv6 siap, ${fwSummary.ipv6ActiveAddresses} prefix/alamat IPv6 router).`
+                : ' IPv6 router nonaktif (tidak ada celah IPv6).'
+              : ' Address List IPv6 aktif.';
+
           return {
             ok: true,
-            method: 'static_address_list',
+            method: 'firewall_address_list',
             rolledBack: false,
             previousProfile: 'active',
             targetProfile: listName,
-            pppoeUsername: params.pppoeUsername || params.ipAddress,
-            details: `IP ${params.ipAddress} ditambahkan ke address-list '${listName}' di router ${router.name}.`,
+            pppoeUsername: params.pppoeUsername || cleanIp,
+            details: `IP Static ${cleanIp} (${ipCheck.family.toUpperCase()}) ditambahkan & terverifikasi di Address List '${listName}' (bypass: '${fwSummary.bypassList}', rule firewall terverifikasi: ${fwSummary.ipv4RulesVerified}) pada router ${router.name}. Koneksi aktif diputus: ${droppedConns}.${ipv6Note}`,
           };
         } else {
-          const existing = await client
-            .command(['/ip/firewall/address-list/print', `?list=${listName}`, `?address=${params.ipAddress}`])
-            .catch(() => []);
+          const matchesListEntry = (e: Record<string, string>) => {
+            const eList = (e.list || '').trim();
+            const eAddr = (e.address || '').trim();
+            const addrNorm = eAddr.endsWith('/32') ? eAddr.slice(0, -3) : eAddr.endsWith('/128') ? eAddr.slice(0, -4) : eAddr;
+            return eList === listName && addrNorm === cleanIp;
+          };
+
+          const existingRaw = await client.command([
+            `${addrListPath}/print`,
+            `?list=${listName}`,
+            `?address=${cleanIp}`,
+          ]);
+          const existing = existingRaw.filter(matchesListEntry);
+          let removedCount = 0;
           for (const entry of existing) {
             if (entry['.id']) {
-              await client.command(['/ip/firewall/address-list/remove', `=.id=${entry['.id']}`]);
+              await client.command([`${addrListPath}/remove`, `=.id=${entry['.id']}`]);
+              removedCount++;
             }
           }
+
+          // Verify IP is no longer present in ISOLIR-STATIC
+          const remainingRaw = await client.command([
+            `${addrListPath}/print`,
+            `?list=${listName}`,
+            `?address=${cleanIp}`,
+          ]);
+          const remaining = remainingRaw.filter(matchesListEntry);
+          if (remaining.length > 0) {
+            throw new Error(
+              `Verifikasi gagal: IP '${cleanIp}' masih terdaftar (${remaining.length}) di Address List '${listName}' pada router ${router.name}.`
+            );
+          }
+
+          const clearedConns = await clearActiveConnectionsForIp(client, cleanIp, ipCheck.family);
           return {
             ok: true,
-            method: 'static_address_list',
+            method: 'firewall_address_list',
             rolledBack: false,
             previousProfile: listName,
             targetProfile: 'active',
-            pppoeUsername: params.pppoeUsername || params.ipAddress,
-            details: `IP ${params.ipAddress} dihapus dari address-list '${listName}' di router ${router.name}.`,
+            pppoeUsername: params.pppoeUsername || cleanIp,
+            details: `IP Static ${cleanIp} berhasil dihapus (${removedCount} entri) & terverifikasi bersih dari Address List '${listName}' pada router ${router.name}. Sesi koneksi disegarkan (${clearedConns}).`,
           };
         }
       } catch (innerErr) {
@@ -874,11 +1382,19 @@ export async function executeMikrotikIsolation(params: {
     const rolledBack = Boolean((err as { rolledBack?: boolean })?.rolledBack);
     return {
       ok: false,
-      method: params.serviceType === 'static_ip' ? 'static_address_list' : params.serviceType === 'hotspot' ? 'hotspot_disable' : 'pppoe_profile',
+      method:
+        params.serviceType === 'static_ip'
+          ? 'firewall_address_list'
+          : params.serviceType === 'hotspot'
+            ? 'hotspot_disable'
+            : 'pppoe_profile',
       rolledBack,
       previousProfile: capturedPrevProfile,
-      targetProfile: desiredProfile,
-      pppoeUsername: params.pppoeUsername || '',
+      targetProfile:
+        params.serviceType === 'static_ip'
+          ? (router.isolir_address_list || 'ISOLIR-STATIC').trim()
+          : desiredProfile,
+      pppoeUsername: params.pppoeUsername || params.ipAddress || '',
       details: err instanceof Error ? err.message : 'Eksekusi isolir MikroTik gagal',
     };
   }

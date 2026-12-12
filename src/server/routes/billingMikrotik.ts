@@ -6,6 +6,7 @@ import {
   fetchRouterLiveSessions,
   fetchRouterPppoeProfiles,
   syncPppoeUsersFromRouter,
+  syncRouterStaticIsolirFirewall,
   testMikrotikRouterConnection,
 } from '../billing/mikrotikBillingAdapter.ts';
 import { isolateCustomerNow, runAutoIsolirCycle, tryAutoUnisolateCustomer } from '../billing/billingEngine.ts';
@@ -58,8 +59,9 @@ router.post('/billing/routers', requirePermission('devices:write'), async (req: 
       `INSERT INTO routers (
         name, host, api_port, use_tls, router_type, normal_pppoe_profile,
         isolir_pppoe_profile, isolir_hotspot_profile, isolir_address_list,
+        bypass_address_list, static_isolir_method, isolir_billing_hosts,
         isolir_method, is_default, is_active
-      ) VALUES ($1, $2, $3, $4, 'mikrotik_ros7', $5, $6, $7, $8, $9, $10, 1)`,
+      ) VALUES ($1, $2, $3, $4, 'mikrotik_ros7', $5, $6, $7, $8, $9, $10, $11, $12, $13, 1)`,
       [
         name,
         host,
@@ -68,7 +70,10 @@ router.post('/billing/routers', requirePermission('devices:write'), async (req: 
         String(b.normal_pppoe_profile || 'default').trim(),
         String(b.isolir_pppoe_profile || 'ISOLIR').trim(),
         String(b.isolir_hotspot_profile || 'ISOLIR-HOTSPOT').trim(),
-        String(b.isolir_address_list || 'ISOLIR_PELANGGAN').trim(),
+        String(b.isolir_address_list || 'ISOLIR-STATIC').trim(),
+        String(b.bypass_address_list || 'BYPASS-ISOLIR').trim(),
+        String(b.static_isolir_method || 'firewall_address_list').trim(),
+        String(b.isolir_billing_hosts || '').trim(),
         String(b.isolir_method || 'pppoe_profile').trim(),
         b.is_default ? 1 : 0,
       ]
@@ -107,9 +112,10 @@ router.put('/billing/routers/:id', requirePermission('devices:write'), async (re
       `UPDATE routers SET
         name = $1, host = $2, api_port = $3, use_tls = $4,
         normal_pppoe_profile = $5, isolir_pppoe_profile = $6, isolir_hotspot_profile = $7,
-        isolir_address_list = $8, isolir_method = $9, is_default = $10, is_active = $11,
+        isolir_address_list = $8, bypass_address_list = $9, static_isolir_method = $10,
+        isolir_billing_hosts = $11, isolir_method = $12, is_default = $13, is_active = $14,
         updated_at = CURRENT_TIMESTAMP
-       WHERE id = $12`,
+       WHERE id = $15`,
       [
         String(b.name || '').trim(),
         host,
@@ -118,7 +124,10 @@ router.put('/billing/routers/:id', requirePermission('devices:write'), async (re
         String(b.normal_pppoe_profile || 'default').trim(),
         String(b.isolir_pppoe_profile || 'ISOLIR').trim(),
         String(b.isolir_hotspot_profile || 'ISOLIR-HOTSPOT').trim(),
-        String(b.isolir_address_list || 'ISOLIR_PELANGGAN').trim(),
+        String(b.isolir_address_list || 'ISOLIR-STATIC').trim(),
+        String(b.bypass_address_list || 'BYPASS-ISOLIR').trim(),
+        String(b.static_isolir_method || 'firewall_address_list').trim(),
+        String(b.isolir_billing_hosts || '').trim(),
         String(b.isolir_method || 'pppoe_profile').trim(),
         b.is_default ? 1 : 0,
         b.is_active === false || b.is_active === 0 ? 0 : 1,
@@ -367,6 +376,10 @@ router.put('/billing/isolir/profiles', requirePermission('settings:manage'), asy
   const routerId = Number(b.router_id || 0);
   const normalProfile = String(b.normal_pppoe_profile || 'default').trim();
   const isolirProfile = String(b.isolir_pppoe_profile || '').trim();
+  const isolirAddressList = String(b.isolir_address_list || 'ISOLIR-STATIC').trim() || 'ISOLIR-STATIC';
+  const bypassAddressList = String(b.bypass_address_list || 'BYPASS-ISOLIR').trim() || 'BYPASS-ISOLIR';
+  const isolirBillingHosts = String(b.isolir_billing_hosts || '').trim();
+  const staticIsolirMethod = String(b.static_isolir_method || 'firewall_address_list').trim() || 'firewall_address_list';
 
   if (!routerId || !Number.isInteger(routerId)) {
     res.status(400).json({ error: 'Router MikroTik wajib dipilih' });
@@ -387,9 +400,21 @@ router.put('/billing/isolir/profiles', requirePermission('settings:manage'), asy
     `UPDATE routers
      SET normal_pppoe_profile = $1,
          isolir_pppoe_profile = $2,
+         isolir_address_list = $3,
+         bypass_address_list = $4,
+         static_isolir_method = $5,
+         isolir_billing_hosts = $6,
          updated_at = CURRENT_TIMESTAMP
-     WHERE id = $3`,
-    [normalProfile || 'default', isolirProfile, routerId]
+     WHERE id = $7`,
+    [
+      normalProfile || 'default',
+      isolirProfile,
+      isolirAddressList,
+      bypassAddressList,
+      staticIsolirMethod,
+      isolirBillingHosts,
+      routerId,
+    ]
   );
 
   await writeAuditLog(
@@ -397,7 +422,7 @@ router.put('/billing/isolir/profiles', requirePermission('settings:manage'), asy
     'UPDATE_ISOLIR_PROFILES',
     'router',
     routerId,
-    `Pengaturan profil PPPoE isolir router ${existing.name}: Normal='${normalProfile || 'default'}', Isolir='${isolirProfile}'`
+    `Pengaturan isolir router ${existing.name}: PPPoE(Normal='${normalProfile || 'default'}', Isolir='${isolirProfile}'), Static(List='${isolirAddressList}', Bypass='${bypassAddressList}')`
   );
 
   res.json({
@@ -405,7 +430,30 @@ router.put('/billing/isolir/profiles', requirePermission('settings:manage'), asy
     router_id: routerId,
     normal_pppoe_profile: normalProfile || 'default',
     isolir_pppoe_profile: isolirProfile,
+    isolir_address_list: isolirAddressList,
+    bypass_address_list: bypassAddressList,
+    static_isolir_method: staticIsolirMethod,
+    isolir_billing_hosts: isolirBillingHosts,
   });
+});
+
+router.post('/billing/routers/:id/ensure-static-firewall', requirePermission('settings:manage'), async (req: AuthenticatedRequest, res) => {
+  const id = Number(req.params.id);
+  if (!Number.isInteger(id) || id <= 0) {
+    res.status(400).json({ ok: false, error: 'ID router tidak valid' });
+    return;
+  }
+  const result = await syncRouterStaticIsolirFirewall(id);
+  if (result.ok && result.summary) {
+    await writeAuditLog(
+      req,
+      'SYNC_STATIC_ISOLIR_FIREWALL',
+      'router',
+      id,
+      `Terapkan rule firewall isolir IP Static (${result.summary.isolirList} / bypass ${result.summary.bypassList}, IPv4 verified: ${result.summary.ipv4RulesVerified}, IPv6: ${result.summary.ipv6Enabled ? `verified ${result.summary.ipv6RulesVerified}` : 'disabled'})`
+    );
+  }
+  res.json(result);
 });
 
 router.get('/billing/isolir/logs', requirePermission('billing:read'), async (req, res) => {
@@ -414,6 +462,8 @@ router.get('/billing/isolir/logs', requirePermission('billing:read'), async (req
     `SELECT il.*,
             c.customer_code,
             c.full_name as customer_name,
+            COALESCE(NULLIF(il.service_type, ''), cs.service_type, 'pppoe') as service_type,
+            COALESCE(NULLIF(il.ip_address, ''), cs.ip_address, '') as ip_address,
             COALESCE(NULLIF(il.pppoe_username, ''), cs.pppoe_username, '') as pppoe_username,
             r.name as router_name
      FROM isolation_logs il

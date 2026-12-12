@@ -535,6 +535,8 @@ export function CustomersPackagesView({
           method: string;
           trigger_type: string;
           status: string;
+          service_type?: string;
+          ip_address?: string;
           pppoe_username?: string;
           previous_profile?: string;
           target_profile?: string;
@@ -1215,12 +1217,19 @@ export function CustomersPackagesView({
                 />
               </div>
               <div>
-                <label className="block mb-1 font-semibold">IP Address</label>
+                <label className="block mb-1 font-semibold">
+                  IP Address {custForm.service_type === 'static_ip' ? '(Wajib Valid untuk Isolir IP Static)' : '(Opsional)'}
+                </label>
                 <Input
                   value={custForm.ip_address}
                   onChange={(e) => setCustForm({ ...custForm, ip_address: e.target.value })}
                   placeholder="10.20.30.40"
                 />
+                {custForm.service_type === 'static_ip' && (
+                  <p className="mt-1 text-[11px] text-[#766B83] dark:text-slate-400">
+                    Gunakan alamat IP host tunggal (IPv4/IPv6), mis. <span className="font-mono">10.20.30.40</span>. Isolir otomatis memakai Firewall Address List MikroTik.
+                  </p>
+                )}
               </div>
               <div>
                 <label className="block mb-1 font-semibold">MAC Address</label>
@@ -1475,7 +1484,16 @@ export function CustomersPackagesView({
                 <h3 className="text-sm font-semibold mb-2 text-[#241B32] dark:text-slate-100">Layanan MikroTik &amp; RADIUS</h3>
                 <div><span className="text-[#766B83] dark:text-slate-400">Paket:</span> <span className="font-semibold">{cust.package_name || '-'}</span></div>
                 <div><span className="text-[#766B83] dark:text-slate-400">Harga Tagihan:</span> <span className="font-mono font-semibold">{formatRupiah(cust.price_override ?? cust.package_price ?? 0)}</span></div>
-                <div><span className="text-[#766B83] dark:text-slate-400">Tipe Layanan:</span> <span className="uppercase font-mono">{cust.service_type}</span></div>
+                <div>
+                  <span className="text-[#766B83] dark:text-slate-400">Tipe Koneksi &amp; Metode Isolir:</span>{' '}
+                  <span className="font-mono font-semibold">
+                    {cust.service_type === 'static_ip'
+                      ? 'IP Static (Firewall Address List)'
+                      : cust.service_type === 'hotspot'
+                        ? 'Hotspot'
+                        : 'PPPoE (PPP Profile)'}
+                  </span>
+                </div>
                 <div><span className="text-[#766B83] dark:text-slate-400">Username PPPoE:</span> <span className="font-mono">{cust.pppoe_username || '-'}</span></div>
                 <div className="flex items-center gap-2">
                   <span className="text-[#766B83] dark:text-slate-400">Password PPPoE:</span>
@@ -1602,7 +1620,14 @@ export function CustomersPackagesView({
                     <div key={il.id} className="border-b border-[#F1ECF7] dark:border-[#2C2240] pb-2">
                       <div className="flex items-center justify-between font-semibold">
                         <span>
-                          {il.action === 'isolate' ? 'Isolir' : 'Buka Isolir'} ({il.trigger_type})
+                          {il.action === 'isolate' ? 'Isolir' : 'Buka Isolir'} ({il.trigger_type}) ·{' '}
+                          <span className="font-mono font-normal text-[#766B83] dark:text-slate-400">
+                            {il.method === 'firewall_address_list' || il.method === 'static_address_list'
+                              ? 'Firewall Address List'
+                              : il.method === 'pppoe_profile'
+                                ? 'PPP Profile'
+                                : il.method}
+                          </span>
                           {(il.previous_profile || il.target_profile) && (
                             <span className="font-mono font-normal text-[#766B83] dark:text-slate-400 ml-1.5">
                               [{il.previous_profile || '-'} → {il.target_profile || '-'}]
@@ -1614,6 +1639,7 @@ export function CustomersPackagesView({
                       <div className="text-[#766B83] dark:text-slate-400 mt-0.5">{il.reason}</div>
                       <div className="text-[11px] text-[#766B83] dark:text-slate-400 font-mono">
                         {il.router_name ? `${il.router_name} · ` : ''}
+                        {il.ip_address ? `IP ${il.ip_address} · ` : ''}
                         {il.details} · {il.executed_at}
                       </div>
                     </div>
@@ -1777,7 +1803,7 @@ export function CustomersPackagesView({
               <tr className="border-b border-[#E9E2F0] dark:border-[#2C2240] bg-[#FAF8FD] dark:bg-[#1E1730] text-[#766B83] dark:text-slate-400">
                 <th className="px-4 py-3 text-left font-semibold">Pelanggan</th>
                 <th className="px-4 py-3 text-left font-semibold">Wilayah &amp; Kontak</th>
-                <th className="px-4 py-3 text-left font-semibold">Paket &amp; PPPoE</th>
+                <th className="px-4 py-3 text-left font-semibold">Paket, Koneksi &amp; Router</th>
                 <th className="px-4 py-3 text-right font-semibold">Tunggakan</th>
                 <th className="px-4 py-3 text-left font-semibold">Status</th>
                 <th className="px-4 py-3 text-right font-semibold">Aksi</th>
@@ -1804,9 +1830,19 @@ export function CustomersPackagesView({
                     </div>
                   </td>
                   <td className="px-4 py-3">
-                    <div className="font-medium">{c.package_name || '-'}</div>
-                    <div className="text-[11px] text-[#766B83] dark:text-slate-400 font-mono flex items-center gap-1">
-                      <Wifi className="h-3 w-3 text-[#9333EA]" /> {c.pppoe_username || '-'} {c.ip_address ? `(${c.ip_address})` : ''}
+                    <div className="flex items-center gap-1.5 flex-wrap">
+                      <span className="font-medium">{c.package_name || '-'}</span>
+                      <span className="px-1.5 py-0.5 rounded bg-[#FAF8FD] dark:bg-[#231A38] border border-[#E9E2F0] dark:border-[#34284E] font-mono text-[10px]">
+                        {c.service_type === 'static_ip' ? 'IP Static' : c.service_type === 'hotspot' ? 'Hotspot' : 'PPPoE'}
+                      </span>
+                    </div>
+                    <div className="text-[11px] text-[#766B83] dark:text-slate-400 font-mono flex items-center gap-1 flex-wrap">
+                      <Wifi className="h-3 w-3 text-[#9333EA]" />
+                      {c.service_type === 'static_ip'
+                        ? `IP: ${c.ip_address || '-'}`
+                        : `${c.pppoe_username || '-'}${c.ip_address ? ` (${c.ip_address})` : ''}`}
+                      {' · '}
+                      <span>{c.router_name || 'Router Default'}</span>
                     </div>
                   </td>
                   <td className="px-4 py-3 text-right font-mono tabular-nums font-semibold">
@@ -1894,9 +1930,11 @@ export function CustomersPackagesView({
                   )}
                 </div>
               </div>
-              <div className="flex items-center justify-between pt-1">
+              <div className="flex items-center justify-between pt-1 gap-2">
                 <span className="font-mono text-[11px] text-[#766B83] dark:text-slate-400">
-                  PPPoE: {c.pppoe_username || '-'}
+                  {c.service_type === 'static_ip'
+                    ? `IP Static: ${c.ip_address || '-'} · ${c.router_name || 'Router Default'}`
+                    : `PPPoE: ${c.pppoe_username || '-'}${c.ip_address ? ` (${c.ip_address})` : ''} · ${c.router_name || 'Router Default'}`}
                 </span>
                 <div className="flex items-center gap-1">
                   <Button variant="secondary" size="sm" onClick={() => openCustomerDetail(c.id)}>

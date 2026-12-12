@@ -39,7 +39,7 @@ export function initBillingSqliteTables(sqliteDb: DatabaseSync): void {
       normal_pppoe_profile TEXT NOT NULL DEFAULT 'default',
       isolir_pppoe_profile TEXT NOT NULL DEFAULT 'ISOLIR',
       isolir_hotspot_profile TEXT NOT NULL DEFAULT 'ISOLIR-HOTSPOT',
-      isolir_address_list TEXT NOT NULL DEFAULT 'ISOLIR_PELANGGAN',
+      isolir_address_list TEXT NOT NULL DEFAULT 'ISOLIR-STATIC',
       isolir_method TEXT NOT NULL DEFAULT 'pppoe_profile',
       is_default INTEGER NOT NULL DEFAULT 0,
       is_active INTEGER NOT NULL DEFAULT 1,
@@ -572,6 +572,11 @@ export function initBillingSqliteTables(sqliteDb: DatabaseSync): void {
   ensureCol('isolation_logs', 'pppoe_username', "TEXT NOT NULL DEFAULT ''");
   ensureCol('isolation_logs', 'previous_profile', "TEXT NOT NULL DEFAULT ''");
   ensureCol('isolation_logs', 'target_profile', "TEXT NOT NULL DEFAULT ''");
+  ensureCol('isolation_logs', 'service_type', "TEXT NOT NULL DEFAULT ''");
+  ensureCol('isolation_logs', 'ip_address', "TEXT NOT NULL DEFAULT ''");
+  ensureCol('routers', 'bypass_address_list', "TEXT NOT NULL DEFAULT 'BYPASS-ISOLIR'");
+  ensureCol('routers', 'static_isolir_method', "TEXT NOT NULL DEFAULT 'firewall_address_list'");
+  ensureCol('routers', 'isolir_billing_hosts', "TEXT NOT NULL DEFAULT ''");
   sqliteDb.exec('CREATE INDEX IF NOT EXISTS idx_wa_messages_idempotency ON whatsapp_messages(idempotency_key);');
   sqliteDb.exec('CREATE INDEX IF NOT EXISTS idx_wa_messages_payment ON whatsapp_messages(payment_id);');
 

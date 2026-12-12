@@ -70,7 +70,10 @@ interface RouterRow {
   isolir_pppoe_profile: string;
   isolir_hotspot_profile: string;
   isolir_address_list: string;
+  bypass_address_list?: string;
   isolir_method: string;
+  static_isolir_method?: string;
+  isolir_billing_hosts?: string;
   is_default: number | boolean;
   status: string;
   identity: string;
@@ -361,8 +364,11 @@ export function BillingSettingsSuiteView({ section }: { section: SettingsSection
     normal_pppoe_profile: 'default',
     isolir_pppoe_profile: 'ISOLIR',
     isolir_hotspot_profile: 'ISOLIR-HOTSPOT',
-    isolir_address_list: 'ISOLIR_PELANGGAN',
+    isolir_address_list: 'ISOLIR-STATIC',
+    bypass_address_list: 'BYPASS-ISOLIR',
     isolir_method: 'pppoe_profile',
+    static_isolir_method: 'firewall_address_list',
+    isolir_billing_hosts: '',
     is_default: true,
   });
   const [routerTestRes, setRouterTestRes] = useState<string>('');
@@ -519,7 +525,12 @@ export function BillingSettingsSuiteView({ section }: { section: SettingsSection
   const [isolirProfileForm, setIsolirProfileForm] = useState({
     normal_pppoe_profile: 'default',
     isolir_pppoe_profile: 'ISOLIR',
+    isolir_address_list: 'ISOLIR-STATIC',
+    bypass_address_list: 'BYPASS-ISOLIR',
+    static_isolir_method: 'firewall_address_list',
+    isolir_billing_hosts: '',
   });
+  const [firewallEnsureStatus, setFirewallEnsureStatus] = useState<string>('');
 
   useEffect(() => {
     if (section === 'isolir' && routers.length > 0) {
@@ -538,9 +549,22 @@ export function BillingSettingsSuiteView({ section }: { section: SettingsSection
       setIsolirProfileForm({
         normal_pppoe_profile: activeIsolirRouter.normal_pppoe_profile || 'default',
         isolir_pppoe_profile: activeIsolirRouter.isolir_pppoe_profile || '',
+        isolir_address_list: activeIsolirRouter.isolir_address_list || 'ISOLIR-STATIC',
+        bypass_address_list: activeIsolirRouter.bypass_address_list || 'BYPASS-ISOLIR',
+        static_isolir_method: activeIsolirRouter.static_isolir_method || 'firewall_address_list',
+        isolir_billing_hosts: activeIsolirRouter.isolir_billing_hosts || '',
       });
+      setFirewallEnsureStatus('');
     }
-  }, [activeIsolirRouter?.id, activeIsolirRouter?.normal_pppoe_profile, activeIsolirRouter?.isolir_pppoe_profile]);
+  }, [
+    activeIsolirRouter?.id,
+    activeIsolirRouter?.normal_pppoe_profile,
+    activeIsolirRouter?.isolir_pppoe_profile,
+    activeIsolirRouter?.isolir_address_list,
+    activeIsolirRouter?.bypass_address_list,
+    activeIsolirRouter?.static_isolir_method,
+    activeIsolirRouter?.isolir_billing_hosts,
+  ]);
 
   const {
     data: pppProfilesData,
@@ -563,19 +587,33 @@ export function BillingSettingsSuiteView({ section }: { section: SettingsSection
   });
 
   const saveIsolirProfilesMutation = useMutation({
-    mutationFn: (payload: { router_id: number; normal_pppoe_profile: string; isolir_pppoe_profile: string }) =>
-      apiFetch<{ ok: boolean; router_id: number; normal_pppoe_profile: string; isolir_pppoe_profile: string }>(
-        '/api/billing/isolir/profiles',
-        {
-          method: 'PUT',
-          body: JSON.stringify(payload),
-        }
-      ),
+    mutationFn: (payload: {
+      router_id: number;
+      normal_pppoe_profile: string;
+      isolir_pppoe_profile: string;
+      isolir_address_list: string;
+      bypass_address_list: string;
+      static_isolir_method: string;
+      isolir_billing_hosts: string;
+    }) =>
+      apiFetch<{
+        ok: boolean;
+        router_id: number;
+        normal_pppoe_profile: string;
+        isolir_pppoe_profile: string;
+        isolir_address_list: string;
+        bypass_address_list: string;
+        static_isolir_method: string;
+        isolir_billing_hosts: string;
+      }>('/api/billing/isolir/profiles', {
+        method: 'PUT',
+        body: JSON.stringify(payload),
+      }),
     onSuccess: (res) => {
       setErrorMsg('');
       toast({
-        title: 'Profil PPPoE isolir tersimpan',
-        description: `Normal: ${res.normal_pppoe_profile} · Isolir: ${res.isolir_pppoe_profile}`,
+        title: 'Konfigurasi metode & profil isolir tersimpan',
+        description: `PPPoE Isolir: ${res.isolir_pppoe_profile} · Address-List Static: ${res.isolir_address_list} (Bypass: ${res.bypass_address_list})`,
         variant: 'success',
       });
       void refetchRouters();
@@ -583,7 +621,52 @@ export function BillingSettingsSuiteView({ section }: { section: SettingsSection
     onError: (err) => {
       const msg = err instanceof Error ? err.message : 'Gagal menyimpan konfigurasi profil isolir';
       setErrorMsg(msg);
-      toast({ title: 'Gagal menyimpan profil PPPoE', description: msg, variant: 'error' });
+      toast({ title: 'Gagal menyimpan konfigurasi isolir', description: msg, variant: 'error' });
+    },
+  });
+
+  const ensureStaticFirewallMutation = useMutation({
+    mutationFn: async (routerId: number) => {
+      const res = await apiFetch<{
+        ok: boolean;
+        routerId?: number;
+        routerName?: string;
+        summary?: {
+          isolirList: string;
+          bypassList: string;
+          ipv4RulesCreated: number;
+          ipv4RulesVerified: number;
+          ipv6Enabled: boolean;
+          ipv6RulesVerified: number;
+          ipv6ActiveAddresses: number;
+          billingHostsSynced: number;
+        };
+        error?: string;
+      }>(`/api/billing/routers/${routerId}/ensure-static-firewall`, {
+        method: 'POST',
+        body: JSON.stringify({}),
+      });
+      if (!res.ok || !res.summary) {
+        throw new Error(res.error || 'Gagal menerapkan rule firewall IP Static di MikroTik');
+      }
+      return res;
+    },
+    onSuccess: (res) => {
+      const s = res.summary!;
+      const note = `Rule firewall IP Static aktif di ${res.routerName || 'MikroTik'}: IPv4 ${s.ipv4RulesVerified} rule terverifikasi (${s.isolirList} / bypass ${s.bypassList})${s.ipv6Enabled ? `, IPv6 ${s.ipv6RulesVerified} rule terverifikasi` : ', IPv6 tidak aktif di router'}${s.billingHostsSynced > 0 ? `, ${s.billingHostsSynced} host pembayaran diizinkan` : ''}.`;
+      setErrorMsg('');
+      setFirewallEnsureStatus(note);
+      toast({
+        title: 'Rule firewall IP Static siap di MikroTik',
+        description: note,
+        variant: 'success',
+      });
+    },
+    onError: (err) => {
+      const msg = err instanceof Error ? err.message : 'Gagal menerapkan rule firewall ke MikroTik';
+      setFirewallEnsureStatus('');
+      setErrorMsg(msg);
+      toast({ title: 'Gagal menerapkan firewall IP Static', description: msg, variant: 'error' });
     },
   });
 
@@ -595,6 +678,8 @@ export function BillingSettingsSuiteView({ section }: { section: SettingsSection
           id: number;
           customer_name: string;
           customer_code: string;
+          service_type?: string;
+          ip_address?: string;
           pppoe_username?: string;
           previous_profile?: string;
           target_profile?: string;
@@ -1065,8 +1150,11 @@ export function BillingSettingsSuiteView({ section }: { section: SettingsSection
                 normal_pppoe_profile: 'default',
                 isolir_pppoe_profile: 'ISOLIR',
                 isolir_hotspot_profile: 'ISOLIR-HOTSPOT',
-                isolir_address_list: 'ISOLIR_PELANGGAN',
+                isolir_address_list: 'ISOLIR-STATIC',
+                bypass_address_list: 'BYPASS-ISOLIR',
                 isolir_method: 'pppoe_profile',
+                static_isolir_method: 'firewall_address_list',
+                isolir_billing_hosts: '',
                 is_default: routers.length === 0,
               });
               setRouterTestRes('');
@@ -1101,8 +1189,8 @@ export function BillingSettingsSuiteView({ section }: { section: SettingsSection
               <div className="text-xs grid grid-cols-2 gap-2 border-t border-slate-100 dark:border-slate-800 pt-2">
                 <div>Profil Normal: <span className="font-mono">{r.normal_pppoe_profile}</span></div>
                 <div>Profil Isolir: <span className="font-mono">{r.isolir_pppoe_profile}</span></div>
-                <div>Address-List: <span className="font-mono">{r.isolir_address_list}</span></div>
-                <div>Metode: <span className="font-mono">{r.isolir_method}</span></div>
+                <div>Address-List Static: <span className="font-mono">{r.isolir_address_list || 'ISOLIR-STATIC'}</span></div>
+                <div>Bypass Isolir: <span className="font-mono">{r.bypass_address_list || 'BYPASS-ISOLIR'}</span></div>
               </div>
               {r.last_error && <div className="text-[11px] text-red-500">{r.last_error}</div>}
 
@@ -1154,8 +1242,11 @@ export function BillingSettingsSuiteView({ section }: { section: SettingsSection
                       normal_pppoe_profile: r.normal_pppoe_profile,
                       isolir_pppoe_profile: r.isolir_pppoe_profile,
                       isolir_hotspot_profile: r.isolir_hotspot_profile,
-                      isolir_address_list: r.isolir_address_list,
+                      isolir_address_list: r.isolir_address_list || 'ISOLIR-STATIC',
+                      bypass_address_list: r.bypass_address_list || 'BYPASS-ISOLIR',
                       isolir_method: r.isolir_method,
+                      static_isolir_method: r.static_isolir_method || 'firewall_address_list',
+                      isolir_billing_hosts: r.isolir_billing_hosts || '',
                       is_default: Boolean(r.is_default),
                     });
                     setRouterTestRes('');
@@ -1349,7 +1440,9 @@ export function BillingSettingsSuiteView({ section }: { section: SettingsSection
                 <div><label className="block mb-1 font-medium">Profil PPPoE Normal</label><Input value={routerForm.normal_pppoe_profile} onChange={(e) => setRouterForm({ ...routerForm, normal_pppoe_profile: e.target.value })} /></div>
                 <div><label className="block mb-1 font-medium">Profil PPPoE Isolir</label><Input value={routerForm.isolir_pppoe_profile} onChange={(e) => setRouterForm({ ...routerForm, isolir_pppoe_profile: e.target.value })} /></div>
                 <div><label className="block mb-1 font-medium">Profil Hotspot Isolir</label><Input value={routerForm.isolir_hotspot_profile} onChange={(e) => setRouterForm({ ...routerForm, isolir_hotspot_profile: e.target.value })} /></div>
-                <div><label className="block mb-1 font-medium">Address-List IP Statis</label><Input value={routerForm.isolir_address_list} onChange={(e) => setRouterForm({ ...routerForm, isolir_address_list: e.target.value })} /></div>
+                <div><label className="block mb-1 font-medium">Address-List Isolir Static</label><Input value={routerForm.isolir_address_list} onChange={(e) => setRouterForm({ ...routerForm, isolir_address_list: e.target.value })} placeholder="ISOLIR-STATIC" /></div>
+                <div><label className="block mb-1 font-medium">Address-List Pengecualian (Bypass)</label><Input value={routerForm.bypass_address_list} onChange={(e) => setRouterForm({ ...routerForm, bypass_address_list: e.target.value })} placeholder="BYPASS-ISOLIR" /></div>
+                <div><label className="block mb-1 font-medium">IP/Host Pembayaran Diizinkan (Opsional)</label><Input value={routerForm.isolir_billing_hosts} onChange={(e) => setRouterForm({ ...routerForm, isolir_billing_hosts: e.target.value })} placeholder="103.x.x.10, 192.168.10.2" /></div>
               </div>
               {routerServerInfo?.outboundIp && (
                 <div className="rounded border border-sky-200 dark:border-sky-900 bg-sky-50/70 dark:bg-sky-950/30 p-2.5 text-[11px] text-slate-700 dark:text-slate-300 space-y-1">
@@ -1484,11 +1577,15 @@ export function BillingSettingsSuiteView({ section }: { section: SettingsSection
         if (billForm) {
           await saveBillSettingsMutation.mutateAsync(billForm);
         }
-        if (selectedIsolirRouterId && isolirProfileForm.isolir_pppoe_profile.trim()) {
+        if (selectedIsolirRouterId) {
           await saveIsolirProfilesMutation.mutateAsync({
             router_id: selectedIsolirRouterId,
             normal_pppoe_profile: isolirProfileForm.normal_pppoe_profile.trim() || 'default',
-            isolir_pppoe_profile: isolirProfileForm.isolir_pppoe_profile.trim(),
+            isolir_pppoe_profile: isolirProfileForm.isolir_pppoe_profile.trim() || 'ISOLIR',
+            isolir_address_list: isolirProfileForm.isolir_address_list.trim() || 'ISOLIR-STATIC',
+            bypass_address_list: isolirProfileForm.bypass_address_list.trim() || 'BYPASS-ISOLIR',
+            static_isolir_method: isolirProfileForm.static_isolir_method || 'firewall_address_list',
+            isolir_billing_hosts: isolirProfileForm.isolir_billing_hosts.trim(),
           });
         }
       } catch {
@@ -1502,7 +1599,7 @@ export function BillingSettingsSuiteView({ section }: { section: SettingsSection
           <div>
             <h1 className="text-xl font-bold">Pengaturan &amp; Riwayat Isolir Otomatis</h1>
             <p className="text-xs text-slate-500 mt-0.5">
-              Atur profil PPPoE MikroTik, masa tenggang, jam eksekusi auto-isolir, dan pantau log isolir pelanggan.
+              Kelola metode isolir PPPoE (PPP Profile) dan IP Static (MikroTik Firewall Address List), masa tenggang, jam auto-isolir, dan log eksekusi.
             </p>
           </div>
           <Button
@@ -1540,10 +1637,10 @@ export function BillingSettingsSuiteView({ section }: { section: SettingsSection
             <div>
               <h2 className="text-sm font-semibold flex items-center gap-2">
                 <Router className="h-4 w-4 text-[#9333EA]" />
-                Konfigurasi Profil PPPoE Isolir (MikroTik API)
+                Konfigurasi Metode Isolir MikroTik (PPPoE &amp; IP Static)
               </h2>
               <p className="text-xs text-slate-500 mt-0.5">
-                Profil di bawah digunakan secara sinkron oleh isolir otomatis maupun isolir manual. Profil asli setiap pelanggan tetap disimpan terpisah sebelum diisolir.
+                Pelanggan PPPoE menggunakan pergantian PPP Profile, sedangkan pelanggan IP Static menggunakan Firewall Address List (<span className="font-mono">ISOLIR-STATIC</span>) tanpa mengubah IP/gateway pelanggan.
               </p>
             </div>
             <div className="flex items-center gap-2">
@@ -1661,22 +1758,94 @@ export function BillingSettingsSuiteView({ section }: { section: SettingsSection
                 </div>
               )}
 
-              <div className="flex items-center gap-2 pt-1">
+              <div className="pt-4 mt-2 border-t border-slate-200 dark:border-slate-800 space-y-3">
+                <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
+                  <div>
+                    <div className="text-xs font-semibold">Metode Isolir Pelanggan IP Static (MikroTik Firewall Address List)</div>
+                    <p className="text-[11px] text-slate-500">
+                      Hanya memblokir trafik forward dari <span className="font-mono">{isolirProfileForm.isolir_address_list || 'ISOLIR-STATIC'}</span> sambil tetap mengizinkan DNS, Address List pengecualian, dan host pembayaran. Rule administrator tidak tersentuh.
+                    </p>
+                  </div>
+                  <div className="text-[11px] font-mono px-2.5 py-1 rounded bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300 shrink-0">
+                    PPPoE: PPP Profile · IP Static: Firewall Address List
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
+                  <div>
+                    <label className="block mb-1 font-medium">Metode Isolir IP Static</label>
+                    <Select
+                      value={isolirProfileForm.static_isolir_method}
+                      onChange={(e) => setIsolirProfileForm((prev) => ({ ...prev, static_isolir_method: e.target.value }))}
+                    >
+                      <option value="firewall_address_list">MikroTik Firewall Address List</option>
+                    </Select>
+                  </div>
+                  <div>
+                    <label className="block mb-1 font-medium">Nama Address List Isolir</label>
+                    <Input
+                      value={isolirProfileForm.isolir_address_list}
+                      onChange={(e) => setIsolirProfileForm((prev) => ({ ...prev, isolir_address_list: e.target.value }))}
+                      placeholder="ISOLIR-STATIC"
+                    />
+                  </div>
+                  <div>
+                    <label className="block mb-1 font-medium">Nama Address List Pengecualian</label>
+                    <Input
+                      value={isolirProfileForm.bypass_address_list}
+                      onChange={(e) => setIsolirProfileForm((prev) => ({ ...prev, bypass_address_list: e.target.value }))}
+                      placeholder="BYPASS-ISOLIR"
+                    />
+                  </div>
+                  <div>
+                    <label className="block mb-1 font-medium">IP/CIDR Pembayaran &amp; Info Isolir Diizinkan</label>
+                    <Input
+                      value={isolirProfileForm.isolir_billing_hosts}
+                      onChange={(e) => setIsolirProfileForm((prev) => ({ ...prev, isolir_billing_hosts: e.target.value }))}
+                      placeholder="103.x.x.10, 192.168.10.2"
+                    />
+                  </div>
+                </div>
+
+                {firewallEnsureStatus && (
+                  <div className="rounded-lg border border-emerald-300 bg-emerald-50 dark:bg-emerald-950/30 px-3 py-2 text-xs text-emerald-800 dark:text-emerald-300">
+                    {firewallEnsureStatus}
+                  </div>
+                )}
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2 pt-1">
                 <Button
                   size="sm"
                   variant="secondary"
-                  disabled={!selectedIsolirRouterId || !isolirProfileForm.isolir_pppoe_profile.trim() || saveIsolirProfilesMutation.isPending}
+                  disabled={!selectedIsolirRouterId || saveIsolirProfilesMutation.isPending}
                   onClick={() => {
                     if (!selectedIsolirRouterId) return;
                     saveIsolirProfilesMutation.mutate({
                       router_id: selectedIsolirRouterId,
                       normal_pppoe_profile: isolirProfileForm.normal_pppoe_profile.trim() || 'default',
-                      isolir_pppoe_profile: isolirProfileForm.isolir_pppoe_profile.trim(),
+                      isolir_pppoe_profile: isolirProfileForm.isolir_pppoe_profile.trim() || 'ISOLIR',
+                      isolir_address_list: isolirProfileForm.isolir_address_list.trim() || 'ISOLIR-STATIC',
+                      bypass_address_list: isolirProfileForm.bypass_address_list.trim() || 'BYPASS-ISOLIR',
+                      static_isolir_method: isolirProfileForm.static_isolir_method || 'firewall_address_list',
+                      isolir_billing_hosts: isolirProfileForm.isolir_billing_hosts.trim(),
                     });
                   }}
                 >
                   <Save className="h-3.5 w-3.5" />
-                  {saveIsolirProfilesMutation.isPending ? 'Menyimpan...' : 'Simpan Profil PPPoE'}
+                  {saveIsolirProfilesMutation.isPending ? 'Menyimpan...' : 'Simpan Konfigurasi Router & Isolir'}
+                </Button>
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  disabled={!selectedIsolirRouterId || ensureStaticFirewallMutation.isPending}
+                  onClick={() => {
+                    if (!selectedIsolirRouterId) return;
+                    ensureStaticFirewallMutation.mutate(selectedIsolirRouterId);
+                  }}
+                >
+                  <RefreshCw className={`h-3.5 w-3.5 ${ensureStaticFirewallMutation.isPending ? 'animate-spin' : ''}`} />
+                  {ensureStaticFirewallMutation.isPending ? 'Menyiapkan Rule...' : 'Terapkan / Verifikasi Rule Firewall MikroTik'}
                 </Button>
               </div>
             </>
@@ -1716,42 +1885,70 @@ export function BillingSettingsSuiteView({ section }: { section: SettingsSection
               <thead>
                 <tr className="border-b border-slate-200 dark:border-slate-800 text-slate-500">
                   <th className="p-3 text-left">Waktu</th>
-                  <th className="p-3 text-left">Pelanggan &amp; PPPoE</th>
+                  <th className="p-3 text-left">Pelanggan, Tipe &amp; Target</th>
                   <th className="p-3 text-left">Router</th>
-                  <th className="p-3 text-left">Tindakan</th>
-                  <th className="p-3 text-left">Profil Sebelum → Sesudah</th>
+                  <th className="p-3 text-left">Tindakan &amp; Metode</th>
+                  <th className="p-3 text-left">Perubahan</th>
                   <th className="p-3 text-left">Status</th>
-                  <th className="p-3 text-left">Detail / Error</th>
+                  <th className="p-3 text-left">Detail / Respon MikroTik</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-slate-100 dark:divide-slate-800">
-                {isolirLogs.map((l) => (
-                  <tr key={l.id}>
-                    <td className="p-3 font-mono whitespace-nowrap text-slate-500">{l.executed_at}</td>
-                    <td className="p-3">
-                      <div className="font-medium">{l.customer_name} <span className="font-mono text-slate-500">({l.customer_code})</span></div>
-                      {l.pppoe_username && <div className="font-mono text-[11px] text-slate-500">PPPoE: {l.pppoe_username}</div>}
-                    </td>
-                    <td className="p-3 whitespace-nowrap">{l.router_name || '-'}</td>
-                    <td className="p-3 font-mono whitespace-nowrap">
-                      {l.action === 'isolate' ? 'ISOLIR' : 'BUKA ISOLIR'} ({l.trigger_type === 'auto' ? 'otomatis' : 'manual'})
-                    </td>
-                    <td className="p-3 font-mono whitespace-nowrap">
-                      {l.previous_profile || l.target_profile ? (
-                        <span>{l.previous_profile || '-'} → {l.target_profile || '-'}</span>
-                      ) : (
-                        <span className="text-slate-400">{l.method}</span>
-                      )}
-                    </td>
-                    <td className="p-3"><BillingStatusBadge status={l.status} /></td>
-                    <td className="p-3 max-w-md">
-                      <div>{l.reason}</div>
-                      <div className={`text-[11px] mt-0.5 ${l.status === 'success' ? 'text-slate-500' : 'text-red-600 dark:text-red-400'}`}>
-                        {l.details}
-                      </div>
-                    </td>
-                  </tr>
-                ))}
+                {isolirLogs.map((l) => {
+                  const svcLabel =
+                    l.service_type === 'static_ip'
+                      ? 'IP Static'
+                      : l.service_type === 'hotspot'
+                        ? 'Hotspot'
+                        : l.service_type === 'pppoe'
+                          ? 'PPPoE'
+                          : l.method === 'firewall_address_list' || l.method === 'static_address_list'
+                            ? 'IP Static'
+                            : 'PPPoE';
+                  const methodLabel =
+                    l.method === 'firewall_address_list' || l.method === 'static_address_list'
+                      ? 'Firewall Address List'
+                      : l.method === 'pppoe_profile'
+                        ? 'PPP Profile'
+                        : l.method;
+                  return (
+                    <tr key={l.id}>
+                      <td className="p-3 font-mono whitespace-nowrap text-slate-500">{l.executed_at}</td>
+                      <td className="p-3">
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          <span className="font-medium">{l.customer_name}</span>
+                          <span className="font-mono text-slate-500">({l.customer_code})</span>
+                          <span className="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 font-mono text-[10px]">
+                            {svcLabel}
+                          </span>
+                        </div>
+                        {l.ip_address && <div className="font-mono text-[11px] text-slate-500">IP: {l.ip_address}</div>}
+                        {l.pppoe_username && <div className="font-mono text-[11px] text-slate-500">PPPoE: {l.pppoe_username}</div>}
+                      </td>
+                      <td className="p-3 whitespace-nowrap">{l.router_name || '-'}</td>
+                      <td className="p-3 whitespace-nowrap">
+                        <div className="font-mono">
+                          {l.action === 'isolate' ? 'ISOLIR' : 'BUKA ISOLIR'} ({l.trigger_type === 'auto' ? 'otomatis' : 'manual'})
+                        </div>
+                        <div className="text-[11px] text-slate-500">{methodLabel}</div>
+                      </td>
+                      <td className="p-3 font-mono whitespace-nowrap">
+                        {l.previous_profile || l.target_profile ? (
+                          <span>{l.previous_profile || '-'} → {l.target_profile || '-'}</span>
+                        ) : (
+                          <span className="text-slate-400">{l.method}</span>
+                        )}
+                      </td>
+                      <td className="p-3"><BillingStatusBadge status={l.status} /></td>
+                      <td className="p-3 max-w-md">
+                        <div>{l.reason}</div>
+                        <div className={`text-[11px] mt-0.5 ${l.status === 'success' ? 'text-slate-500' : 'text-red-600 dark:text-red-400'}`}>
+                          {l.details}
+                        </div>
+                      </td>
+                    </tr>
+                  );
+                })}
                 {isolirLogs.length === 0 && (
                   <tr>
                     <td colSpan={7} className="p-6 text-center text-slate-500">

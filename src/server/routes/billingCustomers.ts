@@ -5,6 +5,7 @@ import { decryptSecret, encryptSecret } from '../crypto.ts';
 import { requireAuth, requirePermission, writeAuditLog, type AuthenticatedRequest } from '../middleware/auth.ts';
 import { syncCustomerToRadius } from '../billing/radiusAdapter.ts';
 import { analyzeCustomerImportRows, executeCustomerImport } from '../billing/customerImportEngine.ts';
+import { normalizeAndValidateStaticIp } from '../billing/mikrotikBillingAdapter.ts';
 
 const router = Router();
 router.use(requireAuth);
@@ -173,7 +174,7 @@ router.get('/billing/customers', requirePermission('customers:read'), async (req
     params.push(`%${search}%`);
     const idx = params.length;
     where.push(
-      `(c.full_name ILIKE $${idx} OR c.customer_code ILIKE $${idx} OR c.whatsapp_number ILIKE $${idx} OR c.address ILIKE $${idx} OR COALESCE(cs.pppoe_username, '') ILIKE $${idx})`
+      `(c.full_name ILIKE $${idx} OR c.customer_code ILIKE $${idx} OR c.whatsapp_number ILIKE $${idx} OR c.address ILIKE $${idx} OR COALESCE(cs.pppoe_username, '') ILIKE $${idx} OR COALESCE(cs.ip_address, '') ILIKE $${idx})`
     );
   }
   if (area && area !== 'all') {
@@ -256,7 +257,7 @@ router.get('/billing/customers/export-xlsx', requirePermission('customers:read')
       params.push(`%${search}%`);
       const idx = params.length;
       where.push(
-        `(c.full_name ILIKE $${idx} OR c.customer_code ILIKE $${idx} OR c.whatsapp_number ILIKE $${idx} OR c.address ILIKE $${idx} OR COALESCE(cs.pppoe_username, '') ILIKE $${idx})`
+        `(c.full_name ILIKE $${idx} OR c.customer_code ILIKE $${idx} OR c.whatsapp_number ILIKE $${idx} OR c.address ILIKE $${idx} OR COALESCE(cs.pppoe_username, '') ILIKE $${idx} OR COALESCE(cs.ip_address, '') ILIKE $${idx})`
       );
     }
     if (area && area !== 'all') {
@@ -575,6 +576,17 @@ router.post('/billing/customers', requirePermission('customers:write'), async (r
     return;
   }
 
+  const svcType = ['pppoe', 'hotspot', 'static_ip'].includes(b.service_type) ? b.service_type : 'pppoe';
+  let cleanIpAddress = String(b.ip_address || '').trim();
+  if (svcType === 'static_ip' && cleanIpAddress) {
+    const ipCheck = normalizeAndValidateStaticIp(cleanIpAddress);
+    if (!ipCheck.valid) {
+      res.status(400).json({ error: ipCheck.error || 'IP Static tidak valid' });
+      return;
+    }
+    cleanIpAddress = ipCheck.ip;
+  }
+
   const code = String(b.customer_code || `KHL-${Date.now().toString().slice(-6)}`).trim().toUpperCase();
   const existingCode = await db.queryOne('SELECT id FROM customers WHERE customer_code = $1', [code]);
   if (existingCode) {
@@ -654,11 +666,11 @@ router.post('/billing/customers', requirePermission('customers:write'), async (r
         cid,
         pkgId,
         b.router_id ? Number(b.router_id) : null,
-        ['pppoe', 'hotspot', 'static_ip'].includes(b.service_type) ? b.service_type : 'pppoe',
+        svcType,
         pppoeUsername,
         encPass,
         String(b.mac_address || '').trim(),
-        String(b.ip_address || '').trim(),
+        cleanIpAddress,
         b.price_override !== undefined && b.price_override !== '' && b.price_override !== null
           ? Math.max(0, Math.round(Number(b.price_override)))
           : null,
@@ -726,6 +738,17 @@ router.put('/billing/customers/:id', requirePermission('customers:write'), async
   const optedOutAtVal =
     hasOptInField ? (optInVal === 0 ? new Date().toISOString() : '') : null;
 
+  const svcTypeUpdate = ['pppoe', 'hotspot', 'static_ip'].includes(b.service_type) ? b.service_type : 'pppoe';
+  let cleanIpUpdate = String(b.ip_address || '').trim();
+  if (svcTypeUpdate === 'static_ip' && cleanIpUpdate) {
+    const ipCheck = normalizeAndValidateStaticIp(cleanIpUpdate);
+    if (!ipCheck.valid) {
+      res.status(400).json({ error: ipCheck.error || 'IP Static tidak valid' });
+      return;
+    }
+    cleanIpUpdate = ipCheck.ip;
+  }
+
   await db.transaction(async () => {
     await db.run(
       `UPDATE customers SET
@@ -777,10 +800,10 @@ router.put('/billing/customers/:id', requirePermission('customers:write'), async
         [
           newPkgId,
           b.router_id ? Number(b.router_id) : null,
-          ['pppoe', 'hotspot', 'static_ip'].includes(b.service_type) ? b.service_type : 'pppoe',
+          svcTypeUpdate,
           String(b.pppoe_username || '').trim(),
           String(b.mac_address || '').trim(),
-          String(b.ip_address || '').trim(),
+          cleanIpUpdate,
           newOverride,
           b.pppoe_password ? encryptSecret(String(b.pppoe_password)) : '',
           existingSvc.id,

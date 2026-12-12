@@ -224,6 +224,11 @@ class NetWatchDatabase {
         const isolirTrackSql = fs.readFileSync(isolirTrackMigrationPath, 'utf8');
         await this.pgPool.query(isolirTrackSql);
       }
+      const staticIsolirMigrationPath = path.resolve(process.cwd(), 'db/migrations/008_static_ip_isolir.sql');
+      if (fs.existsSync(staticIsolirMigrationPath)) {
+        const staticIsolirSql = fs.readFileSync(staticIsolirMigrationPath, 'utf8');
+        await this.pgPool.query(staticIsolirSql);
+      }
     } else if (this.sqliteDb) {
       this.sqliteDb.exec(`
         CREATE TABLE IF NOT EXISTS users (
