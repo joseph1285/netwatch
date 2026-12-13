@@ -5,6 +5,7 @@ import { requireAuth, requirePermission, writeAuditLog, type AuthenticatedReques
 import {
   fetchRouterLiveSessions,
   fetchRouterPppoeProfiles,
+  fetchRouterServiceUsernames,
   syncPppoeUsersFromRouter,
   syncRouterStaticIsolirFirewall,
   testMikrotikRouterConnection,
@@ -220,6 +221,69 @@ router.get('/billing/routers/:id/ppp-profiles', requirePermission('devices:read'
       identity: '',
       profiles: [],
       error: err instanceof Error ? err.message : 'Gagal mengambil daftar PPP profile dari MikroTik',
+    });
+  }
+});
+
+router.get('/billing/mikrotik/usernames', requirePermission('customers:read'), async (req, res) => {
+  const rawServiceType = String(req.query.serviceType || 'pppoe').trim().toLowerCase();
+  if (rawServiceType !== 'pppoe' && rawServiceType !== 'hotspot') {
+    res.status(400).json({
+      ok: false,
+      routerId: 0,
+      routerName: '',
+      host: '',
+      serviceType: 'pppoe',
+      total: 0,
+      items: [],
+      error: 'Tipe layanan harus pppoe atau hotspot',
+    });
+    return;
+  }
+
+  const rawRouterId = String(req.query.routerId || '').trim();
+  let routerId: number | null = null;
+  if (rawRouterId && rawRouterId !== 'default' && rawRouterId !== '0') {
+    const parsed = Number(rawRouterId);
+    if (!Number.isInteger(parsed) || parsed <= 0) {
+      res.status(400).json({
+        ok: false,
+        routerId: 0,
+        routerName: '',
+        host: '',
+        serviceType: rawServiceType,
+        total: 0,
+        items: [],
+        error: 'ID router tidak valid',
+      });
+      return;
+    }
+    routerId = parsed;
+  }
+
+  const search = String(req.query.search || '').trim().slice(0, 100);
+  const forceRefresh = req.query.refresh === '1' || req.query.refresh === 'true';
+  const limit = Math.min(500, Math.max(10, Number(req.query.limit || 200) || 200));
+
+  try {
+    const result = await fetchRouterServiceUsernames({
+      routerId,
+      serviceType: rawServiceType,
+      search,
+      forceRefresh,
+      limit,
+    });
+    res.json(result);
+  } catch (err) {
+    res.status(500).json({
+      ok: false,
+      routerId: routerId || 0,
+      routerName: '',
+      host: '',
+      serviceType: rawServiceType,
+      total: 0,
+      items: [],
+      error: err instanceof Error ? err.message : 'Gagal mengambil daftar username dari MikroTik',
     });
   }
 });

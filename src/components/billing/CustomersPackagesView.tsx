@@ -40,6 +40,7 @@ import { BillingStatusBadge } from './BillingStatus';
 import { CustomerImportModal } from './CustomerImportModal';
 import { useBranding } from '../../lib/useBranding';
 import { isValidCoordinatePair, MapCoordinatePickerModal } from '../MapCoordinatePickerModal';
+import { MikrotikUsernameAutocomplete } from './MikrotikUsernameAutocomplete';
 
 interface PackageItem {
   id: number;
@@ -1198,11 +1199,15 @@ export function CustomersPackagesView({
                 </Select>
               </div>
               <div>
-                <label className="block mb-1 font-semibold">Username PPPoE / Hotspot</label>
-                <Input
+                <MikrotikUsernameAutocomplete
+                  key={`uname-${custForm.id || 'new'}`}
                   value={custForm.pppoe_username}
-                  onChange={(e) => setCustForm({ ...custForm, pppoe_username: e.target.value })}
-                  placeholder="user@khalifa"
+                  onChange={(nextUsername) =>
+                    setCustForm((prev) => ({ ...prev, pppoe_username: nextUsername }))
+                  }
+                  routerId={custForm.router_id}
+                  routers={routers}
+                  serviceType={custForm.service_type}
                 />
               </div>
               <div>

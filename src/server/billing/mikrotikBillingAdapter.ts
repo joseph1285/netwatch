@@ -1399,3 +1399,227 @@ export async function executeMikrotikIsolation(params: {
     };
   }
 }
+
+export interface MikroTikServiceUsernameItem {
+  username: string;
+  profile: string;
+  comment: string;
+  disabled: boolean;
+  service: 'pppoe' | 'hotspot';
+  server?: string;
+  remoteAddress?: string;
+}
+
+export interface FetchRouterUsernamesResult {
+  ok: boolean;
+  routerId: number;
+  routerName: string;
+  host: string;
+  serviceType: 'pppoe' | 'hotspot';
+  total: number;
+  items: MikroTikServiceUsernameItem[];
+  fromCache?: boolean;
+  error?: string;
+}
+
+const ROUTER_USERNAMES_CACHE_TTL_MS = 20_000;
+const routerUsernamesCache = new Map<
+  string,
+  {
+    fetchedAt: number;
+    routerId: number;
+    routerName: string;
+    host: string;
+    serviceType: 'pppoe' | 'hotspot';
+    items: MikroTikServiceUsernameItem[];
+  }
+>();
+
+function withCommandTimeout<T>(promise: Promise<T>, timeoutMs: number, label: string): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => {
+      reject(new Error(`Timeout membaca ${label} dari MikroTik (${Math.round(timeoutMs / 1000)} detik)`));
+    }, timeoutMs);
+    promise.then(
+      (val) => {
+        clearTimeout(timer);
+        resolve(val);
+      },
+      (err) => {
+        clearTimeout(timer);
+        reject(err);
+      }
+    );
+  });
+}
+
+function filterAndLimitUsernames(
+  allItems: MikroTikServiceUsernameItem[],
+  search: string,
+  limit: number
+): { total: number; items: MikroTikServiceUsernameItem[] } {
+  const q = search.trim().toLowerCase();
+  const matched = q
+    ? allItems.filter(
+        (item) =>
+          item.username.toLowerCase().includes(q) ||
+          item.profile.toLowerCase().includes(q) ||
+          item.comment.toLowerCase().includes(q)
+      )
+    : allItems;
+  return {
+    total: matched.length,
+    items: matched.slice(0, limit),
+  };
+}
+
+export async function fetchRouterServiceUsernames(params: {
+  routerId?: number | null;
+  serviceType: 'pppoe' | 'hotspot';
+  search?: string;
+  forceRefresh?: boolean;
+  limit?: number;
+}): Promise<FetchRouterUsernamesResult> {
+  const serviceType = params.serviceType;
+  const search = String(params.search || '').trim();
+  const limit = Math.min(500, Math.max(10, Number(params.limit || 200)));
+
+  const router =
+    params.routerId && Number.isInteger(params.routerId) && params.routerId > 0
+      ? await getRouterWithCreds(params.routerId)
+      : await getDefaultActiveRouter();
+
+  if (!router) {
+    return {
+      ok: false,
+      routerId: params.routerId || 0,
+      routerName: '',
+      host: '',
+      serviceType,
+      total: 0,
+      items: [],
+      error: params.routerId
+        ? 'Router MikroTik yang dipilih tidak ditemukan'
+        : 'Belum ada router MikroTik aktif yang terkonfigurasi',
+    };
+  }
+
+  const cacheKey = `${router.id}:${serviceType}`;
+  const cached = routerUsernamesCache.get(cacheKey);
+  if (!params.forceRefresh && cached && Date.now() - cached.fetchedAt < ROUTER_USERNAMES_CACHE_TTL_MS) {
+    const filtered = filterAndLimitUsernames(cached.items, search, limit);
+    return {
+      ok: true,
+      routerId: cached.routerId,
+      routerName: cached.routerName,
+      host: cached.host,
+      serviceType,
+      total: filtered.total,
+      items: filtered.items,
+      fromCache: true,
+    };
+  }
+
+  const password = router.encrypted_password ? decryptSecret(router.encrypted_password) : '';
+  let client: RouterOsApiClient | null = null;
+  try {
+    const conn = await connectRouterClient({
+      host: router.host,
+      apiPort: router.api_port || (router.use_tls ? 8729 : 8728),
+      useTls: Boolean(router.use_tls),
+      username: router.username || 'admin',
+      password,
+    });
+    client = conn.client;
+
+    const apiPath = serviceType === 'hotspot' ? '/ip/hotspot/user/print' : '/ppp/secret/print';
+    const rawRows = await withCommandTimeout(
+      client.command([apiPath]),
+      10_000,
+      serviceType === 'hotspot' ? 'daftar user Hotspot' : 'daftar secret PPPoE'
+    );
+
+    const seen = new Set<string>();
+    const normalized: MikroTikServiceUsernameItem[] = [];
+    for (const row of rawRows) {
+      const username = String(row.name || '').trim();
+      if (!username) continue;
+      // Untuk PPPoE, izinkan service 'pppoe' atau 'any' atau kosong (standard RouterOS); abaikan entri khusus lain jika diset eksplisit non-pppoe
+      if (serviceType === 'pppoe') {
+        const svcAttr = String(row.service || '').trim().toLowerCase();
+        if (svcAttr && svcAttr !== 'any' && svcAttr !== 'pppoe') {
+          continue;
+        }
+      }
+      const dedupeKey = username.toLowerCase();
+      if (seen.has(dedupeKey)) continue;
+      seen.add(dedupeKey);
+
+      // STRICT: Jangan pernah mengambil, menyimpan, atau mengembalikan field password dari MikroTik
+      normalized.push({
+        username,
+        profile: String(row.profile || 'default').trim() || 'default',
+        comment: String(row.comment || '').trim(),
+        disabled: row.disabled === 'true' || row.disabled === 'yes',
+        service: serviceType,
+        ...(serviceType === 'hotspot' && row.server ? { server: String(row.server).trim() } : {}),
+        ...(serviceType === 'pppoe' && row['remote-address']
+          ? { remoteAddress: String(row['remote-address']).trim() }
+          : {}),
+      });
+    }
+
+    normalized.sort((a, b) => a.username.localeCompare(b.username, undefined, { sensitivity: 'base' }));
+
+    routerUsernamesCache.set(cacheKey, {
+      fetchedAt: Date.now(),
+      routerId: router.id,
+      routerName: router.name,
+      host: router.host,
+      serviceType,
+      items: normalized,
+    });
+
+    await db
+      .run(`UPDATE routers SET status = 'ONLINE', last_checked = CURRENT_TIMESTAMP, last_error = '' WHERE id = $1`, [
+        router.id,
+      ])
+      .catch(() => {});
+
+    const filtered = filterAndLimitUsernames(normalized, search, limit);
+    return {
+      ok: true,
+      routerId: router.id,
+      routerName: router.name,
+      host: router.host,
+      serviceType,
+      total: filtered.total,
+      items: filtered.items,
+      fromCache: false,
+    };
+  } catch (err) {
+    const error =
+      err instanceof Error
+        ? err.message
+        : `Gagal mengambil daftar username ${serviceType === 'hotspot' ? 'Hotspot' : 'PPPoE'} dari MikroTik`;
+    await db
+      .run(`UPDATE routers SET status = 'OFFLINE', last_checked = CURRENT_TIMESTAMP, last_error = $1 WHERE id = $2`, [
+        error.slice(0, 300),
+        router.id,
+      ])
+      .catch(() => {});
+    return {
+      ok: false,
+      routerId: router.id,
+      routerName: router.name,
+      host: router.host,
+      serviceType,
+      total: 0,
+      items: [],
+      error,
+    };
+  } finally {
+    client?.close();
+  }
+}
+

@@ -1,24 +1,9 @@
 import React, { useMemo, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
-  ResponsiveContainer,
-  AreaChart,
-  Area,
-  BarChart,
-  Bar,
-  LineChart,
-  Line,
-  XAxis,
-  YAxis,
-  CartesianGrid,
-  Tooltip,
-  Legend,
-} from 'recharts';
-import {
   Activity,
   AlertTriangle,
   ArrowDownToLine,
-  ArrowUpFromLine,
   ArrowUpRight,
   Bell,
   Clock,
@@ -38,13 +23,11 @@ import { useAppStore, type TimeRange } from '../store/authStore';
 import {
   formatBps,
   formatDateTime,
-  formatTimeShort,
   formatUptime,
   DEVICE_TYPE_LABELS,
 } from '../lib/utils';
 import {
   Button,
-  ChartCard,
   EmptyState,
   Panel,
   StatCard,
@@ -143,28 +126,6 @@ interface BillingOverviewResponse {
   };
 }
 
-interface AlertFeedRow {
-  id: number;
-  device_name?: string | null;
-  title?: string;
-  message: string;
-  severity: string;
-  status: string;
-  triggered_at?: string;
-  created_at?: string;
-}
-
-interface MonitoringLogFeed {
-  logs?: Array<{
-    id: number;
-    device_name?: string | null;
-    level: string;
-    collector: string;
-    message: string;
-    created_at: string;
-  }>;
-}
-
 const DEFAULT_NETWORK_WIDGETS: DashboardWidgetConfigItem[] = [
   { id: 'kpiCustomers', title: 'KPI: Total Pelanggan', group: 'KPI Utama', visible: true, order: 0, size: 'sm', allowedSizes: ['sm', 'md'] },
   { id: 'kpiPppoeActive', title: 'KPI: PPPoE Aktif', group: 'KPI Utama', visible: true, order: 1, size: 'sm', allowedSizes: ['sm', 'md'] },
@@ -172,22 +133,13 @@ const DEFAULT_NETWORK_WIDGETS: DashboardWidgetConfigItem[] = [
   { id: 'kpiMikrotikTotal', title: 'KPI: Total MikroTik', group: 'KPI Utama', visible: true, order: 3, size: 'sm', allowedSizes: ['sm', 'md'] },
   { id: 'kpiDevicesOnline', title: 'KPI: Perangkat Online', group: 'KPI Utama', visible: true, order: 4, size: 'sm', allowedSizes: ['sm', 'md'] },
   { id: 'kpiDevicesOffline', title: 'KPI: Perangkat Offline', group: 'KPI Utama', visible: true, order: 5, size: 'sm', allowedSizes: ['sm', 'md'] },
-  { id: 'kpiBandwidthDownload', title: 'KPI: Bandwidth Download', group: 'KPI Utama', visible: true, order: 6, size: 'sm', allowedSizes: ['sm', 'md'] },
-  { id: 'kpiBandwidthUpload', title: 'KPI: Bandwidth Upload', group: 'KPI Utama', visible: true, order: 7, size: 'sm', allowedSizes: ['sm', 'md'] },
-  { id: 'bandwidthTraffic', title: 'Traffic Jaringan (Download vs Upload)', group: 'Grafik Jaringan', visible: true, order: 8, size: 'full', allowedSizes: ['md', 'lg', 'full'] },
-  { id: 'mikrotikInterfaceTraffic', title: 'Monitor Trafik Interface MikroTik (ether1–ether10)', group: 'Grafik Jaringan', visible: true, order: 9, size: 'full', allowedSizes: ['md', 'lg', 'full'] },
-  { id: 'quickAccess', title: 'Akses Cepat Operasional', group: 'Panel Operasional', visible: false, order: 10, size: 'md', allowedSizes: ['md', 'lg', 'full'] },
-  { id: 'recentActivity', title: 'Aktivitas & Alert Terbaru', group: 'Panel Operasional', visible: false, order: 11, size: 'md', allowedSizes: ['md', 'lg', 'full'] },
-  { id: 'networkHealthOverview', title: 'Status Perangkat Jaringan', group: 'Perangkat & Latensi', visible: true, order: 12, size: 'full', allowedSizes: ['md', 'lg', 'full'] },
-  { id: 'externalLatency', title: 'Latensi DNS & Platform Populer', group: 'Perangkat & Latensi', visible: true, order: 13, size: 'full', allowedSizes: ['md', 'lg', 'full'] },
-  { id: 'networkLatencyChart', title: 'Grafik Latensi Jaringan (RTT)', group: 'Grafik Jaringan', visible: true, order: 14, size: 'md', allowedSizes: ['md', 'lg', 'full'] },
-  { id: 'packetLoss', title: 'Tingkat Packet Loss', group: 'Grafik Jaringan', visible: true, order: 15, size: 'md', allowedSizes: ['md', 'lg', 'full'] },
-  { id: 'uploadDownload', title: 'Perbandingan Upload & Download', group: 'Grafik Jaringan', visible: true, order: 16, size: 'md', allowedSizes: ['md', 'lg', 'full'] },
-  { id: 'cpuUtilization', title: 'Utilisasi CPU Fleet', group: 'Grafik Sistem', visible: true, order: 17, size: 'md', allowedSizes: ['md', 'lg', 'full'] },
-  { id: 'ramUtilization', title: 'Utilisasi Memori (RAM)', group: 'Grafik Sistem', visible: true, order: 18, size: 'md', allowedSizes: ['md', 'lg', 'full'] },
-  { id: 'deviceAvailability', title: 'Ketersediaan Perangkat', group: 'Grafik Sistem', visible: true, order: 19, size: 'md', allowedSizes: ['md', 'lg', 'full'] },
-  { id: 'serverPerformance', title: 'Performa Server Linux', group: 'Ringkasan Sistem', visible: true, order: 20, size: 'md', allowedSizes: ['md', 'full'] },
-  { id: 'alertSummary', title: 'Ringkasan Alert Aktif', group: 'Ringkasan Sistem', visible: true, order: 21, size: 'md', allowedSizes: ['md', 'full'] },
+  { id: 'kpiBandwidthDownload', title: 'KPI: Bandwidth Download', group: 'KPI Utama', visible: true, order: 6, size: 'md', allowedSizes: ['sm', 'md'] },
+  { id: 'mikrotikInterfaceTraffic', title: 'Monitor Trafik Interface MikroTik (ether1–ether10)', group: 'Grafik Jaringan', visible: true, order: 7, size: 'full', allowedSizes: ['md', 'lg', 'full'] },
+  { id: 'networkHealthOverview', title: 'Status Perangkat Jaringan', group: 'Perangkat & Latensi', visible: true, order: 8, size: 'full', allowedSizes: ['md', 'lg', 'full'] },
+  { id: 'externalLatency', title: 'Latensi DNS & Platform Populer', group: 'Perangkat & Latensi', visible: true, order: 9, size: 'full', allowedSizes: ['md', 'lg', 'full'] },
+  { id: 'serverPerformance', title: 'Performa Server Linux', group: 'Ringkasan Sistem', visible: true, order: 10, size: 'md', allowedSizes: ['md', 'full'] },
+  { id: 'alertSummary', title: 'Ringkasan Alert Aktif', group: 'Ringkasan Sistem', visible: true, order: 11, size: 'md', allowedSizes: ['md', 'full'] },
+  { id: 'quickAccess', title: 'Akses Cepat Operasional', group: 'Panel Operasional', visible: false, order: 12, size: 'full', allowedSizes: ['md', 'lg', 'full'] },
 ];
 
 const TIME_RANGES: Array<{ value: TimeRange; label: string }> = [
@@ -331,7 +283,6 @@ export function DashboardView() {
   const {
     data,
     isLoading,
-    error: overviewError,
     refetch,
     isFetching,
   } = useQuery({
@@ -354,7 +305,6 @@ export function DashboardView() {
   });
 
   const externalLatencyEnabled = isWidgetVisible('externalLatency');
-  const recentActivityEnabled = isWidgetVisible('recentActivity');
 
   const {
     data: latencyData,
@@ -370,48 +320,6 @@ export function DashboardView() {
     enabled: externalLatencyEnabled,
     refetchInterval: 15000,
   });
-
-  const { data: recentAlerts = [] } = useQuery({
-    queryKey: ['dashboard-recent-alerts'],
-    queryFn: async () => {
-      try {
-        return await apiFetch<AlertFeedRow[]>('/api/alerts?status=all&severity=all');
-      } catch {
-        return [];
-      }
-    },
-    enabled: recentActivityEnabled,
-    refetchInterval: 20000,
-  });
-
-  const { data: monitoringFeed } = useQuery({
-    queryKey: ['dashboard-monitoring-logs'],
-    queryFn: async () => {
-      try {
-        return await apiFetch<MonitoringLogFeed>('/api/monitoring');
-      } catch {
-        return { logs: [] };
-      }
-    },
-    enabled: recentActivityEnabled,
-    refetchInterval: 25000,
-  });
-
-  const gridColor = theme === 'dark' ? '#2B223D' : '#EFEAF6';
-  const axisColor = theme === 'dark' ? '#9D8FB5' : '#766B83';
-  const tooltipStyle = {
-    backgroundColor: theme === 'dark' ? '#181226' : '#FFFFFF',
-    border: `1px solid ${theme === 'dark' ? '#34294B' : '#E9E2F0'}`,
-    borderRadius: '12px',
-    fontSize: '12px',
-    color: theme === 'dark' ? '#F4EFFA' : '#241B32',
-    boxShadow: '0 8px 24px rgba(36,27,50,0.08)',
-  };
-
-  const chartData = (data?.series || []).map((p) => ({
-    ...p,
-    label: formatTimeShort(p.time),
-  }));
 
   const ds = data?.deviceSummary;
   const np = data?.networkPerformance;
@@ -429,40 +337,6 @@ export function DashboardView() {
       return a.device_name.localeCompare(b.device_name);
     });
   }, [data?.devices]);
-
-  const activityItems = useMemo(() => {
-    const items: Array<{
-      id: string;
-      title: string;
-      subtitle: string;
-      time: string;
-      tone: 'danger' | 'warning' | 'info' | 'success';
-    }> = [];
-
-    for (const a of recentAlerts.slice(0, 6)) {
-      items.push({
-        id: `alert-${a.id}`,
-        title: a.device_name ? `${a.device_name}: ${a.title || a.severity}` : a.title || 'Alert Jaringan',
-        subtitle: a.message,
-        time: a.triggered_at || a.created_at || '',
-        tone: a.status === 'RESOLVED' ? 'success' : a.severity === 'CRITICAL' ? 'danger' : 'warning',
-      });
-    }
-
-    for (const l of (monitoringFeed?.logs || []).slice(0, 6)) {
-      items.push({
-        id: `log-${l.id}`,
-        title: `${l.device_name || 'Collector'} · ${l.collector}`,
-        subtitle: l.message,
-        time: l.created_at,
-        tone: l.level === 'ERROR' ? 'danger' : l.level === 'WARN' ? 'warning' : 'info',
-      });
-    }
-
-    return items
-      .sort((a, b) => new Date(b.time || 0).getTime() - new Date(a.time || 0).getTime())
-      .slice(0, 8);
-  }, [recentAlerts, monitoringFeed]);
 
   const latencyTargets = latencyData?.targets || [];
   const latencyOnlineCount = latencyTargets.filter((t) => t.status === 'UP').length;
@@ -565,84 +439,6 @@ export function DashboardView() {
             tone="purple"
           />
         );
-      case 'kpiBandwidthUpload':
-        return (
-          <StatCard
-            title="Bandwidth Upload"
-            value={formatBps(np?.totalUploadBps ?? 0)}
-            subtitle={`Avg latency ${np?.averageLatencyMs ?? 0} ms`}
-            icon={<ArrowUpFromLine className="h-5 w-5" />}
-            tone="pink"
-          />
-        );
-      case 'bandwidthTraffic':
-        return (
-          <ChartCard
-            title="Traffic Jaringan (Download vs Upload)"
-            subtitle={`Throughput agregat seluruh interface (${timeRange}) · Download (Ungu) & Upload (Pink)`}
-            loading={isLoading}
-            error={overviewError ? 'Gagal memuat grafik traffic jaringan.' : null}
-            onRetry={() => void refetch()}
-            heightClass="h-72"
-          >
-            {chartData.length === 0 ? (
-              <EmptyState
-                title="Belum ada sampel traffic"
-                description="Grafik akan otomatis terisi setelah collector melakukan polling ke perangkat."
-              />
-            ) : (
-              <ResponsiveContainer width="100%" height="100%">
-                <AreaChart data={chartData}>
-                  <defs>
-                    <linearGradient id="nwRxGrad" x1="0" y1="0" x2="0" y2="1">
-                      <stop offset="5%" stopColor="#9333EA" stopOpacity={0.28} />
-                      <stop offset="95%" stopColor="#9333EA" stopOpacity={0.02} />
-                    </linearGradient>
-                    <linearGradient id="nwTxGrad" x1="0" y1="0" x2="0" y2="1">
-                      <stop offset="5%" stopColor="#EC4899" stopOpacity={0.25} />
-                      <stop offset="95%" stopColor="#EC4899" stopOpacity={0.02} />
-                    </linearGradient>
-                  </defs>
-                  <CartesianGrid strokeDasharray="3 3" stroke={gridColor} vertical={false} />
-                  <XAxis dataKey="label" stroke={axisColor} fontSize={11} minTickGap={24} />
-                  <YAxis
-                    stroke={axisColor}
-                    fontSize={11}
-                    tickFormatter={(v) => formatBps(Number(v))}
-                    width={76}
-                  />
-                  <Tooltip
-                    contentStyle={tooltipStyle}
-                    formatter={(v: unknown, name: unknown) => [
-                      formatBps(Number(v)),
-                      name === 'rxBps' ? 'Download (RX)' : 'Upload (TX)',
-                    ]}
-                  />
-                  <Legend
-                    wrapperStyle={{ fontSize: '12px', paddingTop: '8px' }}
-                    formatter={(value) => (value === 'rxBps' ? 'Download (RX)' : 'Upload (TX)')}
-                  />
-                  <Area
-                    type="monotone"
-                    dataKey="rxBps"
-                    name="rxBps"
-                    stroke="#9333EA"
-                    fill="url(#nwRxGrad)"
-                    strokeWidth={2.2}
-                  />
-                  <Area
-                    type="monotone"
-                    dataKey="txBps"
-                    name="txBps"
-                    stroke="#EC4899"
-                    fill="url(#nwTxGrad)"
-                    strokeWidth={2.2}
-                  />
-                </AreaChart>
-              </ResponsiveContainer>
-            )}
-          </ChartCard>
-        );
       case 'mikrotikInterfaceTraffic':
         return (
           <MikrotikInterfaceTrafficWidget
@@ -735,58 +531,6 @@ export function DashboardView() {
                 );
               })}
             </div>
-          </Panel>
-        );
-      case 'recentActivity':
-        return (
-          <Panel className="p-5 space-y-3 h-full">
-            <div className="flex items-center justify-between">
-              <h3 className="text-sm font-semibold">Aktivitas &amp; Alert Terbaru</h3>
-              <button
-                type="button"
-                onClick={() => setActiveNav('alerts')}
-                className="text-xs font-medium text-[#9333EA] hover:underline cursor-pointer"
-              >
-                Lihat semua
-              </button>
-            </div>
-            {activityItems.length === 0 ? (
-              <div className="py-6 text-center text-xs text-[#766B83] dark:text-[#9D8FB5]">
-                Belum ada log aktivitas atau alert terbaru.
-              </div>
-            ) : (
-              <div className="space-y-2.5 max-h-60 overflow-y-auto pr-1">
-                {activityItems.map((act) => {
-                  const dotCls =
-                    act.tone === 'danger'
-                      ? 'bg-[#DC2626]'
-                      : act.tone === 'warning'
-                        ? 'bg-[#F59E0B]'
-                        : act.tone === 'success'
-                          ? 'bg-[#16A34A]'
-                          : 'bg-[#9333EA]';
-                  return (
-                    <div
-                      key={act.id}
-                      className="flex items-start gap-2.5 pb-2.5 border-b border-[#F0EBF5] dark:border-[#241B38] last:border-0 last:pb-0 text-xs"
-                    >
-                      <span className={`h-2 w-2 rounded-full mt-1.5 shrink-0 ${dotCls}`} />
-                      <div className="min-w-0 flex-1">
-                        <div className="font-medium text-[#241B32] dark:text-[#F4EFFA] truncate">
-                          {act.title}
-                        </div>
-                        <div className="text-[11px] text-[#766B83] dark:text-[#9D8FB5] line-clamp-1">
-                          {act.subtitle}
-                        </div>
-                      </div>
-                      <span className="font-mono text-[10px] text-[#766B83] shrink-0">
-                        {act.time ? formatTimeShort(act.time) : '-'}
-                      </span>
-                    </div>
-                  );
-                })}
-              </div>
-            )}
           </Panel>
         );
       case 'networkHealthOverview':
@@ -968,156 +712,6 @@ export function DashboardView() {
               </div>
             )}
           </Panel>
-        );
-      case 'networkLatencyChart':
-        return (
-          <ChartCard title="Latensi Jaringan (RTT)" subtitle="Rata-rata milidetik (ms)" heightClass="h-56">
-            <ResponsiveContainer width="100%" height="100%">
-              <LineChart data={chartData}>
-                <CartesianGrid strokeDasharray="3 3" stroke={gridColor} vertical={false} />
-                <XAxis dataKey="label" stroke={axisColor} fontSize={11} minTickGap={24} />
-                <YAxis stroke={axisColor} fontSize={11} unit=" ms" width={54} />
-                <Tooltip
-                  contentStyle={tooltipStyle}
-                  formatter={(v: unknown) => [`${Number(v).toFixed(2)} ms`, 'Latency']}
-                />
-                <Line
-                  type="monotone"
-                  dataKey="latencyMs"
-                  stroke="#9333EA"
-                  strokeWidth={2.2}
-                  dot={false}
-                  connectNulls
-                />
-              </LineChart>
-            </ResponsiveContainer>
-          </ChartCard>
-        );
-      case 'packetLoss':
-        return (
-          <ChartCard title="Tingkat Packet Loss" subtitle="Persentase ICMP loss (%)" heightClass="h-56">
-            <ResponsiveContainer width="100%" height="100%">
-              <AreaChart data={chartData}>
-                <CartesianGrid strokeDasharray="3 3" stroke={gridColor} vertical={false} />
-                <XAxis dataKey="label" stroke={axisColor} fontSize={11} minTickGap={24} />
-                <YAxis stroke={axisColor} fontSize={11} domain={[0, 100]} unit="%" width={44} />
-                <Tooltip
-                  contentStyle={tooltipStyle}
-                  formatter={(v: unknown) => [`${Number(v).toFixed(2)}%`, 'Packet Loss']}
-                />
-                <Area
-                  type="monotone"
-                  dataKey="packetLoss"
-                  stroke="#DC2626"
-                  fill="#DC2626"
-                  fillOpacity={0.15}
-                  strokeWidth={2}
-                  connectNulls
-                />
-              </AreaChart>
-            </ResponsiveContainer>
-          </ChartCard>
-        );
-      case 'uploadDownload':
-        return (
-          <ChartCard title="Perbandingan Upload & Download" subtitle="Download (Ungu) · Upload (Pink)" heightClass="h-56">
-            <ResponsiveContainer width="100%" height="100%">
-              <BarChart data={chartData.slice(-24)}>
-                <CartesianGrid strokeDasharray="3 3" stroke={gridColor} vertical={false} />
-                <XAxis dataKey="label" stroke={axisColor} fontSize={11} minTickGap={20} />
-                <YAxis
-                  stroke={axisColor}
-                  fontSize={11}
-                  tickFormatter={(v) => formatBps(Number(v))}
-                  width={74}
-                />
-                <Tooltip
-                  contentStyle={tooltipStyle}
-                  formatter={(v: unknown, name: unknown) => [
-                    formatBps(Number(v)),
-                    name === 'rxBps' ? 'Download (RX)' : 'Upload (TX)',
-                  ]}
-                />
-                <Bar dataKey="rxBps" fill="#9333EA" radius={[4, 4, 0, 0]} />
-                <Bar dataKey="txBps" fill="#EC4899" radius={[4, 4, 0, 0]} />
-              </BarChart>
-            </ResponsiveContainer>
-          </ChartCard>
-        );
-      case 'cpuUtilization':
-        return (
-          <ChartCard title="Utilisasi CPU Fleet" subtitle="Rata-rata % seluruh node" heightClass="h-56">
-            <ResponsiveContainer width="100%" height="100%">
-              <AreaChart data={chartData}>
-                <CartesianGrid strokeDasharray="3 3" stroke={gridColor} vertical={false} />
-                <XAxis dataKey="label" stroke={axisColor} fontSize={11} minTickGap={24} />
-                <YAxis stroke={axisColor} fontSize={11} domain={[0, 100]} unit="%" width={44} />
-                <Tooltip
-                  contentStyle={tooltipStyle}
-                  formatter={(v: unknown) => [`${Number(v).toFixed(1)}%`, 'CPU Usage']}
-                />
-                <Area
-                  type="monotone"
-                  dataKey="cpuUsage"
-                  stroke="#F59E0B"
-                  fill="#F59E0B"
-                  fillOpacity={0.16}
-                  strokeWidth={2}
-                  connectNulls
-                />
-              </AreaChart>
-            </ResponsiveContainer>
-          </ChartCard>
-        );
-      case 'ramUtilization':
-        return (
-          <ChartCard title="Utilisasi Memori (RAM)" subtitle="Rata-rata RAM % seluruh node" heightClass="h-56">
-            <ResponsiveContainer width="100%" height="100%">
-              <AreaChart data={chartData}>
-                <CartesianGrid strokeDasharray="3 3" stroke={gridColor} vertical={false} />
-                <XAxis dataKey="label" stroke={axisColor} fontSize={11} minTickGap={24} />
-                <YAxis stroke={axisColor} fontSize={11} domain={[0, 100]} unit="%" width={44} />
-                <Tooltip
-                  contentStyle={tooltipStyle}
-                  formatter={(v: unknown) => [`${Number(v).toFixed(1)}%`, 'RAM Usage']}
-                />
-                <Area
-                  type="monotone"
-                  dataKey="ramUsage"
-                  stroke="#7E22CE"
-                  fill="#7E22CE"
-                  fillOpacity={0.16}
-                  strokeWidth={2}
-                  connectNulls
-                />
-              </AreaChart>
-            </ResponsiveContainer>
-          </ChartCard>
-        );
-      case 'deviceAvailability':
-        return (
-          <ChartCard title="Ketersediaan Perangkat" subtitle="Reachability % pada rentang waktu" heightClass="h-56">
-            <ResponsiveContainer width="100%" height="100%">
-              <AreaChart data={chartData}>
-                <CartesianGrid strokeDasharray="3 3" stroke={gridColor} vertical={false} />
-                <XAxis dataKey="label" stroke={axisColor} fontSize={11} minTickGap={24} />
-                <YAxis stroke={axisColor} fontSize={11} domain={[0, 100]} unit="%" width={44} />
-                <Tooltip
-                  contentStyle={tooltipStyle}
-                  formatter={(v: unknown) => [`${Number(v).toFixed(1)}%`, 'Availability']}
-                />
-                <Area
-                  type="monotone"
-                  dataKey="availabilityPct"
-                  stroke="#16A34A"
-                  fill="#16A34A"
-                  fillOpacity={0.16}
-                  strokeWidth={2}
-                  connectNulls
-                />
-              </AreaChart>
-            </ResponsiveContainer>
-          </ChartCard>
         );
       case 'serverPerformance':
         return (
