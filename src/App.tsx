@@ -44,8 +44,11 @@ import {
   ShoppingCart,
   Sparkles,
   ActivitySquare,
+  Check,
+  RotateCcw,
 } from 'lucide-react';
 import { useAppStore, type NavSection } from './store/authStore';
+import { THEME_CATALOG, getThemeMeta, type ThemePresetId } from './lib/themes';
 import { apiFetch } from './lib/api';
 import { disconnectRealtimeSocket } from './lib/socket';
 import { AuthScreen } from './components/AuthScreen';
@@ -260,7 +263,10 @@ function NetWatchWorkspace() {
   const user = useAppStore((s) => s.user);
   const clearAuth = useAppStore((s) => s.clearAuth);
   const theme = useAppStore((s) => s.theme);
-  const toggleTheme = useAppStore((s) => s.toggleTheme);
+  const themePreset = useAppStore((s) => s.themePreset);
+  const hasCustomTheme = useAppStore((s) => s.hasCustomTheme);
+  const setThemePreset = useAppStore((s) => s.setThemePreset);
+  const resetToDefaultTheme = useAppStore((s) => s.resetToDefaultTheme);
   const activeNav = useAppStore((s) => s.activeNav);
   const setActiveNav = useAppStore((s) => s.setActiveNav);
   const sidebarCollapsed = useAppStore((s) => s.sidebarCollapsed);
@@ -691,14 +697,106 @@ function NetWatchWorkspace() {
               )}
             </button>
 
-            <button
-              type="button"
-              onClick={toggleTheme}
-              className="p-2 rounded-xl border border-[#E9E2F0] dark:border-[#2B223D] bg-white dark:bg-[#181226] hover:bg-[#F7F5FA] dark:hover:bg-[#241B38] text-[#766B83] dark:text-[#B5A8C9] cursor-pointer transition-colors"
-              title="Ganti Tema Terang / Gelap"
+            <Dropdown
+              trigger={
+                <span
+                  className="inline-flex items-center gap-1.5 px-2.5 py-2 rounded-xl border border-[#E9E2F0] dark:border-[#2B223D] bg-white dark:bg-[#181226] hover:bg-[#F7F5FA] dark:hover:bg-[#241B38] text-xs font-medium text-[#766B83] dark:text-[#B5A8C9] cursor-pointer transition-colors"
+                  title={`Tema Tampilan: ${getThemeMeta(themePreset).name}`}
+                >
+                  {theme === 'dark' ? (
+                    <Moon className="h-4 w-4 text-amber-400 shrink-0" />
+                  ) : (
+                    <Sun className="h-4 w-4 shrink-0" />
+                  )}
+                  <span className="hidden xl:inline max-w-[100px] truncate">
+                    {getThemeMeta(themePreset).name}
+                  </span>
+                </span>
+              }
             >
-              {theme === 'dark' ? <Sun className="h-4 w-4 text-amber-400" /> : <Moon className="h-4 w-4" />}
-            </button>
+              {(close) => (
+                <div className="p-1.5 w-64 text-xs space-y-1">
+                  <div className="px-2.5 py-1.5 border-b border-[#E9E2F0] dark:border-[#2B223D] flex items-center justify-between">
+                    <span className="font-semibold text-[#241B32] dark:text-white flex items-center gap-1.5">
+                      <Palette className="h-3.5 w-3.5 text-[#9333EA]" />
+                      Pilih Tema Tampilan
+                    </span>
+                    <span className="text-[10px] text-[#766B83] dark:text-[#9D8FB5]">
+                      {hasCustomTheme ? 'Kustom' : 'Default'}
+                    </span>
+                  </div>
+                  <div className="space-y-0.5 py-0.5">
+                    {THEME_CATALOG.map((preset) => {
+                      const active = themePreset === preset.id;
+                      const isServerDefault = branding.default_theme === preset.id;
+                      return (
+                        <button
+                          key={preset.id}
+                          type="button"
+                          onClick={() => {
+                            setThemePreset(preset.id as ThemePresetId, true);
+                            close();
+                          }}
+                          className={`w-full flex items-center justify-between gap-2 px-2.5 py-2 rounded-xl text-left transition-colors cursor-pointer ${
+                            active
+                              ? 'bg-[#F3E8FF] dark:bg-[#9333EA]/20 text-[#7E22CE] dark:text-white font-semibold'
+                              : 'hover:bg-[#F7F5FA] dark:hover:bg-[#241B38] text-[#241B32] dark:text-[#F4EFFA]'
+                          }`}
+                        >
+                          <span className="flex items-center gap-2.5 min-w-0">
+                            <span
+                              className="h-5 w-5 rounded-md border border-black/10 dark:border-white/15 shrink-0 flex items-center justify-center"
+                              style={{ backgroundColor: preset.swatches.canvas }}
+                            >
+                              <span
+                                className="h-2.5 w-2.5 rounded-full"
+                                style={{ backgroundColor: preset.swatches.primary }}
+                              />
+                            </span>
+                            <span className="min-w-0">
+                              <span className="block truncate">{preset.name}</span>
+                              <span className="block text-[10px] font-normal text-[#766B83] dark:text-[#9D8FB5]">
+                                {preset.mode === 'dark' ? 'Gelap' : 'Terang'}
+                                {isServerDefault ? ' · Default Sistem' : ''}
+                              </span>
+                            </span>
+                          </span>
+                          {active && <Check className="h-3.5 w-3.5 shrink-0 text-[#9333EA]" />}
+                        </button>
+                      );
+                    })}
+                  </div>
+                  <div className="pt-1 border-t border-[#E9E2F0] dark:border-[#2B223D] space-y-0.5">
+                    {hasCustomTheme && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          resetToDefaultTheme(branding.default_theme);
+                          close();
+                        }}
+                        className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-xl hover:bg-[#F7F5FA] dark:hover:bg-[#241B38] text-[#766B83] dark:text-[#B5A8C9] text-left cursor-pointer"
+                      >
+                        <RotateCcw className="h-3.5 w-3.5 shrink-0" />
+                        <span className="truncate">
+                          Ikuti Default ({getThemeMeta(branding.default_theme).name})
+                        </span>
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        close();
+                        selectRoute('billing-set-system');
+                      }}
+                      className="w-full flex items-center gap-2 px-2.5 py-1.5 rounded-xl hover:bg-[#F7F5FA] dark:hover:bg-[#241B38] text-[#7E22CE] dark:text-[#D8B4FE] text-left font-medium cursor-pointer"
+                    >
+                      <Sliders className="h-3.5 w-3.5 shrink-0" />
+                      <span>Atur Tema Default di Pengaturan</span>
+                    </button>
+                  </div>
+                </div>
+              )}
+            </Dropdown>
 
             <Dropdown
               trigger={

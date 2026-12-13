@@ -1,4 +1,5 @@
 import { create } from 'zustand';
+import { getThemeMode, isValidThemePreset, type ThemePresetId } from '../lib/themes';
 
 export interface AuthUser {
   id: number;
@@ -89,15 +90,33 @@ export const DEFAULT_DASHBOARD_WIDGETS: DashboardWidgetVisibility = {
 const DASHBOARD_WIDGETS_STORAGE_KEY = 'netwatch_dashboard_widgets';
 const THEME_STORAGE_KEY = 'netwatch_theme_mode';
 
-function loadInitialTheme(): 'light' | 'dark' {
-  if (typeof window === 'undefined') return 'light';
+function applyThemeToDom(preset: ThemePresetId): 'light' | 'dark' {
+  const mode = getThemeMode(preset);
+  if (typeof document !== 'undefined') {
+    document.documentElement.classList.toggle('dark', mode === 'dark');
+    document.documentElement.setAttribute('data-theme', preset);
+  }
+  return mode;
+}
+
+function loadInitialThemeState(): {
+  theme: 'light' | 'dark';
+  themePreset: ThemePresetId;
+  hasCustomTheme: boolean;
+} {
+  if (typeof window === 'undefined') {
+    return { theme: 'light', themePreset: 'light', hasCustomTheme: false };
+  }
   try {
     const saved = window.localStorage.getItem(THEME_STORAGE_KEY);
-    const mode = saved === 'dark' ? 'dark' : 'light';
-    document.documentElement.classList.toggle('dark', mode === 'dark');
-    return mode;
+    if (isValidThemePreset(saved)) {
+      const mode = applyThemeToDom(saved);
+      return { theme: mode, themePreset: saved, hasCustomTheme: true };
+    }
+    const mode = applyThemeToDom('light');
+    return { theme: mode, themePreset: 'light', hasCustomTheme: false };
   } catch {
-    return 'light';
+    return { theme: 'light', themePreset: 'light', hasCustomTheme: false };
   }
 }
 
@@ -132,6 +151,8 @@ interface AppState {
   token: string | null;
   user: AuthUser | null;
   theme: 'dark' | 'light';
+  themePreset: ThemePresetId;
+  hasCustomTheme: boolean;
   timeRange: TimeRange;
   activeNav: NavSection;
   sidebarCollapsed: boolean;
@@ -144,6 +165,9 @@ interface AppState {
   setAuth: (token: string, user: AuthUser) => void;
   clearAuth: () => void;
   toggleTheme: () => void;
+  setThemePreset: (preset: ThemePresetId, persist?: boolean) => void;
+  resetToDefaultTheme: (defaultPreset: ThemePresetId) => void;
+  syncServerDefaultTheme: (defaultPreset: ThemePresetId) => void;
   toggleSidebar: () => void;
   setTimeRange: (range: TimeRange) => void;
   setActiveNav: (nav: NavSection) => void;
@@ -161,11 +185,15 @@ interface AppState {
   resetDashboardWidgets: () => void;
 }
 
+const initialThemeState = loadInitialThemeState();
+
 export const useAppStore = create<AppState>((set) => ({
   // Session token kept strictly in JS memory (never localStorage/sessionStorage)
   token: null,
   user: null,
-  theme: loadInitialTheme(),
+  theme: initialThemeState.theme,
+  themePreset: initialThemeState.themePreset,
+  hasCustomTheme: initialThemeState.hasCustomTheme,
   timeRange: '1h',
   activeNav: 'dashboard',
   sidebarCollapsed: false,
@@ -188,18 +216,59 @@ export const useAppStore = create<AppState>((set) => ({
     }),
   toggleTheme: () =>
     set((state) => {
-      const next = state.theme === 'dark' ? 'light' : 'dark';
-      if (typeof document !== 'undefined') {
-        document.documentElement.classList.toggle('dark', next === 'dark');
-      }
+      const nextPreset: ThemePresetId =
+        state.theme === 'dark'
+          ? state.themePreset === 'nordic-night'
+            ? 'ocean-calm'
+            : 'light'
+          : state.themePreset === 'sage-breeze' || state.themePreset === 'ocean-calm'
+            ? 'nordic-night'
+            : 'dark';
+      const nextMode = applyThemeToDom(nextPreset);
       if (typeof window !== 'undefined') {
         try {
-          window.localStorage.setItem(THEME_STORAGE_KEY, next);
+          window.localStorage.setItem(THEME_STORAGE_KEY, nextPreset);
         } catch {
           // ignore
         }
       }
-      return { theme: next };
+      return { theme: nextMode, themePreset: nextPreset, hasCustomTheme: true };
+    }),
+  setThemePreset: (preset, persist = true) =>
+    set(() => {
+      const validPreset: ThemePresetId = isValidThemePreset(preset) ? preset : 'light';
+      const nextMode = applyThemeToDom(validPreset);
+      if (persist && typeof window !== 'undefined') {
+        try {
+          window.localStorage.setItem(THEME_STORAGE_KEY, validPreset);
+        } catch {
+          // ignore
+        }
+      }
+      return { theme: nextMode, themePreset: validPreset, hasCustomTheme: persist };
+    }),
+  resetToDefaultTheme: (defaultPreset) =>
+    set(() => {
+      const validPreset: ThemePresetId = isValidThemePreset(defaultPreset) ? defaultPreset : 'light';
+      const nextMode = applyThemeToDom(validPreset);
+      if (typeof window !== 'undefined') {
+        try {
+          window.localStorage.removeItem(THEME_STORAGE_KEY);
+        } catch {
+          // ignore
+        }
+      }
+      return { theme: nextMode, themePreset: validPreset, hasCustomTheme: false };
+    }),
+  syncServerDefaultTheme: (defaultPreset) =>
+    set((state) => {
+      if (state.hasCustomTheme) return state;
+      const validPreset: ThemePresetId = isValidThemePreset(defaultPreset) ? defaultPreset : 'light';
+      if (state.themePreset === validPreset && state.theme === getThemeMode(validPreset)) {
+        return state;
+      }
+      const nextMode = applyThemeToDom(validPreset);
+      return { theme: nextMode, themePreset: validPreset };
     }),
   toggleSidebar: () => set((state) => ({ sidebarCollapsed: !state.sidebarCollapsed })),
   setTimeRange: (timeRange) => set({ timeRange }),

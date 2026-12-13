@@ -1,6 +1,8 @@
+import { useEffect } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { apiFetch } from './api';
 import { useAppStore } from '../store/authStore';
+import { isValidThemePreset, type ThemePresetId } from './themes';
 
 export interface BusinessBranding {
   billing_title: string;
@@ -10,6 +12,7 @@ export interface BusinessBranding {
   isp_email: string;
   isp_logo_data_url: string;
   footer_text: string;
+  default_theme: ThemePresetId;
 }
 
 export const DEFAULT_BRANDING: BusinessBranding = {
@@ -20,10 +23,12 @@ export const DEFAULT_BRANDING: BusinessBranding = {
   isp_email: 'billing@khalifanetwork.id',
   isp_logo_data_url: '',
   footer_text: 'Khalifa Network · Sistem Billing & Monitoring Jaringan',
+  default_theme: 'light',
 };
 
 export function useBranding(): BusinessBranding {
   const token = useAppStore((s) => s.token);
+  const syncServerDefaultTheme = useAppStore((s) => s.syncServerDefaultTheme);
 
   const { data } = useQuery({
     queryKey: [token ? 'billing-branding' : 'auth-branding'],
@@ -31,6 +36,16 @@ export function useBranding(): BusinessBranding {
       apiFetch<Partial<BusinessBranding>>(token ? '/api/billing/branding' : '/api/auth/branding'),
     staleTime: 30_000,
   });
+
+  const resolvedDefaultTheme: ThemePresetId = isValidThemePreset(data?.default_theme)
+    ? data.default_theme
+    : DEFAULT_BRANDING.default_theme;
+
+  useEffect(() => {
+    if (data?.default_theme && isValidThemePreset(data.default_theme)) {
+      syncServerDefaultTheme(data.default_theme);
+    }
+  }, [data?.default_theme, syncServerDefaultTheme]);
 
   return {
     billing_title: data?.billing_title || DEFAULT_BRANDING.billing_title,
@@ -40,5 +55,6 @@ export function useBranding(): BusinessBranding {
     isp_email: data?.isp_email ?? DEFAULT_BRANDING.isp_email,
     isp_logo_data_url: data?.isp_logo_data_url || '',
     footer_text: data?.footer_text ?? DEFAULT_BRANDING.footer_text,
+    default_theme: resolvedDefaultTheme,
   };
 }

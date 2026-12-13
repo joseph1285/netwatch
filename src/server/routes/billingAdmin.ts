@@ -54,9 +54,43 @@ async function createJsonBackupSnapshot(type: 'manual' | 'auto' | 'pre_delete', 
   return { id: ins.lastInsertId, backup_name: fileName, size_bytes: sizeBytes };
 }
 
+const VALID_THEME_PRESETS = new Set([
+  'light',
+  'sage-breeze',
+  'ocean-calm',
+  'warm-sand',
+  'dark',
+  'nordic-night',
+]);
+
+async function getStoredDefaultTheme(): Promise<string> {
+  const row = await db.queryOne<{ value: string }>(
+    "SELECT value FROM system_settings WHERE key = 'default_theme'"
+  );
+  return row?.value && VALID_THEME_PRESETS.has(row.value) ? row.value : 'light';
+}
+
+async function upsertDefaultTheme(themeId: string): Promise<void> {
+  const exists = await db.queryOne<{ key: string }>(
+    "SELECT key FROM system_settings WHERE key = 'default_theme'"
+  );
+  if (exists) {
+    await db.run(
+      "UPDATE system_settings SET value = $1, updated_at = CURRENT_TIMESTAMP WHERE key = 'default_theme'",
+      [themeId]
+    );
+  } else {
+    await db.run(
+      'INSERT INTO system_settings (key, value, description) VALUES ($1, $2, $3)',
+      ['default_theme', themeId, 'Default UI theme preset']
+    );
+  }
+}
+
 // --- SETTING BILL & COMPANY PROFILE / BRANDING ---
 router.get('/billing/branding', async (_req, res) => {
   const s = await getBillingSettings();
+  const defaultTheme = await getStoredDefaultTheme();
   res.json({
     billing_title: s.billing_title || 'Khalifa Billing',
     isp_name: s.isp_name || 'Khalifa Network',
@@ -65,6 +99,7 @@ router.get('/billing/branding', async (_req, res) => {
     isp_email: s.isp_email || '',
     isp_logo_data_url: s.isp_logo_data_url || '',
     footer_text: s.footer_text || '',
+    default_theme: defaultTheme,
   });
 });
 
@@ -101,6 +136,10 @@ router.put('/billing/branding', requirePermission('settings:manage'), async (req
     [billingTitle, ispName, ispAddress, ispPhone, ispEmail, logoDataUrl, footerText]
   );
 
+  if (typeof b.default_theme === 'string' && VALID_THEME_PRESETS.has(b.default_theme)) {
+    await upsertDefaultTheme(b.default_theme);
+  }
+
   await writeAuditLog(
     req,
     'UPDATE_BRANDING',
@@ -110,6 +149,7 @@ router.put('/billing/branding', requirePermission('settings:manage'), async (req
   );
 
   const s = await getBillingSettings();
+  const defaultTheme = await getStoredDefaultTheme();
   res.json({
     billing_title: s.billing_title,
     isp_name: s.isp_name,
@@ -118,7 +158,27 @@ router.put('/billing/branding', requirePermission('settings:manage'), async (req
     isp_email: s.isp_email,
     isp_logo_data_url: s.isp_logo_data_url,
     footer_text: s.footer_text,
+    default_theme: defaultTheme,
   });
+});
+
+router.put('/billing/theme-default', requirePermission('settings:manage'), async (req: AuthenticatedRequest, res) => {
+  const requestedTheme = String(req.body?.default_theme || '').trim();
+  if (!VALID_THEME_PRESETS.has(requestedTheme)) {
+    res.status(400).json({ error: 'Pilihan tema default tidak valid.' });
+    return;
+  }
+
+  await upsertDefaultTheme(requestedTheme);
+  await writeAuditLog(
+    req,
+    'UPDATE_DEFAULT_THEME',
+    'system_settings',
+    0,
+    `Mengubah tema default aplikasi ke "${requestedTheme}"`
+  );
+
+  res.json({ ok: true, default_theme: requestedTheme });
 });
 
 router.get('/billing/settings', requirePermission('billing:read'), async (_req, res) => {

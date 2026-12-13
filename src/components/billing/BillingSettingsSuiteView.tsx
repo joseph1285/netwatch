@@ -2,14 +2,17 @@ import React, { useEffect, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   AlertTriangle,
+  Check,
   CheckCircle2,
   Database,
   Download,
+  Palette,
   Play,
   Plus,
   QrCode,
   Radio,
   RefreshCw,
+  RotateCcw,
   Router,
   Save,
   Trash2,
@@ -17,6 +20,7 @@ import {
 } from 'lucide-react';
 import { apiFetch } from '../../lib/api';
 import { formatRupiah } from '../../lib/billingFormat';
+import { THEME_CATALOG, getThemeMeta, isValidThemePreset, type ThemePresetId } from '../../lib/themes';
 import { useAppStore } from '../../store/authStore';
 import { Button, Input, Panel, Select, useToast } from '../ui';
 import { BillingStatusBadge } from './BillingStatus';
@@ -134,6 +138,7 @@ export function BillingSettingsSuiteView({ section }: { section: SettingsSection
         isp_email: string;
         isp_logo_data_url: string;
         footer_text: string;
+        default_theme?: string;
       }>('/api/billing/branding'),
   });
   const [brandingForm, setBrandingForm] = useState({
@@ -2143,6 +2148,12 @@ export function BillingSettingsSuiteView({ section }: { section: SettingsSection
             </div>
           </Panel>
         </div>
+
+        <DefaultThemeSettingsPanel
+          serverDefaultTheme={
+            isValidThemePreset(brandingData?.default_theme) ? brandingData.default_theme : 'light'
+          }
+        />
       </div>
     );
   }
@@ -2152,8 +2163,8 @@ export function BillingSettingsSuiteView({ section }: { section: SettingsSection
       <div className="space-y-6">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
-            <h1 className="text-xl font-bold">Pengaturan Sistem, Profil Bisnis &amp; Hak Akses (RBAC)</h1>
-            <p className="text-xs text-slate-500 mt-0.5">Kelola identitas bisnis, nama billing, footer, serta hak akses untuk 6 role pengguna.</p>
+            <h1 className="text-xl font-bold">Pengaturan Sistem, Tema Default &amp; Hak Akses (RBAC)</h1>
+            <p className="text-xs text-slate-500 mt-0.5">Kelola tema default tampilan, identitas bisnis, nama billing, footer, serta hak akses role pengguna.</p>
           </div>
           <Button variant="secondary" size="sm" onClick={() => setActiveNav('billing-set-branding')}>
             Buka Halaman Khusus Profil Bisnis &amp; Logo
@@ -2161,6 +2172,12 @@ export function BillingSettingsSuiteView({ section }: { section: SettingsSection
         </div>
 
         {notice && <div className="rounded border border-emerald-300 bg-emerald-50 dark:bg-emerald-950/30 px-4 py-2 text-xs">{notice}</div>}
+
+        <DefaultThemeSettingsPanel
+          serverDefaultTheme={
+            isValidThemePreset(brandingData?.default_theme) ? brandingData.default_theme : 'light'
+          }
+        />
 
         {billForm && (
           <Panel className="p-5 space-y-4">
@@ -2893,5 +2910,199 @@ sudo bash scripts/update.sh /tmp/khalifa-release-baru.tar.gz`}
         )}
       </Panel>
     </div>
+  );
+}
+
+function DefaultThemeSettingsPanel({ serverDefaultTheme }: { serverDefaultTheme: ThemePresetId }) {
+  const queryClient = useQueryClient();
+  const { toast } = useToast();
+  const activePreset = useAppStore((s) => s.themePreset);
+  const hasCustomTheme = useAppStore((s) => s.hasCustomTheme);
+  const setThemePreset = useAppStore((s) => s.setThemePreset);
+  const resetToDefaultTheme = useAppStore((s) => s.resetToDefaultTheme);
+
+  const [selectedTheme, setSelectedTheme] = useState<ThemePresetId>(serverDefaultTheme);
+  const [applyToCurrentBrowser, setApplyToCurrentBrowser] = useState(true);
+
+  useEffect(() => {
+    setSelectedTheme(serverDefaultTheme);
+  }, [serverDefaultTheme]);
+
+  const saveDefaultThemeMutation = useMutation({
+    mutationFn: (default_theme: ThemePresetId) =>
+      apiFetch<{ ok: boolean; default_theme: ThemePresetId }>('/api/billing/theme-default', {
+        method: 'PUT',
+        body: JSON.stringify({ default_theme }),
+      }),
+    onSuccess: (res) => {
+      if (applyToCurrentBrowser) {
+        resetToDefaultTheme(res.default_theme);
+      }
+      void queryClient.invalidateQueries({ queryKey: ['billing-branding'] });
+      void queryClient.invalidateQueries({ queryKey: ['auth-branding'] });
+      toast({
+        title: `Tema default diubah ke ${getThemeMeta(res.default_theme).name}`,
+        description: applyToCurrentBrowser
+          ? 'Tema baru langsung diterapkan ke tampilan browser Anda.'
+          : 'Pengguna baru atau sesi tanpa preferensi khusus akan menggunakan tema ini.',
+        variant: 'success',
+      });
+    },
+    onError: (err) => {
+      toast({
+        title: 'Gagal menyimpan tema default',
+        description: err instanceof Error ? err.message : undefined,
+        variant: 'error',
+      });
+    },
+  });
+
+  const serverMeta = getThemeMeta(serverDefaultTheme);
+
+  return (
+    <Panel className="p-5 space-y-4">
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <div>
+          <h3 className="text-sm font-semibold flex items-center gap-2">
+            <Palette className="h-4 w-4 text-[#9333EA]" />
+            <span>Tema Tampilan Default Aplikasi</span>
+          </h3>
+          <p className="text-xs text-slate-500 mt-0.5">
+            Pilih tema standar untuk seluruh browser &amp; halaman login. Tersedia pilihan tema bernuansa lembut yang sejuk di mata untuk pemantauan jangka panjang.
+          </p>
+        </div>
+        <div className="text-xs text-slate-500">
+          Default tersimpan: <span className="font-semibold text-slate-800 dark:text-slate-100">{serverMeta.name}</span>
+        </div>
+      </div>
+
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+        {THEME_CATALOG.map((preset) => {
+          const isSelected = selectedTheme === preset.id;
+          const isSavedDefault = serverDefaultTheme === preset.id;
+          const isBrowserActive = activePreset === preset.id;
+
+          return (
+            <button
+              key={preset.id}
+              type="button"
+              onClick={() => setSelectedTheme(preset.id)}
+              className={`text-left rounded-xl border p-3.5 transition-all cursor-pointer space-y-2.5 ${
+                isSelected
+                  ? 'border-[#9333EA] ring-2 ring-[#9333EA]/20 bg-[#F3E8FF]/35 dark:bg-[#9333EA]/10'
+                  : 'border-slate-200 dark:border-slate-800 hover:border-slate-300 dark:hover:border-slate-700'
+              }`}
+            >
+              {/* Miniature color preview */}
+              <div
+                className="h-14 rounded-lg border border-black/10 dark:border-white/10 p-2 flex flex-col justify-between"
+                style={{ backgroundColor: preset.swatches.canvas }}
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-1.5">
+                    <span
+                      className="h-2.5 w-2.5 rounded-full"
+                      style={{ backgroundColor: preset.swatches.primary }}
+                    />
+                    <span
+                      className="h-2 w-12 rounded-sm opacity-75"
+                      style={{ backgroundColor: preset.swatches.ink }}
+                    />
+                  </div>
+                  <span
+                    className="h-2 w-6 rounded-sm"
+                    style={{ backgroundColor: preset.swatches.primary }}
+                  />
+                </div>
+                <div
+                  className="h-5 rounded border border-black/5 px-2 flex items-center justify-between"
+                  style={{ backgroundColor: preset.swatches.surface }}
+                >
+                  <span
+                    className="h-1.5 w-16 rounded-sm opacity-50"
+                    style={{ backgroundColor: preset.swatches.ink }}
+                  />
+                  <span
+                    className="h-2 w-2 rounded-full"
+                    style={{ backgroundColor: preset.swatches.primary }}
+                  />
+                </div>
+              </div>
+
+              <div className="space-y-1">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-semibold">{preset.name}</span>
+                  <span className="text-[11px] text-slate-500">
+                    {preset.mode === 'dark' ? 'Gelap' : 'Sejuk / Terang'}
+                  </span>
+                </div>
+                <p className="text-[11px] text-slate-500 leading-relaxed line-clamp-2">
+                  {preset.description}
+                </p>
+                <div className="pt-1 flex items-center justify-between text-[11px]">
+                  <span className="text-slate-500">
+                    {isSavedDefault ? 'Default Sistem' : isBrowserActive ? 'Aktif di browser ini' : '\u00A0'}
+                  </span>
+                  {isSelected && (
+                    <span className="inline-flex items-center gap-1 font-semibold text-[#7E22CE] dark:text-[#D8B4FE]">
+                      <Check className="h-3 w-3" /> Dipilih
+                    </span>
+                  )}
+                </div>
+              </div>
+            </button>
+          );
+        })}
+      </div>
+
+      <div className="pt-2 border-t border-slate-200 dark:border-slate-800 flex flex-wrap items-center justify-between gap-3 text-xs">
+        <label className="inline-flex items-center gap-2 cursor-pointer select-none">
+          <input
+            type="checkbox"
+            checked={applyToCurrentBrowser}
+            onChange={(e) => setApplyToCurrentBrowser(e.target.checked)}
+          />
+          <span>Terapkan langsung ke browser saya saat menyimpan</span>
+        </label>
+
+        <div className="flex flex-wrap items-center gap-2">
+          {hasCustomTheme && (
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              onClick={() => {
+                resetToDefaultTheme(serverDefaultTheme);
+                setSelectedTheme(serverDefaultTheme);
+                toast({
+                  title: `Browser dikembalikan ke tema default (${serverMeta.name})`,
+                  variant: 'info',
+                });
+              }}
+            >
+              <RotateCcw className="h-3.5 w-3.5" />
+              Ikuti Default Sistem
+            </Button>
+          )}
+          <Button
+            type="button"
+            variant="secondary"
+            size="sm"
+            onClick={() => setThemePreset(selectedTheme, true)}
+          >
+            Pratinjau Sekarang
+          </Button>
+          <Button
+            type="button"
+            size="sm"
+            onClick={() => saveDefaultThemeMutation.mutate(selectedTheme)}
+            disabled={saveDefaultThemeMutation.isPending}
+          >
+            <Save className="h-3.5 w-3.5" />
+            {saveDefaultThemeMutation.isPending ? 'Menyimpan...' : 'Simpan Tema Default'}
+          </Button>
+        </div>
+      </div>
+    </Panel>
   );
 }

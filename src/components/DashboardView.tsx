@@ -2,8 +2,6 @@ import React, { useMemo, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   Activity,
-  AlertTriangle,
-  ArrowDownToLine,
   ArrowUpRight,
   Bell,
   Clock,
@@ -11,7 +9,6 @@ import {
   Package,
   RefreshCw,
   Router,
-  Server,
   SlidersHorizontal,
   Users,
   Wallet,
@@ -21,7 +18,6 @@ import {
 import { apiFetch } from '../lib/api';
 import { useAppStore, type TimeRange } from '../store/authStore';
 import {
-  formatBps,
   formatDateTime,
   formatUptime,
   DEVICE_TYPE_LABELS,
@@ -131,15 +127,12 @@ const DEFAULT_NETWORK_WIDGETS: DashboardWidgetConfigItem[] = [
   { id: 'kpiPppoeActive', title: 'KPI: PPPoE Aktif', group: 'KPI Utama', visible: true, order: 1, size: 'sm', allowedSizes: ['sm', 'md'] },
   { id: 'kpiPppoeOffline', title: 'KPI: PPPoE Offline', group: 'KPI Utama', visible: true, order: 2, size: 'sm', allowedSizes: ['sm', 'md'] },
   { id: 'kpiMikrotikTotal', title: 'KPI: Total MikroTik', group: 'KPI Utama', visible: true, order: 3, size: 'sm', allowedSizes: ['sm', 'md'] },
-  { id: 'kpiDevicesOnline', title: 'KPI: Perangkat Online', group: 'KPI Utama', visible: true, order: 4, size: 'sm', allowedSizes: ['sm', 'md'] },
-  { id: 'kpiDevicesOffline', title: 'KPI: Perangkat Offline', group: 'KPI Utama', visible: true, order: 5, size: 'sm', allowedSizes: ['sm', 'md'] },
-  { id: 'kpiBandwidthDownload', title: 'KPI: Bandwidth Download', group: 'KPI Utama', visible: true, order: 6, size: 'md', allowedSizes: ['sm', 'md'] },
-  { id: 'mikrotikInterfaceTraffic', title: 'Monitor Trafik Interface MikroTik (ether1–ether10)', group: 'Grafik Jaringan', visible: true, order: 7, size: 'full', allowedSizes: ['md', 'lg', 'full'] },
-  { id: 'networkHealthOverview', title: 'Status Perangkat Jaringan', group: 'Perangkat & Latensi', visible: true, order: 8, size: 'full', allowedSizes: ['md', 'lg', 'full'] },
-  { id: 'externalLatency', title: 'Latensi DNS & Platform Populer', group: 'Perangkat & Latensi', visible: true, order: 9, size: 'full', allowedSizes: ['md', 'lg', 'full'] },
-  { id: 'serverPerformance', title: 'Performa Server Linux', group: 'Ringkasan Sistem', visible: true, order: 10, size: 'md', allowedSizes: ['md', 'full'] },
-  { id: 'alertSummary', title: 'Ringkasan Alert Aktif', group: 'Ringkasan Sistem', visible: true, order: 11, size: 'md', allowedSizes: ['md', 'full'] },
-  { id: 'quickAccess', title: 'Akses Cepat Operasional', group: 'Panel Operasional', visible: false, order: 12, size: 'full', allowedSizes: ['md', 'lg', 'full'] },
+  { id: 'mikrotikInterfaceTraffic', title: 'Monitor Trafik Interface MikroTik (ether1–ether10)', group: 'Grafik Jaringan', visible: true, order: 4, size: 'full', allowedSizes: ['md', 'lg', 'full'] },
+  { id: 'networkHealthOverview', title: 'Status Perangkat Jaringan', group: 'Perangkat & Latensi', visible: true, order: 5, size: 'full', allowedSizes: ['md', 'lg', 'full'] },
+  { id: 'externalLatency', title: 'Latensi DNS & Platform Populer', group: 'Perangkat & Latensi', visible: true, order: 6, size: 'full', allowedSizes: ['md', 'lg', 'full'] },
+  { id: 'serverPerformance', title: 'Performa Server Linux', group: 'Ringkasan Sistem', visible: true, order: 7, size: 'md', allowedSizes: ['md', 'full'] },
+  { id: 'alertSummary', title: 'Ringkasan Alert Aktif', group: 'Ringkasan Sistem', visible: true, order: 8, size: 'md', allowedSizes: ['md', 'full'] },
+  { id: 'quickAccess', title: 'Akses Cepat Operasional', group: 'Panel Operasional', visible: false, order: 9, size: 'full', allowedSizes: ['md', 'lg', 'full'] },
 ];
 
 const TIME_RANGES: Array<{ value: TimeRange; label: string }> = [
@@ -322,7 +315,6 @@ export function DashboardView() {
   });
 
   const ds = data?.deviceSummary;
-  const np = data?.networkPerformance;
   const sp = data?.serverPerformance;
   const al = data?.alertSummary;
   const pp = data?.pppoeSummary;
@@ -401,42 +393,6 @@ export function DashboardView() {
             icon={<Router className="h-5 w-5" />}
             tone="pink"
             onClick={() => setActiveNav('devices')}
-          />
-        );
-      case 'kpiDevicesOnline':
-        return (
-          <StatCard
-            title="Perangkat Online"
-            value={ds?.onlineDevices ?? 0}
-            subtitle={`Dari ${ds?.totalDevices ?? 0} perangkat`}
-            icon={<Server className="h-5 w-5" />}
-            tone="success"
-            onClick={() => setActiveNav('devices')}
-          />
-        );
-      case 'kpiDevicesOffline':
-        return (
-          <StatCard
-            title="Perangkat Offline"
-            value={ds?.offlineDevices ?? 0}
-            subtitle={
-              (ds?.warningDevices ?? 0) > 0
-                ? `${ds?.warningDevices} status warning`
-                : 'Tidak ada gangguan kritis'
-            }
-            icon={<AlertTriangle className="h-5 w-5" />}
-            tone={(ds?.offlineDevices ?? 0) > 0 ? 'danger' : 'neutral'}
-            onClick={() => setActiveNav('alerts')}
-          />
-        );
-      case 'kpiBandwidthDownload':
-        return (
-          <StatCard
-            title="Bandwidth Download"
-            value={formatBps(np?.totalDownloadBps ?? 0)}
-            subtitle={`Ketersediaan ${np?.networkAvailability ?? 100}%`}
-            icon={<ArrowDownToLine className="h-5 w-5" />}
-            tone="purple"
           />
         );
       case 'mikrotikInterfaceTraffic':

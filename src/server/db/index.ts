@@ -760,6 +760,7 @@ class NetWatchDatabase {
       ['default_poll_interval_sec', '15', 'Default SNMP/RouterOS/Linux metrics polling interval (seconds)'],
       ['alert_cooldown_sec', '300', 'Default alert notification cooldown window (seconds)'],
       ['traffic_anomaly_multiplier', '3.0', 'Traffic spike anomaly multiplier over trailing baseline'],
+      ['default_theme', 'light', 'Default UI theme preset'],
     ];
     for (const [k, v, d] of settingsDefaults) {
       const exists = await this.queryOne('SELECT key FROM system_settings WHERE key = $1', [k]);
