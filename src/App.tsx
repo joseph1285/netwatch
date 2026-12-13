@@ -917,7 +917,7 @@ function NetWatchWorkspace() {
       >
         {[
           { id: 'dashboard' as NavSection, label: 'Overview', icon: Activity },
-          { id: 'devices' as NavSection, label: 'Monitoring', icon: Server },
+          { id: 'billing-dashboard-utama' as NavSection, label: 'Billing', icon: LayoutDashboard },
           { id: 'billing-customers' as NavSection, label: 'Pelanggan', icon: Users },
           { id: 'billing-finance' as NavSection, label: 'Keuangan', icon: Wallet },
         ].map((item) => {
