@@ -636,36 +636,36 @@ function NetWatchWorkspace() {
 
       {/* Main Content */}
       <div className="flex-1 flex flex-col min-w-0">
-        <header className="h-14 px-4 sm:px-6 border-b border-[#E9E2F0] dark:border-[#2B223D] bg-white/90 dark:bg-[#181226]/90 backdrop-blur-md flex items-center justify-between gap-3 shrink-0 sticky top-0 z-30">
+        <header className="nw-topbar h-14 px-4 sm:px-6 border-b border-[#E9E2F0] dark:border-[#2B223D] bg-white/90 dark:bg-[#181226]/90 backdrop-blur-md flex items-center justify-between gap-3 shrink-0 sticky top-0 z-30">
           <div className="flex items-center gap-3 min-w-0">
             <button
               type="button"
               onClick={() => setMobileMenuOpen(true)}
-              className="lg:hidden p-1.5 rounded-xl hover:bg-[#F7F5FA] dark:hover:bg-[#241B38] text-[#241B32] dark:text-white cursor-pointer"
+              className="nw-topbar-btn lg:hidden p-1.5 rounded-xl hover:bg-[#F7F5FA] dark:hover:bg-[#241B38] text-[#241B32] dark:text-white cursor-pointer"
               aria-label="Buka Navigasi"
             >
               <Menu className="h-5 w-5" />
             </button>
             <div className="flex items-center gap-2 text-sm min-w-0 truncate">
-              <span className="text-[#766B83] dark:text-[#9D8FB5] whitespace-nowrap hidden sm:inline">
+              <span className="nw-topbar-muted text-[#766B83] dark:text-[#9D8FB5] whitespace-nowrap hidden sm:inline">
                 {breadcrumb.group}
               </span>
-              <span className="text-[#E9E2F0] dark:text-[#34294B] hidden sm:inline">/</span>
-              <span className="font-semibold text-[#241B32] dark:text-[#F4EFFA] truncate">
+              <span className="nw-topbar-muted text-[#E9E2F0] dark:text-[#34294B] hidden sm:inline">/</span>
+              <span className="nw-topbar-title font-semibold text-[#241B32] dark:text-[#F4EFFA] truncate">
                 {breadcrumb.label}
               </span>
             </div>
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
-            <div className="hidden md:inline-flex items-center rounded-xl border border-[#E9E2F0] dark:border-[#2B223D] bg-[#F7F5FA] dark:bg-[#120D1D] p-1 text-xs">
+            <div className="nw-topbar-switcher hidden md:inline-flex items-center rounded-xl border border-[#E9E2F0] dark:border-[#2B223D] bg-[#F7F5FA] dark:bg-[#120D1D] p-1 text-xs">
               <button
                 type="button"
                 onClick={() => selectRoute('dashboard')}
                 className={`px-3 py-1 rounded-lg font-medium whitespace-nowrap transition-all cursor-pointer ${
                   !isBillingRoute
-                    ? 'bg-white dark:bg-[#9333EA] text-[#7E22CE] dark:text-white shadow-xs'
-                    : 'text-[#766B83] dark:text-[#B5A8C9] hover:text-[#241B32] dark:hover:text-white'
+                    ? 'nw-topbar-pill-active bg-white dark:bg-[#9333EA] text-[#7E22CE] dark:text-white shadow-xs'
+                    : 'nw-topbar-pill text-[#766B83] dark:text-[#B5A8C9] hover:text-[#241B32] dark:hover:text-white'
                 }`}
               >
                 NetWatch NOC
@@ -675,8 +675,8 @@ function NetWatchWorkspace() {
                 onClick={() => selectRoute('billing-dashboard-utama')}
                 className={`px-3 py-1 rounded-lg font-medium whitespace-nowrap transition-all cursor-pointer ${
                   isBillingRoute
-                    ? 'bg-white dark:bg-[#9333EA] text-[#7E22CE] dark:text-white shadow-xs'
-                    : 'text-[#766B83] dark:text-[#B5A8C9] hover:text-[#241B32] dark:hover:text-white'
+                    ? 'nw-topbar-pill-active bg-white dark:bg-[#9333EA] text-[#7E22CE] dark:text-white shadow-xs'
+                    : 'nw-topbar-pill text-[#766B83] dark:text-[#B5A8C9] hover:text-[#241B32] dark:hover:text-white'
                 }`}
               >
                 {branding.billing_title}
@@ -686,7 +686,7 @@ function NetWatchWorkspace() {
             <button
               type="button"
               onClick={() => selectRoute('alerts')}
-              className="relative p-2 rounded-xl border border-[#E9E2F0] dark:border-[#2B223D] bg-white dark:bg-[#181226] hover:bg-[#F7F5FA] dark:hover:bg-[#241B38] text-[#766B83] dark:text-[#B5A8C9] cursor-pointer transition-colors"
+              className="nw-topbar-btn relative p-2 rounded-xl border border-[#E9E2F0] dark:border-[#2B223D] bg-white dark:bg-[#181226] hover:bg-[#F7F5FA] dark:hover:bg-[#241B38] text-[#766B83] dark:text-[#B5A8C9] cursor-pointer transition-colors"
               title="Notifikasi & Alert Jaringan"
             >
               <Bell className="h-4 w-4" />
@@ -700,7 +700,7 @@ function NetWatchWorkspace() {
             <Dropdown
               trigger={
                 <span
-                  className="inline-flex items-center gap-1.5 px-2.5 py-2 rounded-xl border border-[#E9E2F0] dark:border-[#2B223D] bg-white dark:bg-[#181226] hover:bg-[#F7F5FA] dark:hover:bg-[#241B38] text-xs font-medium text-[#766B83] dark:text-[#B5A8C9] cursor-pointer transition-colors"
+                  className="nw-topbar-btn inline-flex items-center gap-1.5 px-2.5 py-2 rounded-xl border border-[#E9E2F0] dark:border-[#2B223D] bg-white dark:bg-[#181226] hover:bg-[#F7F5FA] dark:hover:bg-[#241B38] text-xs font-medium text-[#766B83] dark:text-[#B5A8C9] cursor-pointer transition-colors"
                   title={`Tema Tampilan: ${getThemeMeta(themePreset).name}`}
                 >
                   {theme === 'dark' ? (

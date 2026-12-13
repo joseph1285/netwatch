@@ -43,6 +43,7 @@ router.get('/status', async (_req, res) => {
 
 const VALID_THEME_PRESETS = new Set([
   'light',
+  'soft-pro',
   'sage-breeze',
   'ocean-calm',
   'warm-sand',

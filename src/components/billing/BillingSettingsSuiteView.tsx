@@ -2995,37 +2995,58 @@ function DefaultThemeSettingsPanel({ serverDefaultTheme }: { serverDefaultTheme:
             >
               {/* Miniature color preview */}
               <div
-                className="h-14 rounded-lg border border-black/10 dark:border-white/10 p-2 flex flex-col justify-between"
+                className="h-14 rounded-lg border border-black/10 dark:border-white/10 overflow-hidden flex flex-col justify-between"
                 style={{ backgroundColor: preset.swatches.canvas }}
               >
-                <div className="flex items-center justify-between gap-2">
+                <div
+                  className="px-2 py-1 flex items-center justify-between gap-2"
+                  style={
+                    preset.swatches.header
+                      ? { backgroundColor: preset.swatches.header }
+                      : undefined
+                  }
+                >
                   <div className="flex items-center gap-1.5">
                     <span
                       className="h-2.5 w-2.5 rounded-full"
-                      style={{ backgroundColor: preset.swatches.primary }}
+                      style={{
+                        backgroundColor: preset.swatches.header
+                          ? '#FFFFFF'
+                          : preset.swatches.primary,
+                      }}
                     />
                     <span
                       className="h-2 w-12 rounded-sm opacity-75"
-                      style={{ backgroundColor: preset.swatches.ink }}
+                      style={{
+                        backgroundColor: preset.swatches.header
+                          ? '#FFFFFF'
+                          : preset.swatches.ink,
+                      }}
                     />
                   </div>
                   <span
                     className="h-2 w-6 rounded-sm"
-                    style={{ backgroundColor: preset.swatches.primary }}
+                    style={{
+                      backgroundColor: preset.swatches.header
+                        ? 'rgba(255,255,255,0.75)'
+                        : preset.swatches.primary,
+                    }}
                   />
                 </div>
-                <div
-                  className="h-5 rounded border border-black/5 px-2 flex items-center justify-between"
-                  style={{ backgroundColor: preset.swatches.surface }}
-                >
-                  <span
-                    className="h-1.5 w-16 rounded-sm opacity-50"
-                    style={{ backgroundColor: preset.swatches.ink }}
-                  />
-                  <span
-                    className="h-2 w-2 rounded-full"
-                    style={{ backgroundColor: preset.swatches.primary }}
-                  />
+                <div className="px-2 pb-1.5">
+                  <div
+                    className="h-5 rounded border border-black/5 px-2 flex items-center justify-between"
+                    style={{ backgroundColor: preset.swatches.surface }}
+                  >
+                    <span
+                      className="h-1.5 w-16 rounded-sm opacity-50"
+                      style={{ backgroundColor: preset.swatches.ink }}
+                    />
+                    <span
+                      className="h-2 w-2 rounded-full"
+                      style={{ backgroundColor: preset.swatches.primary }}
+                    />
+                  </div>
                 </div>
               </div>
 

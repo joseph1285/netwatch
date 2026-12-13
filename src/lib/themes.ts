@@ -1,5 +1,6 @@
 export type ThemePresetId =
   | 'light'
+  | 'soft-pro'
   | 'sage-breeze'
   | 'ocean-calm'
   | 'warm-sand'
@@ -16,10 +17,24 @@ export interface ThemePresetMeta {
     surface: string;
     primary: string;
     ink: string;
+    header?: string;
   };
 }
 
 export const THEME_CATALOG: ThemePresetMeta[] = [
+  {
+    id: 'soft-pro',
+    name: 'Soft Pro Violet',
+    description: 'Header ungu cerah dengan kanvas abu-abu sejuk & kartu putih bersih ala Soft Pro',
+    mode: 'light',
+    swatches: {
+      canvas: '#F2F4F8',
+      surface: '#FFFFFF',
+      primary: '#7C3AED',
+      ink: '#2D3340',
+      header: '#7C3AED',
+    },
+  },
   {
     id: 'sage-breeze',
     name: 'Sage Mint',

@@ -81,10 +81,25 @@ async function findCustomerByNormalizedPhone(rawPhone: string) {
   return all.find((c) => normalizeWhatsappPhone(c.whatsapp_number) === norm) || null;
 }
 
+const VALID_THEME_PRESETS = new Set([
+  'light',
+  'soft-pro',
+  'sage-breeze',
+  'ocean-calm',
+  'warm-sand',
+  'dark',
+  'nordic-night',
+]);
+
 // --- PUBLIC PORTAL BRANDING & AUTH MODE ---
 router.get('/portal/branding', async (_req, res) => {
   const settings = await getBillingSettings();
   const authMode = await getPortalAuthMode();
+  const themeRow = await db.queryOne<{ value: string }>(
+    "SELECT value FROM system_settings WHERE key = 'default_theme'"
+  );
+  const defaultTheme =
+    themeRow?.value && VALID_THEME_PRESETS.has(themeRow.value) ? themeRow.value : 'light';
   res.json({
     billing_title: settings.billing_title || 'Khalifa Billing',
     isp_name: settings.isp_name || 'Khalifa Network',
@@ -94,6 +109,7 @@ router.get('/portal/branding', async (_req, res) => {
     isp_logo_data_url: settings.isp_logo_data_url || '',
     footer_text: settings.footer_text || '',
     auth_mode: authMode,
+    default_theme: defaultTheme,
   });
 });
 

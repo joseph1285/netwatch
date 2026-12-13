@@ -1,6 +1,8 @@
 import React, { useEffect, useState } from 'react';
 import { Check, Copy, CreditCard, KeyRound, LogOut, Receipt, Router, ShieldCheck, Smartphone, Wifi } from 'lucide-react';
 import { formatPeriodeIndo, formatRupiah, formatTanggalIndo } from '../../lib/billingFormat';
+import { isValidThemePreset } from '../../lib/themes';
+import { useAppStore } from '../../store/authStore';
 import { BillingStatusBadge } from '../billing/BillingStatus';
 import { Button, Input, Panel } from '../ui';
 
@@ -13,6 +15,7 @@ interface PortalBranding {
   isp_logo_data_url: string;
   footer_text: string;
   auth_mode: 'pin_or_otp' | 'pin_only' | 'otp_only';
+  default_theme?: string;
 }
 
 interface PortalMePayload {
@@ -130,15 +133,20 @@ export function CustomerPortalView() {
   const [pinMsg, setPinMsg] = useState('');
   const [copiedAcc, setCopiedAcc] = useState<string | null>(null);
 
+  const syncServerDefaultTheme = useAppStore((s) => s.syncServerDefaultTheme);
+
   useEffect(() => {
     void portalFetch<PortalBranding>('/api/portal/branding')
       .then((b) => {
         setBranding(b);
         if (b.auth_mode === 'otp_only') setLoginMethod('otp');
         else if (b.auth_mode === 'pin_only') setLoginMethod('pin');
+        if (b.default_theme && isValidThemePreset(b.default_theme)) {
+          syncServerDefaultTheme(b.default_theme);
+        }
       })
       .catch(() => undefined);
-  }, []);
+  }, [syncServerDefaultTheme]);
 
   const loadPortalMe = async (activeToken: string) => {
     setLoadingMe(true);
@@ -253,28 +261,28 @@ export function CustomerPortalView() {
   if (!token || !meData) {
     const authMode = branding?.auth_mode || 'pin_or_otp';
     return (
-      <div className="min-h-screen bg-slate-100 dark:bg-[#0B111E] text-slate-900 dark:text-slate-100 flex flex-col justify-between p-4">
+      <div className="min-h-screen bg-[#F7F5FA] dark:bg-[#100C18] text-[#241B32] dark:text-[#F4EFFA] flex flex-col justify-between p-4">
         <div className="max-w-md w-full mx-auto my-auto space-y-5">
           <div className="text-center space-y-2">
-            <div className="h-14 w-14 rounded-2xl bg-[#0B152A] border border-sky-500/30 mx-auto flex items-center justify-center overflow-hidden shadow-md">
+            <div className="h-14 w-14 rounded-2xl bg-[#9333EA] border border-[#E9E2F0] dark:border-[#2B223D] mx-auto flex items-center justify-center overflow-hidden shadow-md">
               {branding?.isp_logo_data_url ? (
                 <img src={branding.isp_logo_data_url} alt={ispName} className="h-full w-full object-contain bg-white" />
               ) : (
-                <Wifi className="h-7 w-7 text-sky-400" />
+                <Wifi className="h-7 w-7 text-white" />
               )}
             </div>
             <h1 className="text-xl font-bold">{ispName}</h1>
-            <p className="text-xs text-slate-500">Portal Layanan Pelanggan — Cek Tagihan &amp; Atur WiFi Mandiri</p>
+            <p className="text-xs text-[#766B83] dark:text-[#9D8FB5]">Portal Layanan Pelanggan — Cek Tagihan &amp; Atur WiFi Mandiri</p>
           </div>
 
           <Panel className="p-6 space-y-4">
             {authMode === 'pin_or_otp' && (
-              <div className="grid grid-cols-2 gap-2 p-1 rounded-lg bg-slate-100 dark:bg-[#0B111E] text-xs">
+              <div className="grid grid-cols-2 gap-2 p-1 rounded-lg bg-[#F7F5FA] dark:bg-[#140F20] border border-[#E9E2F0] dark:border-[#2B223D] text-xs">
                 <button
                   type="button"
                   onClick={() => { setLoginMethod('pin'); setAuthError(''); }}
-                  className={`py-2 rounded-md font-medium cursor-pointer ${
-                    loginMethod === 'pin' ? 'bg-sky-600 text-white' : 'text-slate-600 dark:text-slate-300'
+                  className={`py-2 rounded-md font-medium cursor-pointer transition-colors ${
+                    loginMethod === 'pin' ? 'bg-[#9333EA] text-white' : 'text-[#766B83] dark:text-[#B5A8C9]'
                   }`}
                 >
                   Masuk dengan PIN
@@ -282,8 +290,8 @@ export function CustomerPortalView() {
                 <button
                   type="button"
                   onClick={() => { setLoginMethod('otp'); setAuthError(''); }}
-                  className={`py-2 rounded-md font-medium cursor-pointer ${
-                    loginMethod === 'otp' ? 'bg-sky-600 text-white' : 'text-slate-600 dark:text-slate-300'
+                  className={`py-2 rounded-md font-medium cursor-pointer transition-colors ${
+                    loginMethod === 'otp' ? 'bg-[#9333EA] text-white' : 'text-[#766B83] dark:text-[#B5A8C9]'
                   }`}
                 >
                   OTP WhatsApp
@@ -374,24 +382,24 @@ export function CustomerPortalView() {
     .reduce((acc, i) => acc + Number(i.remaining_amount), 0);
 
   return (
-    <div className="min-h-screen bg-slate-100 dark:bg-[#0B111E] text-slate-900 dark:text-slate-100 flex flex-col">
-      <header className="bg-[#0B152A] text-white px-4 py-3 border-b border-[#172542]">
+    <div className="min-h-screen bg-[#F7F5FA] dark:bg-[#100C18] text-[#241B32] dark:text-[#F4EFFA] flex flex-col">
+      <header className="nw-topbar bg-white/90 dark:bg-[#181226]/90 backdrop-blur-md px-4 py-3 border-b border-[#E9E2F0] dark:border-[#2B223D]">
         <div className="max-w-5xl mx-auto flex items-center justify-between gap-3">
           <div className="flex items-center gap-2.5 min-w-0">
-            <div className="h-9 w-9 rounded-lg bg-sky-500/20 border border-sky-400/30 flex items-center justify-center overflow-hidden shrink-0">
+            <div className="h-9 w-9 rounded-lg bg-[#9333EA] flex items-center justify-center overflow-hidden shrink-0">
               {branding?.isp_logo_data_url ? (
                 <img src={branding.isp_logo_data_url} alt={ispName} className="h-full w-full object-contain bg-white" />
               ) : (
-                <Wifi className="h-5 w-5 text-sky-400" />
+                <Wifi className="h-5 w-5 text-white" />
               )}
             </div>
             <div className="min-w-0 leading-tight">
-              <div className="font-bold text-sm truncate">{ispName}</div>
-              <div className="text-[11px] text-sky-300 truncate">Portal Pelanggan · {profile.customer_code}</div>
+              <div className="nw-topbar-title font-bold text-sm text-[#241B32] dark:text-[#F4EFFA] truncate">{ispName}</div>
+              <div className="nw-topbar-muted text-[11px] text-[#766B83] dark:text-[#9D8FB5] truncate">Portal Pelanggan · {profile.customer_code}</div>
             </div>
           </div>
 
-          <Button variant="secondary" size="sm" onClick={handleLogout}>
+          <Button variant="secondary" size="sm" onClick={handleLogout} className="nw-topbar-btn">
             <LogOut className="h-3.5 w-3.5" /> Keluar
           </Button>
         </div>
@@ -451,7 +459,7 @@ export function CustomerPortalView() {
 
             {ontDevice ? (
               <>
-                <div className="rounded-md bg-slate-50 dark:bg-[#0B111E] border border-slate-200 dark:border-slate-800 p-3 text-xs space-y-1 font-mono">
+                <div className="rounded-xl bg-[#FAF8FC] dark:bg-[#140F20] border border-[#E9E2F0] dark:border-[#2B223D] p-3 text-xs space-y-1 font-mono">
                   <div>Model: {ontDevice.manufacturer} {ontDevice.model_name}</div>
                   <div>Serial: {ontDevice.serial_number || ontDevice.device_id}</div>
                   <div>SSID Aktif: <strong>{ontDevice.wifi_ssid || '-'}</strong> · Optik RX: {ontDevice.rx_power || '-'}</div>
@@ -523,7 +531,7 @@ export function CustomerPortalView() {
               </div>
               <div className="space-y-2 text-xs">
                 {bankAccounts.map((b) => (
-                  <div key={b.id} className="p-3 rounded-md border border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2">
+                  <div key={b.id} className="p-3 rounded-xl border border-[#E9E2F0] dark:border-[#2B223D] bg-[#FAF8FC] dark:bg-[#140F20] flex items-center justify-between gap-2">
                     <div>
                       <div className="font-semibold">{b.bank_name || b.name}</div>
                       <div className="font-mono text-sm font-bold text-sky-600 dark:text-sky-400">{b.account_number}</div>
@@ -639,7 +647,7 @@ export function CustomerPortalView() {
         </div>
       </main>
 
-      <footer className="text-center text-[11px] text-slate-500 py-3 border-t border-slate-200 dark:border-slate-800">
+      <footer className="text-center text-[11px] text-[#766B83] dark:text-[#9D8FB5] py-3 border-t border-[#E9E2F0] dark:border-[#2B223D]">
         {branding?.footer_text || `${ispName} · Portal Pelanggan`}
       </footer>
     </div>

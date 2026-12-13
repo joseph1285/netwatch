@@ -56,6 +56,7 @@ async function createJsonBackupSnapshot(type: 'manual' | 'auto' | 'pre_delete', 
 
 const VALID_THEME_PRESETS = new Set([
   'light',
+  'soft-pro',
   'sage-breeze',
   'ocean-calm',
   'warm-sand',
