@@ -103,6 +103,9 @@ interface DashboardData {
     payment_number: string;
     payment_method: string;
     total_paid: number;
+    branch_share_amount?: number;
+    hq_net_amount?: number;
+    branch_name?: string | null;
     status: string;
     paid_at: string;
     customer_id: number;
@@ -1053,8 +1056,13 @@ export function BillingDashboardsView({ mode }: { mode: 'utama' | 'billing' }) {
                   </div>
                 </td>
                 <td className="py-2.5 uppercase font-mono">{py.payment_method}</td>
-                <td className="py-2.5 text-right font-mono tabular-nums font-semibold">
-                  {formatRupiah(py.total_paid)}
+                <td className="py-2.5 text-right font-mono tabular-nums">
+                  <div className="font-semibold">{formatRupiah(py.total_paid)}</div>
+                  {Number(py.branch_share_amount || 0) > 0 && (
+                    <div className="text-[10px] text-[#766B83] dark:text-slate-400">
+                      Pusat: {formatRupiah(Number(py.hq_net_amount ?? Math.max(0, py.total_paid - Number(py.branch_share_amount || 0))))}
+                    </div>
+                  )}
                 </td>
                 <td className="py-2.5 text-right">
                   <BillingStatusBadge status={py.status} />

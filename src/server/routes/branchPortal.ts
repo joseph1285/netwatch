@@ -79,9 +79,10 @@ router.post('/cabang/auth/login', async (req, res) => {
     password_hash: string;
     phone: string;
     address: string;
+    fee_amount: number;
     is_active: number | boolean;
   }>(
-    `SELECT id, branch_code, name, username, password_hash, phone, address, is_active
+    `SELECT id, branch_code, name, username, password_hash, phone, address, COALESCE(fee_amount, 0) as fee_amount, is_active
      FROM branches
      WHERE LOWER(username) = LOWER($1)`,
     [username]
@@ -131,6 +132,7 @@ router.post('/cabang/auth/login', async (req, res) => {
       username: branch.username,
       phone: branch.phone,
       address: branch.address,
+      fee_amount: Number(branch.fee_amount || 0),
     },
   });
 });
@@ -146,9 +148,10 @@ router.get('/cabang/me', requireBranchAuth, async (req: BranchAuthenticatedReque
     phone: string;
     address: string;
     notes: string;
+    fee_amount: number;
     last_login_at: string | null;
   }>(
-    `SELECT id, branch_code, name, username, phone, address, notes, last_login_at
+    `SELECT id, branch_code, name, username, phone, address, notes, COALESCE(fee_amount, 0) as fee_amount, last_login_at
      FROM branches WHERE id = $1`,
     [branchId]
   );
@@ -208,16 +211,24 @@ router.get('/cabang/dashboard', requireBranchAuth, async (req: BranchAuthenticat
 
   const payAgg = await db.queryOne<{
     verified_total: number;
+    verified_branch_income: number;
+    verified_hq_deposit: number;
     verified_count: number;
     pending_total: number;
+    pending_branch_income: number;
+    pending_hq_deposit: number;
     pending_count: number;
     rejected_total: number;
     rejected_count: number;
   }>(
     `SELECT
        COALESCE(SUM(CASE WHEN py.status = 'verified' THEN py.total_paid ELSE 0 END), 0) as verified_total,
+       COALESCE(SUM(CASE WHEN py.status = 'verified' THEN COALESCE(py.branch_share_amount, 0) ELSE 0 END), 0) as verified_branch_income,
+       COALESCE(SUM(CASE WHEN py.status = 'verified' THEN COALESCE(py.hq_net_amount, py.total_paid - COALESCE(py.branch_share_amount, 0)) ELSE 0 END), 0) as verified_hq_deposit,
        SUM(CASE WHEN py.status = 'verified' THEN 1 ELSE 0 END) as verified_count,
        COALESCE(SUM(CASE WHEN py.status = 'pending' THEN py.total_paid ELSE 0 END), 0) as pending_total,
+       COALESCE(SUM(CASE WHEN py.status = 'pending' THEN COALESCE(py.branch_share_amount, 0) ELSE 0 END), 0) as pending_branch_income,
+       COALESCE(SUM(CASE WHEN py.status = 'pending' THEN COALESCE(py.hq_net_amount, py.total_paid - COALESCE(py.branch_share_amount, 0)) ELSE 0 END), 0) as pending_hq_deposit,
        SUM(CASE WHEN py.status = 'pending' THEN 1 ELSE 0 END) as pending_count,
        COALESCE(SUM(CASE WHEN py.status = 'rejected' THEN py.total_paid ELSE 0 END), 0) as rejected_total,
        SUM(CASE WHEN py.status = 'rejected' THEN 1 ELSE 0 END) as rejected_count
@@ -229,6 +240,8 @@ router.get('/cabang/dashboard', requireBranchAuth, async (req: BranchAuthenticat
 
   const recentPayments = await db.query(
     `SELECT py.id, py.payment_number, py.paid_at, py.payment_method, py.total_paid, py.status,
+            COALESCE(py.branch_share_amount, 0) as branch_share_amount,
+            COALESCE(py.hq_net_amount, py.total_paid - COALESCE(py.branch_share_amount, 0)) as hq_net_amount,
             py.rejection_reason, py.notes, c.customer_code, c.full_name as customer_name
      FROM payments py
      JOIN customers c ON c.id = py.customer_id
@@ -256,8 +269,12 @@ router.get('/cabang/dashboard', requireBranchAuth, async (req: BranchAuthenticat
       totalBilled: Number(billAgg?.total_billed || 0),
       remainingBill: Number(billAgg?.remaining_bill || 0),
       verifiedPaymentsTotal: Number(payAgg?.verified_total || 0),
+      verifiedBranchIncomeTotal: Number(payAgg?.verified_branch_income || 0),
+      verifiedHqDepositTotal: Number(payAgg?.verified_hq_deposit || 0),
       verifiedPaymentsCount: Number(payAgg?.verified_count || 0),
       pendingPaymentsTotal: Number(payAgg?.pending_total || 0),
+      pendingBranchIncomeTotal: Number(payAgg?.pending_branch_income || 0),
+      pendingHqDepositTotal: Number(payAgg?.pending_hq_deposit || 0),
       pendingPaymentsCount: Number(payAgg?.pending_count || 0),
       rejectedPaymentsTotal: Number(payAgg?.rejected_total || 0),
       rejectedPaymentsCount: Number(payAgg?.rejected_count || 0),
@@ -343,15 +360,32 @@ router.post('/cabang/mikrotik/sync-status', requireBranchAuth, async (req: Branc
   res.json(result);
 });
 
-// Active payment methods / cash accounts for branch payment submission
-router.get('/cabang/cash-accounts', requireBranchAuth, async (_req, res) => {
-  const items = await db.query(
-    `SELECT id, name, COALESCE(bank_name, '') as bank_name, account_type, account_number, holder_name, COALESCE(is_default, 0) as is_default
-     FROM cash_accounts
-     WHERE is_active = 1 AND COALESCE(is_archived, 0) = 0
-     ORDER BY COALESCE(is_default, 0) DESC, id ASC`
+// Active payment methods / cash accounts allowed for this branch
+router.get('/cabang/cash-accounts', requireBranchAuth, async (req: BranchAuthenticatedRequest, res) => {
+  const branchId = req.branchAuth!.branchId;
+  const branchCfg = await db.queryOne<{ restrict_cash_accounts: number | boolean }>(
+    'SELECT COALESCE(restrict_cash_accounts, 0) as restrict_cash_accounts FROM branches WHERE id = $1',
+    [branchId]
   );
-  res.json({ items });
+  const isRestricted = Number(branchCfg?.restrict_cash_accounts || 0) === 1;
+
+  const items = isRestricted
+    ? await db.query(
+        `SELECT ca.id, ca.name, COALESCE(ca.bank_name, '') as bank_name, ca.account_type,
+                ca.account_number, ca.holder_name, COALESCE(ca.is_default, 0) as is_default
+         FROM cash_accounts ca
+         JOIN branch_cash_accounts bca ON bca.cash_account_id = ca.id
+         WHERE bca.branch_id = $1 AND ca.is_active = 1 AND COALESCE(ca.is_archived, 0) = 0
+         ORDER BY COALESCE(ca.is_default, 0) DESC, ca.id ASC`,
+        [branchId]
+      )
+    : await db.query(
+        `SELECT id, name, COALESCE(bank_name, '') as bank_name, account_type, account_number, holder_name, COALESCE(is_default, 0) as is_default
+         FROM cash_accounts
+         WHERE is_active = 1 AND COALESCE(is_archived, 0) = 0
+         ORDER BY COALESCE(is_default, 0) DESC, id ASC`
+      );
+  res.json({ items, restricted: isRestricted });
 });
 
 // Branch payment history (only for customers assigned to this branch)
@@ -386,6 +420,8 @@ router.get('/cabang/payments', requireBranchAuth, async (req: BranchAuthenticate
   const items = await db.query(
     `SELECT py.id, py.payment_number, py.customer_id, py.cash_account_id,
             py.payment_method, py.amount, py.admin_fee, py.total_paid, py.status,
+            COALESCE(py.branch_share_amount, 0) as branch_share_amount,
+            COALESCE(py.hq_net_amount, py.total_paid - COALESCE(py.branch_share_amount, 0)) as hq_net_amount,
             py.proof_file_name, py.proof_data_url, py.notes, py.paid_at,
             py.verified_by, py.verified_at, py.rejection_reason, py.rejected_by, py.rejected_at,
             py.submitted_by_branch_id, py.created_by, py.created_at,
@@ -443,23 +479,57 @@ router.post('/cabang/payments', requireBranchAuth, async (req: BranchAuthenticat
     ? (b.paymentMethod as 'cash' | 'bank_transfer' | 'qris' | 'va' | 'manual')
     : 'cash';
 
+  // Load branch settings (fee_amount & allowed cash accounts restriction) once server-side
+  const branchRow = await db.queryOne<{ fee_amount: number; restrict_cash_accounts: number | boolean }>(
+    'SELECT COALESCE(fee_amount, 0) as fee_amount, COALESCE(restrict_cash_accounts, 0) as restrict_cash_accounts FROM branches WHERE id = $1',
+    [branchId]
+  );
+  const isCashRestricted = Number(branchRow?.restrict_cash_accounts || 0) === 1;
+
   let cashAccountId = Number(b.cashAccountId || 0);
   if (cashAccountId > 0) {
-    const acc = await db.queryOne<{ id: number }>(
-      'SELECT id FROM cash_accounts WHERE id = $1 AND is_active = 1 AND COALESCE(is_archived, 0) = 0',
-      [cashAccountId]
-    );
-    if (!acc) {
-      res.status(400).json({ error: 'Metode / akun pembayaran yang dipilih tidak aktif' });
-      return;
+    if (isCashRestricted) {
+      const allowedAcc = await db.queryOne<{ id: number }>(
+        `SELECT ca.id
+         FROM cash_accounts ca
+         JOIN branch_cash_accounts bca ON bca.cash_account_id = ca.id
+         WHERE bca.branch_id = $1 AND ca.id = $2 AND ca.is_active = 1 AND COALESCE(ca.is_archived, 0) = 0`,
+        [branchId, cashAccountId]
+      );
+      if (!allowedAcc) {
+        res.status(403).json({ error: 'Rekening / kas tujuan ini tidak diizinkan untuk cabang Anda' });
+        return;
+      }
+    } else {
+      const acc = await db.queryOne<{ id: number }>(
+        'SELECT id FROM cash_accounts WHERE id = $1 AND is_active = 1 AND COALESCE(is_archived, 0) = 0',
+        [cashAccountId]
+      );
+      if (!acc) {
+        res.status(400).json({ error: 'Metode / akun pembayaran yang dipilih tidak aktif' });
+        return;
+      }
     }
   } else {
-    const defAcc = await db.queryOne<{ id: number }>(
-      `SELECT id FROM cash_accounts WHERE is_active = 1 AND COALESCE(is_archived, 0) = 0
-       ORDER BY COALESCE(is_default, 0) DESC, id ASC LIMIT 1`
-    );
+    const defAcc = isCashRestricted
+      ? await db.queryOne<{ id: number }>(
+          `SELECT ca.id
+           FROM cash_accounts ca
+           JOIN branch_cash_accounts bca ON bca.cash_account_id = ca.id
+           WHERE bca.branch_id = $1 AND ca.is_active = 1 AND COALESCE(ca.is_archived, 0) = 0
+           ORDER BY COALESCE(ca.is_default, 0) DESC, ca.id ASC LIMIT 1`,
+          [branchId]
+        )
+      : await db.queryOne<{ id: number }>(
+          `SELECT id FROM cash_accounts WHERE is_active = 1 AND COALESCE(is_archived, 0) = 0
+           ORDER BY COALESCE(is_default, 0) DESC, id ASC LIMIT 1`
+        );
     if (!defAcc) {
-      res.status(400).json({ error: 'Belum ada akun kas aktif di sistem' });
+      res.status(400).json({
+        error: isCashRestricted
+          ? 'Belum ada rekening kas aktif yang diizinkan untuk cabang ini. Hubungi Admin Utama.'
+          : 'Belum ada akun kas aktif di sistem',
+      });
       return;
     }
     cashAccountId = defAcc.id;
@@ -481,10 +551,21 @@ router.post('/cabang/payments', requireBranchAuth, async (req: BranchAuthenticat
   const notes = String(b.notes || '').trim().slice(0, 500);
   const idempotencyKey = b.idempotencyKey ? String(b.idempotencyKey).trim().slice(0, 120) : undefined;
 
+  // Compute Pola A fixed branch fee server-side (never trust client-submitted split values)
+  const configuredFee = Math.max(0, Math.round(Number(branchRow?.fee_amount || 0)));
+  const branchShareAmount = Math.min(amount, configuredFee);
+  const hqNetAmount = Math.max(0, amount - branchShareAmount);
+
   // Duplicate guard even if client omits idempotencyKey: block same customer+amount+paidAt pending within last 15s
   if (!idempotencyKey) {
-    const recentDup = await db.queryOne<{ id: number; payment_number: string; created_at: string }>(
-      `SELECT id, payment_number, created_at FROM payments
+    const recentDup = await db.queryOne<{
+      id: number;
+      payment_number: string;
+      branch_share_amount: number | null;
+      hq_net_amount: number | null;
+      created_at: string;
+    }>(
+      `SELECT id, payment_number, branch_share_amount, hq_net_amount, created_at FROM payments
        WHERE customer_id = $1 AND submitted_by_branch_id = $2 AND amount = $3 AND paid_at = $4
          AND status = 'pending' AND is_deleted = 0
        ORDER BY id DESC LIMIT 1`,
@@ -496,9 +577,16 @@ router.post('/cabang/payments', requireBranchAuth, async (req: BranchAuthenticat
         : recentDup.created_at;
       const elapsedMs = Date.now() - Date.parse(normalizedTs);
       if (Number.isFinite(elapsedMs) && elapsedMs >= 0 && elapsedMs < 15_000) {
+        const dupShare = Math.max(0, Number(recentDup.branch_share_amount || 0));
+        const dupHqNet =
+          recentDup.hq_net_amount !== null && recentDup.hq_net_amount !== undefined
+            ? Number(recentDup.hq_net_amount)
+            : Math.max(0, amount - dupShare);
         res.status(200).json({
           paymentId: recentDup.id,
           paymentNumber: recentDup.payment_number,
+          branchShareAmount: dupShare,
+          hqNetAmount: dupHqNet,
           duplicate: true,
           status: 'pending',
         });
@@ -515,6 +603,7 @@ router.post('/cabang/payments', requireBranchAuth, async (req: BranchAuthenticat
     adminFee: 0,
     status: 'pending',
     submittedByBranchId: branchId,
+    branchShareAmount,
     idempotencyKey,
     proofFileName,
     proofDataUrl,
@@ -529,11 +618,13 @@ router.post('/cabang/payments', requireBranchAuth, async (req: BranchAuthenticat
     'BRANCH_SUBMIT_PAYMENT',
     'payment',
     result.paymentId,
-    `Cabang "${req.branchAuth!.branchName}" mengirim laporan pembayaran ${result.paymentNumber} untuk ${cust.full_name} (${cust.customer_code}) sebesar Rp ${amount} (Menunggu Verifikasi)`
+    `Cabang "${req.branchAuth!.branchName}" mengirim laporan pembayaran ${result.paymentNumber} untuk ${cust.full_name} (${cust.customer_code}) sebesar Rp ${amount} (Fee Cabang: Rp ${result.branchShareAmount}, Setor Pusat: Rp ${result.hqNetAmount})`
   );
 
   res.status(result.duplicate ? 200 : 201).json({
     ...result,
+    branchShareAmount: result.branchShareAmount ?? branchShareAmount,
+    hqNetAmount: result.hqNetAmount ?? hqNetAmount,
     status: 'pending',
   });
 });
@@ -586,16 +677,24 @@ router.get('/cabang/reports', requireBranchAuth, async (req: BranchAuthenticated
   // Payments strictly within period; ONLY status = 'verified' counts as official revenue
   const payPeriod = await db.queryOne<{
     verified_total: number;
+    verified_branch_income: number;
+    verified_hq_deposit: number;
     verified_count: number;
     pending_total: number;
+    pending_branch_income: number;
+    pending_hq_deposit: number;
     pending_count: number;
     rejected_total: number;
     rejected_count: number;
   }>(
     `SELECT
        COALESCE(SUM(CASE WHEN py.status = 'verified' THEN py.total_paid ELSE 0 END), 0) as verified_total,
+       COALESCE(SUM(CASE WHEN py.status = 'verified' THEN COALESCE(py.branch_share_amount, 0) ELSE 0 END), 0) as verified_branch_income,
+       COALESCE(SUM(CASE WHEN py.status = 'verified' THEN COALESCE(py.hq_net_amount, py.total_paid - COALESCE(py.branch_share_amount, 0)) ELSE 0 END), 0) as verified_hq_deposit,
        SUM(CASE WHEN py.status = 'verified' THEN 1 ELSE 0 END) as verified_count,
        COALESCE(SUM(CASE WHEN py.status = 'pending' THEN py.total_paid ELSE 0 END), 0) as pending_total,
+       COALESCE(SUM(CASE WHEN py.status = 'pending' THEN COALESCE(py.branch_share_amount, 0) ELSE 0 END), 0) as pending_branch_income,
+       COALESCE(SUM(CASE WHEN py.status = 'pending' THEN COALESCE(py.hq_net_amount, py.total_paid - COALESCE(py.branch_share_amount, 0)) ELSE 0 END), 0) as pending_hq_deposit,
        SUM(CASE WHEN py.status = 'pending' THEN 1 ELSE 0 END) as pending_count,
        COALESCE(SUM(CASE WHEN py.status = 'rejected' THEN py.total_paid ELSE 0 END), 0) as rejected_total,
        SUM(CASE WHEN py.status = 'rejected' THEN 1 ELSE 0 END) as rejected_count
@@ -610,10 +709,14 @@ router.get('/cabang/reports', requireBranchAuth, async (req: BranchAuthenticated
   const revenueByDate = await db.query<{
     date: string;
     verified_amount: number;
+    branch_income: number;
+    hq_deposit: number;
     verified_count: number;
   }>(
     `SELECT py.paid_at as date,
             COALESCE(SUM(py.total_paid), 0) as verified_amount,
+            COALESCE(SUM(COALESCE(py.branch_share_amount, 0)), 0) as branch_income,
+            COALESCE(SUM(COALESCE(py.hq_net_amount, py.total_paid - COALESCE(py.branch_share_amount, 0))), 0) as hq_deposit,
             COUNT(*) as verified_count
      FROM payments py
      JOIN customers c ON c.id = py.customer_id
@@ -632,6 +735,8 @@ router.get('/cabang/reports', requireBranchAuth, async (req: BranchAuthenticated
             p.name as package_name,
             COALESCE((SELECT SUM(i.total_amount) FROM invoices i WHERE i.customer_id = c.id AND i.is_deleted = 0 AND i.status != 'cancelled' AND i.issue_date >= $2 AND i.issue_date <= $3), 0) as period_billed,
             COALESCE((SELECT SUM(py.total_paid) FROM payments py WHERE py.customer_id = c.id AND py.is_deleted = 0 AND py.status = 'verified' AND py.paid_at >= $2 AND py.paid_at <= $3), 0) as period_verified,
+            COALESCE((SELECT SUM(COALESCE(py.branch_share_amount, 0)) FROM payments py WHERE py.customer_id = c.id AND py.is_deleted = 0 AND py.status = 'verified' AND py.paid_at >= $2 AND py.paid_at <= $3), 0) as period_branch_income,
+            COALESCE((SELECT SUM(COALESCE(py.hq_net_amount, py.total_paid - COALESCE(py.branch_share_amount, 0))) FROM payments py WHERE py.customer_id = c.id AND py.is_deleted = 0 AND py.status = 'verified' AND py.paid_at >= $2 AND py.paid_at <= $3), 0) as period_hq_deposit,
             COALESCE((SELECT SUM(py.total_paid) FROM payments py WHERE py.customer_id = c.id AND py.is_deleted = 0 AND py.status = 'pending' AND py.paid_at >= $2 AND py.paid_at <= $3), 0) as period_pending,
             COALESCE((SELECT SUM(py.total_paid) FROM payments py WHERE py.customer_id = c.id AND py.is_deleted = 0 AND py.status = 'rejected' AND py.paid_at >= $2 AND py.paid_at <= $3), 0) as period_rejected,
             COALESCE((SELECT SUM(i.remaining_amount) FROM invoices i WHERE i.customer_id = c.id AND i.is_deleted = 0 AND i.status IN ('unpaid', 'partial', 'overdue')), 0) as remaining_balance
@@ -651,8 +756,12 @@ router.get('/cabang/reports', requireBranchAuth, async (req: BranchAuthenticated
       overallBilled: Number(billsOverall?.total_billed || 0),
       remainingUnpaidBalance: Number(billsOverall?.remaining_balance || 0),
       verifiedRevenue: Number(payPeriod?.verified_total || 0),
+      verifiedBranchIncome: Number(payPeriod?.verified_branch_income || 0),
+      verifiedHqDeposit: Number(payPeriod?.verified_hq_deposit || 0),
       verifiedCount: Number(payPeriod?.verified_count || 0),
       pendingTotal: Number(payPeriod?.pending_total || 0),
+      pendingBranchIncome: Number(payPeriod?.pending_branch_income || 0),
+      pendingHqDeposit: Number(payPeriod?.pending_hq_deposit || 0),
       pendingCount: Number(payPeriod?.pending_count || 0),
       rejectedTotal: Number(payPeriod?.rejected_total || 0),
       rejectedCount: Number(payPeriod?.rejected_count || 0),

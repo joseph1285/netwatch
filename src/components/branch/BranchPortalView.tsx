@@ -46,6 +46,7 @@ interface BranchProfile {
   username: string;
   phone: string;
   address: string;
+  fee_amount?: number;
 }
 
 interface BranchDashboardPayload {
@@ -66,8 +67,12 @@ interface BranchDashboardPayload {
     totalBilled: number;
     remainingBill: number;
     verifiedPaymentsTotal: number;
+    verifiedBranchIncomeTotal: number;
+    verifiedHqDepositTotal: number;
     verifiedPaymentsCount: number;
     pendingPaymentsTotal: number;
+    pendingBranchIncomeTotal: number;
+    pendingHqDepositTotal: number;
     pendingPaymentsCount: number;
     rejectedPaymentsTotal: number;
     rejectedPaymentsCount: number;
@@ -124,6 +129,8 @@ interface BranchPaymentRow {
   payment_method: string;
   amount?: number;
   total_paid: number;
+  branch_share_amount?: number;
+  hq_net_amount?: number;
   status: string;
   proof_file_name?: string;
   proof_data_url?: string;
@@ -144,13 +151,23 @@ interface BranchReportPayload {
     overallBilled: number;
     remainingUnpaidBalance: number;
     verifiedRevenue: number;
+    verifiedBranchIncome: number;
+    verifiedHqDeposit: number;
     verifiedCount: number;
     pendingTotal: number;
+    pendingBranchIncome: number;
+    pendingHqDeposit: number;
     pendingCount: number;
     rejectedTotal: number;
     rejectedCount: number;
   };
-  revenueByDate: Array<{ date: string; verified_amount: number; verified_count: number }>;
+  revenueByDate: Array<{
+    date: string;
+    verified_amount: number;
+    branch_income?: number;
+    hq_deposit?: number;
+    verified_count: number;
+  }>;
   customerSummary: Array<{
     id: number;
     customer_code: string;
@@ -162,6 +179,8 @@ interface BranchReportPayload {
     package_name: string | null;
     period_billed: number;
     period_verified: number;
+    period_branch_income?: number;
+    period_hq_deposit?: number;
     period_pending: number;
     period_rejected: number;
     remaining_balance: number;
@@ -277,7 +296,10 @@ export function BranchPortalView() {
         const accs = accResp.items || [];
         setCashAccounts(accs);
         const defAcc = accs.find((a) => a.is_default) || accs[0];
-        if (defAcc) setPayCashAccountId((prev) => prev || String(defAcc.id));
+        setPayCashAccountId((prev) => {
+          if (prev && accs.some((a) => String(a.id) === prev)) return prev;
+          return defAcc ? String(defAcc.id) : '';
+        });
       } catch (err) {
         const msg = err instanceof Error ? err.message : 'Sesi berakhir';
         if (msg.toLowerCase().includes('sesi') || msg.toLowerCase().includes('masuk') || msg.toLowerCase().includes('dinonaktifkan')) {
@@ -383,7 +405,7 @@ export function BranchPortalView() {
     setPayDate(new Date().toISOString().slice(0, 10));
     setPayMethod('cash');
     const defAcc = cashAccounts.find((a) => a.is_default) || cashAccounts[0];
-    if (defAcc) setPayCashAccountId(String(defAcc.id));
+    setPayCashAccountId(defAcc ? String(defAcc.id) : '');
     setPayNotes('');
     setPayProofName('');
     setPayProofDataUrl('');
@@ -417,7 +439,12 @@ export function BranchPortalView() {
     if (!token) return;
     setSubmittingPay(true);
     try {
-      const resp = await branchFetch<{ paymentNumber: string; duplicate?: boolean }>(
+      const resp = await branchFetch<{
+        paymentNumber: string;
+        branchShareAmount?: number;
+        hqNetAmount?: number;
+        duplicate?: boolean;
+      }>(
         '/api/cabang/payments',
         {
           method: 'POST',
@@ -436,11 +463,14 @@ export function BranchPortalView() {
         token
       );
       setPayModalOpen(false);
+      const hasSplit = typeof resp.hqNetAmount === 'number';
       toast({
         title: resp.duplicate
           ? `Laporan pembayaran ${resp.paymentNumber} sudah tercatat`
           : `Pembayaran ${resp.paymentNumber} dikirim (Menunggu Verifikasi)`,
-        description: 'Admin Utama akan memeriksa dan memverifikasi pembayaran ini.',
+        description: hasSplit
+          ? `Setor Pusat: ${formatRupiah(resp.hqNetAmount || 0)} · Fee Cabang: ${formatRupiah(resp.branchShareAmount || 0)}. Menunggu verifikasi Admin Utama.`
+          : 'Admin Utama akan memeriksa dan memverifikasi pembayaran ini.',
         variant: 'success',
       });
       await loadWorkspaceData(token);
@@ -682,18 +712,25 @@ export function BranchPortalView() {
               />
             </div>
 
-            <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
               <StatCard
-                label="Pembayaran Terverifikasi"
-                value={formatRupiah(s.verifiedPaymentsTotal)}
-                hint={`${s.verifiedPaymentsCount} transaksi disetujui Admin Utama`}
+                label="Pemasukan Cabang (Fee)"
+                value={formatRupiah(s.verifiedBranchIncomeTotal)}
+                hint={`${s.verifiedPaymentsCount} trx terverifikasi · Fee ${formatRupiah(branch.fee_amount || 0)}/trx`}
+                icon={<TrendingUp className="h-4 w-4" />}
+                accent="purple"
+              />
+              <StatCard
+                label="Setoran ke Pusat"
+                value={formatRupiah(s.verifiedHqDepositTotal)}
+                hint={`Bruto Pelanggan: ${formatRupiah(s.verifiedPaymentsTotal)}`}
                 icon={<CheckCircle2 className="h-4 w-4" />}
                 accent="success"
               />
               <StatCard
                 label="Menunggu Verifikasi Admin"
                 value={formatRupiah(s.pendingPaymentsTotal)}
-                hint={`${s.pendingPaymentsCount} transaksi belum dihitung pendapatan`}
+                hint={`Pusat: ${formatRupiah(s.pendingHqDepositTotal)} · Fee: ${formatRupiah(s.pendingBranchIncomeTotal)}`}
                 icon={<Clock className="h-4 w-4" />}
                 accent="warning"
               />
@@ -725,35 +762,45 @@ export function BranchPortalView() {
                       <th className="px-4 py-2.5 text-left font-semibold">No. Pembayaran</th>
                       <th className="px-4 py-2.5 text-left font-semibold">Pelanggan</th>
                       <th className="px-4 py-2.5 text-left font-semibold">Metode</th>
-                      <th className="px-4 py-2.5 text-right font-semibold">Nominal</th>
+                      <th className="px-4 py-2.5 text-right font-semibold">Nominal &amp; Pembagian</th>
                       <th className="px-4 py-2.5 text-left font-semibold">Status</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-[#F1ECF7] dark:divide-[#2C2240]/70">
-                    {(dashboard?.recentPayments || []).map((py) => (
-                      <tr key={py.id}>
-                        <td className="px-4 py-2.5">
-                          <div className="font-mono font-semibold">{py.payment_number}</div>
-                          <div className="text-[11px] text-[#766B83]">{formatTanggalIndo(py.paid_at)}</div>
-                        </td>
-                        <td className="px-4 py-2.5">
-                          <div className="font-semibold">{py.customer_name}</div>
-                          <div className="font-mono text-[11px] text-[#766B83]">{py.customer_code}</div>
-                        </td>
-                        <td className="px-4 py-2.5 uppercase font-mono">{py.payment_method}</td>
-                        <td className="px-4 py-2.5 text-right font-mono font-semibold">
-                          {formatRupiah(py.total_paid)}
-                        </td>
-                        <td className="px-4 py-2.5">
-                          <BillingStatusBadge status={py.status} />
-                          {py.status === 'rejected' && py.rejection_reason && (
-                            <div className="mt-0.5 text-[11px] text-[#DC2626]">
-                              Alasan: {py.rejection_reason}
+                    {(dashboard?.recentPayments || []).map((py) => {
+                      const branchShare = Number(py.branch_share_amount || 0);
+                      const hqNet =
+                        py.hq_net_amount !== undefined && py.hq_net_amount !== null
+                          ? Number(py.hq_net_amount)
+                          : Math.max(0, Number(py.total_paid || 0) - branchShare);
+                      return (
+                        <tr key={py.id}>
+                          <td className="px-4 py-2.5">
+                            <div className="font-mono font-semibold">{py.payment_number}</div>
+                            <div className="text-[11px] text-[#766B83]">{formatTanggalIndo(py.paid_at)}</div>
+                          </td>
+                          <td className="px-4 py-2.5">
+                            <div className="font-semibold">{py.customer_name}</div>
+                            <div className="font-mono text-[11px] text-[#766B83]">{py.customer_code}</div>
+                          </td>
+                          <td className="px-4 py-2.5 uppercase font-mono">{py.payment_method}</td>
+                          <td className="px-4 py-2.5 text-right font-mono tabular-nums">
+                            <div className="font-semibold">{formatRupiah(py.total_paid)}</div>
+                            <div className="text-[11px] text-[#766B83] dark:text-slate-400">
+                              Pusat: {formatRupiah(hqNet)} · Fee: {formatRupiah(branchShare)}
                             </div>
-                          )}
-                        </td>
-                      </tr>
-                    ))}
+                          </td>
+                          <td className="px-4 py-2.5">
+                            <BillingStatusBadge status={py.status} />
+                            {py.status === 'rejected' && py.rejection_reason && (
+                              <div className="mt-0.5 text-[11px] text-[#DC2626]">
+                                Alasan: {py.rejection_reason}
+                              </div>
+                            )}
+                          </td>
+                        </tr>
+                      );
+                    })}
                   </tbody>
                 </table>
               </div>
@@ -922,13 +969,19 @@ export function BranchPortalView() {
                       <th className="px-4 py-3 text-left font-semibold">No. Pembayaran</th>
                       <th className="px-4 py-3 text-left font-semibold">Pelanggan</th>
                       <th className="px-4 py-3 text-left font-semibold">Metode &amp; Keterangan</th>
-                      <th className="px-4 py-3 text-right font-semibold">Nominal</th>
+                      <th className="px-4 py-3 text-right font-semibold">Nominal &amp; Pembagian</th>
                       <th className="px-4 py-3 text-left font-semibold">Status &amp; Verifikasi</th>
                       <th className="px-4 py-3 text-right font-semibold">Bukti</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-[#F1ECF7] dark:divide-[#2C2240]/70">
-                    {filteredPayments.map((py) => (
+                    {filteredPayments.map((py) => {
+                      const branchShare = Number(py.branch_share_amount || 0);
+                      const hqNet =
+                        py.hq_net_amount !== undefined && py.hq_net_amount !== null
+                          ? Number(py.hq_net_amount)
+                          : Math.max(0, Number(py.total_paid || 0) - branchShare);
+                      return (
                       <tr key={py.id} className="hover:bg-[#FAF8FD] dark:hover:bg-[#1F1833]/60 transition-colors">
                         <td className="px-4 py-3">
                           <div className="font-mono font-semibold">{py.payment_number}</div>
@@ -944,8 +997,14 @@ export function BranchPortalView() {
                             {py.cash_account_name || '-'} {py.notes ? `· ${py.notes}` : ''}
                           </div>
                         </td>
-                        <td className="px-4 py-3 text-right font-mono tabular-nums font-semibold">
-                          {formatRupiah(py.total_paid)}
+                        <td className="px-4 py-3 text-right font-mono tabular-nums">
+                          <div className="font-semibold">{formatRupiah(py.total_paid)}</div>
+                          <div className="text-[11px] text-[#766B83] dark:text-slate-400">
+                            Setor Pusat: {formatRupiah(hqNet)}
+                          </div>
+                          <div className="text-[11px] text-[#7E22CE] dark:text-[#D8B4FE]">
+                            Fee Cabang: {formatRupiah(branchShare)}
+                          </div>
                         </td>
                         <td className="px-4 py-3">
                           <BillingStatusBadge status={py.status} />
@@ -976,7 +1035,8 @@ export function BranchPortalView() {
                           )}
                         </td>
                       </tr>
-                    ))}
+                      );
+                    })}
                   </tbody>
                 </table>
               </div>
@@ -1041,7 +1101,9 @@ export function BranchPortalView() {
                         Paket: r.package_name || '-',
                         Layanan: r.service_type,
                         'Tagihan Periode': r.period_billed,
-                        'Terverifikasi (Resmi)': r.period_verified,
+                        'Bruto Terverifikasi': r.period_verified,
+                        'Pemasukan Cabang (Fee)': Number(r.period_branch_income || 0),
+                        'Setoran Masuk Pusat': Number(r.period_hq_deposit || 0),
                         'Menunggu Verifikasi': r.period_pending,
                         Ditolak: r.period_rejected,
                         'Sisa Tagihan': r.remaining_balance,
@@ -1058,7 +1120,7 @@ export function BranchPortalView() {
 
             {reports && (
               <>
-                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
+                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
                   <StatCard
                     label="Pelanggan Dikelola"
                     value={reports.summary.managedCustomersCount}
@@ -1074,16 +1136,23 @@ export function BranchPortalView() {
                     accent="info"
                   />
                   <StatCard
-                    label="Pendapatan Terverifikasi (Resmi)"
-                    value={formatRupiah(reports.summary.verifiedRevenue)}
-                    hint={`${reports.summary.verifiedCount} transaksi disetujui Admin Utama`}
+                    label="Pemasukan Cabang (Fee)"
+                    value={formatRupiah(reports.summary.verifiedBranchIncome)}
+                    hint={`Hak cabang terverifikasi (${reports.summary.verifiedCount} trx)`}
+                    icon={<TrendingUp className="h-4 w-4" />}
+                    accent="purple"
+                  />
+                  <StatCard
+                    label="Setoran Masuk Pusat"
+                    value={formatRupiah(reports.summary.verifiedHqDeposit)}
+                    hint={`Bruto Terverifikasi: ${formatRupiah(reports.summary.verifiedRevenue)}`}
                     icon={<CheckCircle2 className="h-4 w-4" />}
                     accent="success"
                   />
                   <StatCard
                     label="Menunggu Verifikasi"
                     value={formatRupiah(reports.summary.pendingTotal)}
-                    hint={`${reports.summary.pendingCount} transaksi (belum masuk pendapatan)`}
+                    hint={`Pusat: ${formatRupiah(reports.summary.pendingHqDeposit)} · Fee: ${formatRupiah(reports.summary.pendingBranchIncome)}`}
                     icon={<Clock className="h-4 w-4" />}
                     accent="warning"
                   />
@@ -1113,17 +1182,29 @@ export function BranchPortalView() {
                       {reports.revenueByDate.length === 0 ? (
                         <div className="p-6 text-center text-[#766B83]">Belum ada pendapatan terverifikasi pada periode ini.</div>
                       ) : (
-                        reports.revenueByDate.map((row) => (
-                          <div key={row.date} className="px-4 py-2.5 flex items-center justify-between">
-                            <div>
-                              <div className="font-semibold">{formatTanggalIndo(row.date)}</div>
-                              <div className="text-[11px] text-[#766B83]">{row.verified_count} transaksi</div>
+                        reports.revenueByDate.map((row) => {
+                          const rowBranch = Number(row.branch_income || 0);
+                          const rowHq =
+                            row.hq_deposit !== undefined && row.hq_deposit !== null
+                              ? Number(row.hq_deposit)
+                              : Math.max(0, Number(row.verified_amount || 0) - rowBranch);
+                          return (
+                            <div key={row.date} className="px-4 py-2.5 flex items-center justify-between gap-2">
+                              <div>
+                                <div className="font-semibold">{formatTanggalIndo(row.date)}</div>
+                                <div className="text-[11px] text-[#766B83]">{row.verified_count} transaksi</div>
+                              </div>
+                              <div className="text-right font-mono tabular-nums">
+                                <div className="font-semibold text-[#16A34A] dark:text-emerald-400">
+                                  {formatRupiah(row.verified_amount)}
+                                </div>
+                                <div className="text-[11px] text-[#766B83] dark:text-slate-400">
+                                  Pusat: {formatRupiah(rowHq)} · Fee: {formatRupiah(rowBranch)}
+                                </div>
+                              </div>
                             </div>
-                            <div className="font-mono font-semibold text-[#16A34A] dark:text-emerald-400">
-                              {formatRupiah(row.verified_amount)}
-                            </div>
-                          </div>
-                        ))
+                          );
+                        })
                       )}
                     </div>
                   </Panel>
@@ -1132,7 +1213,7 @@ export function BranchPortalView() {
                     <div className="px-4 py-3 border-b border-[#E9E2F0] dark:border-[#2B223D]">
                       <h3 className="text-sm font-semibold">Rekapitulasi Keuangan Per Pelanggan Cabang</h3>
                       <p className="text-[11px] text-[#766B83]">
-                        Ringkasan tagihan, setoran terverifikasi, pending, ditolak, dan sisa tagihan.
+                        Ringkasan tagihan, bruto terverifikasi, hak fee cabang, setoran masuk pusat, pending, dan sisa tagihan.
                       </p>
                     </div>
                     <div className="overflow-x-auto max-h-80 overflow-y-auto">
@@ -1141,7 +1222,9 @@ export function BranchPortalView() {
                           <tr className="border-b border-[#E9E2F0] dark:border-[#2C2240] bg-[#FAF8FD] dark:bg-[#1E1730] text-[#766B83]">
                             <th className="px-3 py-2.5 text-left font-semibold">Pelanggan</th>
                             <th className="px-3 py-2.5 text-right font-semibold">Tagihan</th>
-                            <th className="px-3 py-2.5 text-right font-semibold">Terverifikasi</th>
+                            <th className="px-3 py-2.5 text-right font-semibold">Bruto Lunas</th>
+                            <th className="px-3 py-2.5 text-right font-semibold">Fee Cabang</th>
+                            <th className="px-3 py-2.5 text-right font-semibold">Setor Pusat</th>
                             <th className="px-3 py-2.5 text-right font-semibold">Pending</th>
                             <th className="px-3 py-2.5 text-right font-semibold">Sisa Tagihan</th>
                           </tr>
@@ -1158,6 +1241,16 @@ export function BranchPortalView() {
                               <td className="px-3 py-2 text-right font-mono">{formatRupiah(r.period_billed)}</td>
                               <td className="px-3 py-2 text-right font-mono font-semibold text-[#16A34A] dark:text-emerald-400">
                                 {formatRupiah(r.period_verified)}
+                              </td>
+                              <td className="px-3 py-2 text-right font-mono text-[#7E22CE] dark:text-[#D8B4FE]">
+                                {formatRupiah(r.period_branch_income || 0)}
+                              </td>
+                              <td className="px-3 py-2 text-right font-mono font-semibold">
+                                {formatRupiah(
+                                  r.period_hq_deposit !== undefined && r.period_hq_deposit !== null
+                                    ? r.period_hq_deposit
+                                    : Math.max(0, Number(r.period_verified || 0) - Number(r.period_branch_income || 0))
+                                )}
                               </td>
                               <td className="px-3 py-2 text-right font-mono text-[#D97706] dark:text-amber-400">
                                 {formatRupiah(r.period_pending)}
@@ -1254,14 +1347,21 @@ export function BranchPortalView() {
               </Select>
             </div>
             <div>
-              <label className="block mb-1 font-semibold">Rekening / Kas Tujuan</label>
-              <Select value={payCashAccountId} onChange={(e) => setPayCashAccountId(e.target.value)}>
-                {cashAccounts.map((ca) => (
-                  <option key={ca.id} value={ca.id}>
-                    {ca.name} {ca.account_number ? `(${ca.account_number})` : ''}
-                  </option>
-                ))}
-              </Select>
+              <label className="block mb-1 font-semibold">Rekening / Kas Tujuan *</label>
+              {cashAccounts.length === 0 ? (
+                <div className="rounded-xl border border-rose-200 dark:border-rose-500/30 bg-rose-50 dark:bg-rose-950/30 px-3 py-2 text-[11px] text-[#DC2626] dark:text-rose-300">
+                  Belum ada rekening kas aktif yang diizinkan untuk cabang ini. Hubungi Admin Utama.
+                </div>
+              ) : (
+                <Select value={payCashAccountId} onChange={(e) => setPayCashAccountId(e.target.value)} required>
+                  {cashAccounts.map((ca) => (
+                    <option key={ca.id} value={ca.id}>
+                      {ca.name}
+                      {ca.account_number && ca.account_number !== '-' ? ` (${ca.account_number})` : ''}
+                    </option>
+                  ))}
+                </Select>
+              )}
             </div>
           </div>
 
@@ -1274,12 +1374,45 @@ export function BranchPortalView() {
             />
           </div>
 
+          {(() => {
+            const numericPayAmount = Math.max(0, Math.round(Number(payAmount || 0)));
+            if (numericPayAmount <= 0) return null;
+            const configuredFee = Math.max(0, Math.round(Number(branch.fee_amount || 0)));
+            const previewBranchFee = Math.min(numericPayAmount, configuredFee);
+            const previewHqDeposit = Math.max(0, numericPayAmount - previewBranchFee);
+            return (
+              <div className="rounded-xl border border-[#D8B4FE] dark:border-[#3A2D54] bg-[#FAF5FF] dark:bg-[#1E1730] p-3 space-y-1.5">
+                <div className="text-[11px] font-semibold text-[#7E22CE] dark:text-[#D8B4FE]">
+                  Rincian Pembagian Otomatis (Pola A)
+                </div>
+                <div className="flex items-center justify-between text-xs">
+                  <span className="text-[#766B83] dark:text-slate-300">Pelunasan Tagihan Pelanggan</span>
+                  <span className="font-mono font-semibold">{formatRupiah(numericPayAmount)}</span>
+                </div>
+                <div className="flex items-center justify-between text-xs">
+                  <span className="text-[#766B83] dark:text-slate-300">Pemasukan Cabang (Fee Tetap)</span>
+                  <span className="font-mono font-semibold text-[#7E22CE] dark:text-[#D8B4FE]">
+                    {formatRupiah(previewBranchFee)}
+                  </span>
+                </div>
+                <div className="pt-1.5 border-t border-[#E9D5FF] dark:border-[#2C2240] flex items-center justify-between text-xs font-bold">
+                  <span>Wajib Setor ke Pusat (Laporan Utama)</span>
+                  <span className="font-mono text-[#16A34A] dark:text-emerald-400">
+                    {formatRupiah(previewHqDeposit)}
+                  </span>
+                </div>
+              </div>
+            );
+          })()}
+
           <div>
-            <label className="block mb-1 font-semibold">Upload Bukti Pembayaran (Opsional, maks. 2 MB)</label>
+            <label className="block mb-1 font-semibold">
+              Upload Bukti Transfer / Setor ke Pusat (Opsional, maks. 2 MB)
+            </label>
             <label className="flex items-center gap-2 rounded-xl border border-dashed border-[#D8B4FE] dark:border-[#34294B] px-3 py-2.5 cursor-pointer hover:bg-[#FAF8FD] dark:hover:bg-[#1E1730]">
               <Upload className="h-4 w-4 text-[#9333EA]" />
               <span className="truncate text-[#766B83] dark:text-slate-300">
-                {payProofName || 'Pilih gambar bukti bayar (PNG/JPG/WEBP)...'}
+                {payProofName || 'Pilih gambar bukti setor / transfer (PNG/JPG/WEBP)...'}
               </span>
               <input type="file" accept="image/*" onChange={handleProofUpload} className="hidden" />
             </label>
@@ -1299,7 +1432,11 @@ export function BranchPortalView() {
             <Button type="button" variant="ghost" size="sm" onClick={() => setPayModalOpen(false)}>
               Batal
             </Button>
-            <Button type="submit" size="sm" disabled={!payCustomerId || !payAmount || submittingPay}>
+            <Button
+              type="submit"
+              size="sm"
+              disabled={!payCustomerId || !payAmount || !payCashAccountId || cashAccounts.length === 0 || submittingPay}
+            >
               {submittingPay ? 'Mengirim...' : 'Kirim ke Admin Utama'}
             </Button>
           </div>

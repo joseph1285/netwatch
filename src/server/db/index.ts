@@ -249,6 +249,16 @@ class NetWatchDatabase {
         const multiBranchSql = fs.readFileSync(multiBranchPath, 'utf8');
         await this.pgPool.query(multiBranchSql);
       }
+      const branchFeeSplitPath = path.resolve(process.cwd(), 'db/migrations/013_branch_fee_split.sql');
+      if (fs.existsSync(branchFeeSplitPath)) {
+        const branchFeeSplitSql = fs.readFileSync(branchFeeSplitPath, 'utf8');
+        await this.pgPool.query(branchFeeSplitSql);
+      }
+      const branchCashAccPath = path.resolve(process.cwd(), 'db/migrations/014_branch_cash_accounts.sql');
+      if (fs.existsSync(branchCashAccPath)) {
+        const branchCashAccSql = fs.readFileSync(branchCashAccPath, 'utf8');
+        await this.pgPool.query(branchCashAccSql);
+      }
     } else if (this.sqliteDb) {
       this.sqliteDb.exec(`
         CREATE TABLE IF NOT EXISTS users (

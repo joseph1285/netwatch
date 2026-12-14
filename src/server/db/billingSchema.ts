@@ -70,6 +70,8 @@ export function initBillingSqliteTables(sqliteDb: DatabaseSync): void {
       phone TEXT NOT NULL DEFAULT '',
       address TEXT NOT NULL DEFAULT '',
       notes TEXT NOT NULL DEFAULT '',
+      fee_amount INTEGER NOT NULL DEFAULT 0,
+      restrict_cash_accounts INTEGER NOT NULL DEFAULT 0,
       is_active INTEGER NOT NULL DEFAULT 1,
       last_login_at TEXT,
       created_at TEXT NOT NULL DEFAULT (datetime('now')),
@@ -78,6 +80,15 @@ export function initBillingSqliteTables(sqliteDb: DatabaseSync): void {
 
     CREATE INDEX IF NOT EXISTS idx_branches_username ON branches(username);
     CREATE INDEX IF NOT EXISTS idx_branches_active ON branches(is_active);
+
+    CREATE TABLE IF NOT EXISTS branch_cash_accounts (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      branch_id INTEGER NOT NULL REFERENCES branches(id) ON DELETE CASCADE,
+      cash_account_id INTEGER NOT NULL REFERENCES cash_accounts(id) ON DELETE CASCADE,
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      UNIQUE(branch_id, cash_account_id)
+    );
+    CREATE INDEX IF NOT EXISTS idx_branch_cash_accounts_branch ON branch_cash_accounts(branch_id);
 
     CREATE TABLE IF NOT EXISTS customers (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -232,6 +243,8 @@ export function initBillingSqliteTables(sqliteDb: DatabaseSync): void {
       verified_by TEXT NOT NULL DEFAULT '',
       verified_at TEXT,
       submitted_by_branch_id INTEGER REFERENCES branches(id) ON DELETE SET NULL,
+      branch_share_amount INTEGER NOT NULL DEFAULT 0,
+      hq_net_amount INTEGER,
       rejection_reason TEXT NOT NULL DEFAULT '',
       rejected_by TEXT NOT NULL DEFAULT '',
       rejected_at TEXT,
@@ -838,6 +851,8 @@ export function initBillingSqliteTables(sqliteDb: DatabaseSync): void {
   sqliteDb.exec('CREATE INDEX IF NOT EXISTS idx_genieacs_devices_odp ON genieacs_devices(odp_id);');
 
   // Multi-Branch / Portal Cabang migrations
+  ensureCol('branches', 'fee_amount', 'INTEGER NOT NULL DEFAULT 0');
+  ensureCol('branches', 'restrict_cash_accounts', 'INTEGER NOT NULL DEFAULT 0');
   ensureCol('customers', 'branch_id', 'INTEGER REFERENCES branches(id) ON DELETE SET NULL');
   sqliteDb.exec('CREATE INDEX IF NOT EXISTS idx_customers_branch ON customers(branch_id);');
 
@@ -850,6 +865,8 @@ export function initBillingSqliteTables(sqliteDb: DatabaseSync): void {
       sqliteDb.prepare('PRAGMA table_info(payments)').all() as Array<{ name: string }>
     ).map((c) => c.name);
     const hasBranchCol = existingCols.includes('submitted_by_branch_id');
+    const hasBranchShare = existingCols.includes('branch_share_amount');
+    const hasHqNet = existingCols.includes('hq_net_amount');
     const hasRejectReason = existingCols.includes('rejection_reason');
     const hasRejectedBy = existingCols.includes('rejected_by');
     const hasRejectedAt = existingCols.includes('rejected_at');
@@ -876,6 +893,8 @@ export function initBillingSqliteTables(sqliteDb: DatabaseSync): void {
           verified_by TEXT NOT NULL DEFAULT '',
           verified_at TEXT,
           submitted_by_branch_id INTEGER REFERENCES branches(id) ON DELETE SET NULL,
+          branch_share_amount INTEGER NOT NULL DEFAULT 0,
+          hq_net_amount INTEGER,
           rejection_reason TEXT NOT NULL DEFAULT '',
           rejected_by TEXT NOT NULL DEFAULT '',
           rejected_at TEXT,
@@ -887,14 +906,16 @@ export function initBillingSqliteTables(sqliteDb: DatabaseSync): void {
         INSERT INTO payments_new (
           id, payment_number, idempotency_key, customer_id, cash_account_id, payment_method,
           amount, admin_fee, total_paid, status, proof_file_name, proof_data_url, notes,
-          paid_at, verified_by, verified_at, submitted_by_branch_id, rejection_reason,
-          rejected_by, rejected_at, is_deleted, deleted_at, created_by, created_at
+          paid_at, verified_by, verified_at, submitted_by_branch_id, branch_share_amount, hq_net_amount,
+          rejection_reason, rejected_by, rejected_at, is_deleted, deleted_at, created_by, created_at
         )
         SELECT
           id, payment_number, idempotency_key, customer_id, cash_account_id, payment_method,
           amount, admin_fee, total_paid, status, proof_file_name, proof_data_url, notes,
           paid_at, verified_by, verified_at,
           ${hasBranchCol ? 'submitted_by_branch_id' : 'NULL'},
+          ${hasBranchShare ? 'branch_share_amount' : '0'},
+          ${hasHqNet ? 'hq_net_amount' : 'MAX(0, total_paid)'},
           ${hasRejectReason ? 'rejection_reason' : "''"},
           ${hasRejectedBy ? 'rejected_by' : "''"},
           ${hasRejectedAt ? 'rejected_at' : 'NULL'},
@@ -919,11 +940,18 @@ export function initBillingSqliteTables(sqliteDb: DatabaseSync): void {
     }
   } else {
     ensureCol('payments', 'submitted_by_branch_id', 'INTEGER REFERENCES branches(id) ON DELETE SET NULL');
+    ensureCol('payments', 'branch_share_amount', 'INTEGER NOT NULL DEFAULT 0');
+    ensureCol('payments', 'hq_net_amount', 'INTEGER');
     ensureCol('payments', 'rejection_reason', "TEXT NOT NULL DEFAULT ''");
     ensureCol('payments', 'rejected_by', "TEXT NOT NULL DEFAULT ''");
     ensureCol('payments', 'rejected_at', 'TEXT');
     sqliteDb.exec('CREATE INDEX IF NOT EXISTS idx_payments_branch ON payments(submitted_by_branch_id);');
   }
+  sqliteDb.exec(`
+    UPDATE payments
+    SET hq_net_amount = MAX(0, total_paid - COALESCE(branch_share_amount, 0))
+    WHERE hq_net_amount IS NULL;
+  `);
 }
 
 export async function seedBillingDefaults(db: DbAdapter): Promise<void> {

@@ -54,7 +54,7 @@ router.get('/billing/dashboard', requirePermission('billing:read'), async (req, 
   }>(
     `SELECT
        COUNT(*) as payments_count_month,
-       COALESCE(SUM(total_paid), 0) as revenue_month
+       COALESCE(SUM(COALESCE(hq_net_amount, total_paid - COALESCE(branch_share_amount, 0))), 0) as revenue_month
      FROM payments
      WHERE is_deleted = 0 AND status = 'verified' AND paid_at LIKE $1`,
     [`${currentPeriod}%`]
@@ -66,10 +66,10 @@ router.get('/billing/dashboard', requirePermission('billing:read'), async (req, 
     [`${currentPeriod}%`]
   );
 
-  // Monthly revenue chart (last 6 months)
+  // Monthly revenue chart (last 6 months) - uses net HQ revenue for branch split transparency
   const monthlyRevenue = await db.query<{ month: string; revenue: number; payments: number }>(
     `SELECT substr(paid_at, 1, 7) as month,
-            COALESCE(SUM(total_paid), 0) as revenue,
+            COALESCE(SUM(COALESCE(hq_net_amount, total_paid - COALESCE(branch_share_amount, 0))), 0) as revenue,
             COUNT(*) as payments
      FROM payments
      WHERE is_deleted = 0 AND status = 'verified' AND paid_at != ''
@@ -92,9 +92,13 @@ router.get('/billing/dashboard', requirePermission('billing:read'), async (req, 
   // Recent payments
   const recentPayments = await db.query(
     `SELECT py.id, py.payment_number, py.payment_method, py.total_paid, py.status, py.paid_at,
+            COALESCE(py.branch_share_amount, 0) as branch_share_amount,
+            COALESCE(py.hq_net_amount, py.total_paid - COALESCE(py.branch_share_amount, 0)) as hq_net_amount,
+            br.name as branch_name,
             c.id as customer_id, c.full_name as customer_name, c.customer_code
      FROM payments py
      JOIN customers c ON c.id = py.customer_id
+     LEFT JOIN branches br ON br.id = py.submitted_by_branch_id
      WHERE py.is_deleted = 0
      ORDER BY py.id DESC
      LIMIT 8`

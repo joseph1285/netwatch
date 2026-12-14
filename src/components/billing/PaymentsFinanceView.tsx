@@ -92,6 +92,8 @@ interface PaymentRow {
   submitted_by_branch_id?: number | null;
   branch_name?: string | null;
   branch_code?: string | null;
+  branch_share_amount?: number;
+  hq_net_amount?: number;
   rejection_reason?: string;
   rejected_by?: string;
   rejected_at?: string | null;
@@ -251,7 +253,13 @@ export function PaymentsFinanceView({ mode }: { mode: 'payments' | 'finance' }) 
     queryKey: ['billing-reports', startDate, endDate, filterCashAccountId],
     queryFn: () =>
       apiFetch<{
-        profitAndLoss: { totalIncome: number; totalExpenses: number; netProfit: number };
+        profitAndLoss: {
+          totalIncome: number;
+          grossCustomerPayments?: number;
+          totalBranchShare?: number;
+          totalExpenses: number;
+          netProfit: number;
+        };
         accountSummary?: Array<{
           id: number;
           name: string;
@@ -290,6 +298,9 @@ export function PaymentsFinanceView({ mode }: { mode: 'payments' | 'finance' }) 
           customer_name: string;
           payment_method: string;
           total_paid: number;
+          branch_share_amount?: number;
+          hq_net_amount?: number;
+          branch_name?: string | null;
           status: string;
           cash_account_name: string;
         }>;
@@ -661,16 +672,23 @@ export function PaymentsFinanceView({ mode }: { mode: 'payments' | 'finance' }) 
       case 'payments':
         return {
           title: 'Laporan Pembayaran',
-          headers: ['No Pembayaran', 'Tanggal', 'Pelanggan', 'Metode', 'Akun Kas', 'Total', 'Status'],
-          rows: r.paymentsReport.map((p) => ({
-            'No Pembayaran': p.payment_number,
-            Tanggal: p.paid_at,
-            Pelanggan: p.customer_name,
-            Metode: p.payment_method,
-            'Akun Kas': p.cash_account_name,
-            Total: p.total_paid,
-            Status: p.status,
-          })),
+          headers: ['No Pembayaran', 'Tanggal', 'Pelanggan', 'Sumber', 'Metode', 'Akun Kas', 'Bruto Pelanggan', 'Fee Cabang', 'Masuk Pusat', 'Status'],
+          rows: r.paymentsReport.map((p) => {
+            const share = Number(p.branch_share_amount || 0);
+            const hqNet = p.hq_net_amount !== undefined ? Number(p.hq_net_amount) : Math.max(0, Number(p.total_paid || 0) - share);
+            return {
+              'No Pembayaran': p.payment_number,
+              Tanggal: p.paid_at,
+              Pelanggan: p.customer_name,
+              Sumber: p.branch_name || 'Admin Utama',
+              Metode: p.payment_method,
+              'Akun Kas': p.cash_account_name,
+              'Bruto Pelanggan': p.total_paid,
+              'Fee Cabang': share,
+              'Masuk Pusat': hqNet,
+              Status: p.status,
+            };
+          }),
         };
       case 'expenses':
         return {
@@ -711,16 +729,26 @@ export function PaymentsFinanceView({ mode }: { mode: 'payments' | 'finance' }) 
             Pembayaran: c.payment_status,
           })),
         };
-      default:
+      default: {
+        const rows: Record<string, unknown>[] = [
+          { Keterangan: 'Total Pendapatan Masuk Pusat (Terverifikasi)', Jumlah: r.profitAndLoss.totalIncome },
+        ];
+        if (Number(r.profitAndLoss.totalBranchShare || 0) > 0) {
+          rows.push(
+            { Keterangan: 'Info Bruto Tagihan Dibayar Pelanggan', Jumlah: Number(r.profitAndLoss.grossCustomerPayments || 0) },
+            { Keterangan: 'Info Pemasukan / Fee Cabang', Jumlah: Number(r.profitAndLoss.totalBranchShare || 0) }
+          );
+        }
+        rows.push(
+          { Keterangan: 'Total Pengeluaran (Kas Keluar)', Jumlah: r.profitAndLoss.totalExpenses },
+          { Keterangan: 'Laba / Rugi Bersih Pusat', Jumlah: r.profitAndLoss.netProfit }
+        );
         return {
           title: 'Laporan Laba dan Rugi Sederhana',
           headers: ['Keterangan', 'Jumlah'],
-          rows: [
-            { Keterangan: 'Total Pendapatan (Terverifikasi)', Jumlah: r.profitAndLoss.totalIncome },
-            { Keterangan: 'Total Pengeluaran (Kas Keluar)', Jumlah: r.profitAndLoss.totalExpenses },
-            { Keterangan: 'Laba / Rugi Bersih', Jumlah: r.profitAndLoss.netProfit },
-          ],
+          rows,
         };
+      }
     }
   };
 
@@ -761,9 +789,18 @@ export function PaymentsFinanceView({ mode }: { mode: 'payments' | 'finance' }) 
   // --- RENDER: PEMBAYARAN ---
   if (mode === 'payments') {
     const payItems = paymentsData?.items || [];
-    const totalVerifiedSum = payItems
-      .filter((p) => p.status === 'verified')
-      .reduce((acc, p) => acc + Number(p.total_paid || 0), 0);
+    const verifiedPayItems = payItems.filter((p) => p.status === 'verified');
+    const totalVerifiedSum = verifiedPayItems.reduce(
+      (acc, p) =>
+        acc +
+        Number(
+          p.hq_net_amount !== undefined
+            ? p.hq_net_amount
+            : Math.max(0, Number(p.total_paid || 0) - Number(p.branch_share_amount || 0))
+        ),
+      0
+    );
+    const totalVerifiedBranchFee = verifiedPayItems.reduce((acc, p) => acc + Number(p.branch_share_amount || 0), 0);
     const pendingCount = payItems.filter((p) => p.status === 'pending').length;
 
     return (
@@ -803,9 +840,13 @@ export function PaymentsFinanceView({ mode }: { mode: 'payments' | 'finance' }) 
             accent="purple"
           />
           <StatCard
-            label="Nominal Terverifikasi"
+            label="Masuk Kas Utama (Terverifikasi)"
             value={formatRupiah(totalVerifiedSum)}
-            hint="Masuk ke saldo kas aktif"
+            hint={
+              totalVerifiedBranchFee > 0
+                ? `Fee Cabang: ${formatRupiah(totalVerifiedBranchFee)}`
+                : 'Masuk ke saldo kas aktif'
+            }
             icon={<Wallet className="h-4 w-4" />}
             accent="success"
           />
@@ -885,8 +926,14 @@ export function PaymentsFinanceView({ mode }: { mode: 'payments' | 'finance' }) 
                       <div className="uppercase font-mono">{py.payment_method}</div>
                       <div className="text-[11px] text-[#766B83] dark:text-slate-400">{py.cash_account_name || '-'}</div>
                     </td>
-                    <td className="px-4 py-3 text-right font-mono tabular-nums font-semibold">
-                      {formatRupiah(py.total_paid)}
+                    <td className="px-4 py-3 text-right font-mono tabular-nums">
+                      <div className="font-semibold">{formatRupiah(py.total_paid)}</div>
+                      {Number(py.branch_share_amount || 0) > 0 && (
+                        <div className="text-[11px] text-[#766B83] dark:text-slate-400">
+                          Pusat: <span className="text-[#16A34A] dark:text-emerald-400 font-semibold">{formatRupiah(Number(py.hq_net_amount ?? Math.max(0, py.total_paid - Number(py.branch_share_amount || 0))))}</span>
+                          {' · '}Fee: {formatRupiah(Number(py.branch_share_amount || 0))}
+                        </div>
+                      )}
                     </td>
                     <td className="px-4 py-3">
                       <BillingStatusBadge status={py.status} />
@@ -1187,7 +1234,15 @@ export function PaymentsFinanceView({ mode }: { mode: 'payments' | 'finance' }) 
                   {rejectModalRow.customer_name} ({rejectModalRow.customer_code})
                 </div>
                 <div className="text-[#766B83] dark:text-slate-400">
-                  Nominal: <span className="font-mono font-semibold text-[#241B32] dark:text-slate-100">{formatRupiah(rejectModalRow.total_paid)}</span>
+                  Tagihan Pelanggan: <span className="font-mono font-semibold text-[#241B32] dark:text-slate-100">{formatRupiah(rejectModalRow.total_paid)}</span>
+                  {Number(rejectModalRow.branch_share_amount || 0) > 0 && (
+                    <>
+                      {' · '}Setor Pusat:{' '}
+                      <span className="font-mono font-semibold text-[#16A34A]">
+                        {formatRupiah(Number(rejectModalRow.hq_net_amount ?? Math.max(0, rejectModalRow.total_paid - Number(rejectModalRow.branch_share_amount || 0))))}
+                      </span>
+                    </>
+                  )}
                   {rejectModalRow.branch_name ? ` · Cabang: ${rejectModalRow.branch_name}` : ''}
                 </div>
               </div>
@@ -1305,9 +1360,13 @@ export function PaymentsFinanceView({ mode }: { mode: 'payments' | 'finance' }) 
       {reportsData && (
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
           <StatCard
-            label="Total Pemasukan"
+            label="Total Pemasukan Utama"
             value={formatRupiah(reportsData.profitAndLoss.totalIncome)}
-            hint="Pembayaran terverifikasi"
+            hint={
+              Number(reportsData.profitAndLoss.totalBranchShare || 0) > 0
+                ? `Bruto: ${formatRupiah(Number(reportsData.profitAndLoss.grossCustomerPayments || 0))} · Fee Cabang: ${formatRupiah(Number(reportsData.profitAndLoss.totalBranchShare || 0))}`
+                : 'Pembayaran terverifikasi'
+            }
             icon={<TrendingUp className="h-4 w-4" />}
             accent="success"
           />
@@ -1551,7 +1610,7 @@ export function PaymentsFinanceView({ mode }: { mode: 'payments' | 'finance' }) 
                       const val = row[h];
                       const isMoney =
                         typeof val === 'number' &&
-                        /Pendapatan|Tagihan|Piutang|Total|Nominal|Jumlah/i.test(h) &&
+                        /Pendapatan|Tagihan|Piutang|Total|Nominal|Jumlah|Bruto|Fee|Masuk/i.test(h) &&
                         !h.includes('Transaksi') &&
                         !h.includes('Belum Lunas');
                       return (

@@ -948,6 +948,7 @@ export async function recordAndVerifyPayment(params: {
   adminFee?: number;
   status?: 'pending' | 'verified';
   submittedByBranchId?: number | null;
+  branchShareAmount?: number;
   idempotencyKey?: string;
   proofFileName?: string;
   proofDataUrl?: string;
@@ -958,6 +959,8 @@ export async function recordAndVerifyPayment(params: {
 }): Promise<{
   paymentId: number;
   paymentNumber: string;
+  branchShareAmount: number;
+  hqNetAmount: number;
   allocatedInvoices: Array<{ invoiceId: number; invoiceNumber: string; allocated: number; remaining: number }>;
   unisolirResult: { unisolated: boolean; reason: string } | null;
   waReceipt?: { queued: boolean; skippedReason?: string } | null;
@@ -965,14 +968,27 @@ export async function recordAndVerifyPayment(params: {
 }> {
   const idemKey = params.idempotencyKey?.trim() || null;
   if (idemKey) {
-    const existing = await db.queryOne<{ id: number; payment_number: string }>(
-      'SELECT id, payment_number FROM payments WHERE idempotency_key = $1 AND is_deleted = 0',
+    const existing = await db.queryOne<{
+      id: number;
+      payment_number: string;
+      branch_share_amount: number | null;
+      hq_net_amount: number | null;
+      total_paid: number;
+    }>(
+      'SELECT id, payment_number, branch_share_amount, hq_net_amount, total_paid FROM payments WHERE idempotency_key = $1 AND is_deleted = 0',
       [idemKey]
     );
     if (existing) {
+      const existingShare = Math.max(0, Number(existing.branch_share_amount || 0));
+      const existingHqNet =
+        existing.hq_net_amount !== null && existing.hq_net_amount !== undefined
+          ? Number(existing.hq_net_amount)
+          : Math.max(0, Number(existing.total_paid || 0) - existingShare);
       return {
         paymentId: existing.id,
         paymentNumber: existing.payment_number,
+        branchShareAmount: existingShare,
+        hqNetAmount: existingHqNet,
         allocatedInvoices: [],
         unisolirResult: null,
         duplicate: true,
@@ -987,6 +1003,8 @@ export async function recordAndVerifyPayment(params: {
   }
 
   const totalPaid = amount + adminFee;
+  const branchShareAmount = Math.min(totalPaid, Math.max(0, Math.round(Number(params.branchShareAmount || 0))));
+  const hqNetAmount = Math.max(0, totalPaid - branchShareAmount);
   const status = params.status || 'verified';
   const paidAt = params.paidAt || new Date().toISOString().slice(0, 10);
   const payNum = `PAY-${paidAt.replace(/-/g, '')}-${Math.floor(1000 + Math.random() * 8999)}`;
@@ -996,8 +1014,8 @@ export async function recordAndVerifyPayment(params: {
       `INSERT INTO payments (
         payment_number, idempotency_key, customer_id, cash_account_id, payment_method,
         amount, admin_fee, total_paid, status, proof_file_name, proof_data_url, notes,
-        paid_at, verified_by, verified_at, submitted_by_branch_id, created_by
-      ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)`,
+        paid_at, verified_by, verified_at, submitted_by_branch_id, branch_share_amount, hq_net_amount, created_by
+      ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19)`,
       [
         payNum,
         idemKey,
@@ -1015,6 +1033,8 @@ export async function recordAndVerifyPayment(params: {
         status === 'verified' ? params.actor : '',
         status === 'verified' ? new Date().toISOString() : null,
         params.submittedByBranchId ?? null,
+        branchShareAmount,
+        hqNetAmount,
         params.actor,
       ]
     );
@@ -1074,7 +1094,7 @@ export async function recordAndVerifyPayment(params: {
 
       await db.run(
         'UPDATE cash_accounts SET balance = balance + $1 WHERE id = $2',
-        [totalPaid, params.cashAccountId]
+        [hqNetAmount, params.cashAccountId]
       );
       await refreshCustomerPaymentStatus(params.customerId);
     }
@@ -1107,6 +1127,8 @@ export async function recordAndVerifyPayment(params: {
   return {
     paymentId: txResult.paymentId,
     paymentNumber: payNum,
+    branchShareAmount,
+    hqNetAmount,
     allocatedInvoices: txResult.allocatedInvoices.map(({ period: _p, ...rest }) => rest),
     unisolirResult,
     waReceipt: waReceiptResult,

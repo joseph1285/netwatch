@@ -30,6 +30,16 @@ import {
 } from '../ui';
 import { BillingStatusBadge } from './BillingStatus';
 
+interface BranchCashAccountSummary {
+  id: number;
+  name: string;
+  account_type: string;
+  bank_name: string;
+  account_number: string;
+  holder_name?: string;
+  is_default?: number;
+}
+
 interface BranchRow {
   id: number;
   branch_code: string;
@@ -38,12 +48,18 @@ interface BranchRow {
   phone: string;
   address: string;
   notes: string;
+  fee_amount: number;
+  restrict_cash_accounts?: boolean;
+  allowed_cash_account_ids?: number[];
+  allowed_cash_accounts?: BranchCashAccountSummary[];
   is_active: number | boolean;
   last_login_at: string | null;
   customer_count: number;
   active_customer_count: number;
   pending_payments_count: number;
   verified_payments_total: number;
+  verified_branch_share_total?: number;
+  verified_hq_net_total?: number;
 }
 
 interface AssignableCustomerRow {
@@ -85,6 +101,9 @@ export function BranchesAdminView() {
     phone: '',
     address: '',
     notes: '',
+    feeAmount: '0',
+    restrictCashAccounts: false,
+    allowedCashAccountIds: [] as number[],
     isActive: true,
   });
 
@@ -102,6 +121,11 @@ export function BranchesAdminView() {
     queryFn: () => apiFetch<{ items: BranchRow[] }>('/api/billing/branches'),
   });
 
+  const { data: branchCashAccountsResp, isLoading: loadingCashAccounts } = useQuery({
+    queryKey: ['billing-branches-cash-accounts'],
+    queryFn: () => apiFetch<{ items: BranchCashAccountSummary[] }>('/api/billing/branches/cash-accounts'),
+  });
+
   const { data: assignableResp, isLoading: loadingAssignable } = useQuery({
     queryKey: ['billing-branches-assignable-customers'],
     queryFn: () => apiFetch<{ items: AssignableCustomerRow[] }>('/api/billing/branches/assignable-customers'),
@@ -109,6 +133,7 @@ export function BranchesAdminView() {
   });
 
   const branches = branchesResp?.items || [];
+  const activeCashAccounts = branchCashAccountsResp?.items || [];
 
   const filteredBranches = useMemo(() => {
     const q = branchSearch.trim().toLowerCase();
@@ -136,6 +161,9 @@ export function BranchesAdminView() {
         phone: formState.phone,
         address: formState.address,
         notes: formState.notes,
+        feeAmount: Math.max(0, Math.round(Number(formState.feeAmount || 0) || 0)),
+        restrictCashAccounts: formState.restrictCashAccounts,
+        allowedCashAccountIds: formState.restrictCashAccounts ? formState.allowedCashAccountIds : [],
         isActive: formState.isActive,
       };
       if (formState.id > 0) {
@@ -260,12 +288,17 @@ export function BranchesAdminView() {
       phone: '',
       address: '',
       notes: '',
+      feeAmount: '0',
+      restrictCashAccounts: false,
+      allowedCashAccountIds: activeCashAccounts.map((ca) => ca.id),
       isActive: true,
     });
     setFormOpen(true);
   };
 
   const openEditModal = (b: BranchRow) => {
+    const existingAllowed = Array.isArray(b.allowed_cash_account_ids) ? b.allowed_cash_account_ids : [];
+    const isRestricted = Boolean(b.restrict_cash_accounts);
     setFormState({
       id: b.id,
       branchCode: b.branch_code,
@@ -275,9 +308,24 @@ export function BranchesAdminView() {
       phone: b.phone || '',
       address: b.address || '',
       notes: b.notes || '',
+      feeAmount: String(Number(b.fee_amount || 0)),
+      restrictCashAccounts: isRestricted,
+      allowedCashAccountIds: isRestricted ? existingAllowed : activeCashAccounts.map((ca) => ca.id),
       isActive: Boolean(b.is_active) && Number(b.is_active) !== 0,
     });
     setFormOpen(true);
+  };
+
+  const toggleAllowedCashAccount = (accId: number) => {
+    setFormState((prev) => {
+      const exists = prev.allowedCashAccountIds.includes(accId);
+      return {
+        ...prev,
+        allowedCashAccountIds: exists
+          ? prev.allowedCashAccountIds.filter((id) => id !== accId)
+          : [...prev.allowedCashAccountIds, accId],
+      };
+    });
   };
 
   const openAssignModal = async (b: BranchRow) => {
@@ -432,9 +480,21 @@ export function BranchesAdminView() {
                 const active = Boolean(b.is_active) && Number(b.is_active) !== 0;
                 return (
                   <tr key={b.id} className="hover:bg-[#FAF8FD] dark:hover:bg-[#1F1833]/60 transition-colors">
-                    <td className="px-4 py-3">
+                    <td className="px-4 py-3 max-w-[260px]">
                       <div className="font-semibold text-[#241B32] dark:text-slate-100">{b.name}</div>
-                      <div className="font-mono text-[11px] text-[#766B83] dark:text-slate-400">{b.branch_code}</div>
+                      <div className="font-mono text-[11px] text-[#766B83] dark:text-slate-400">
+                        {b.branch_code}
+                        {Number(b.fee_amount || 0) > 0 ? ` · Fee: ${formatRupiah(Number(b.fee_amount))}` : ''}
+                      </div>
+                      <div className="text-[11px] text-[#766B83] dark:text-slate-400 truncate mt-0.5">
+                        {b.restrict_cash_accounts
+                          ? `Rekening: ${
+                              b.allowed_cash_accounts && b.allowed_cash_accounts.length > 0
+                                ? b.allowed_cash_accounts.map((a) => a.name).join(', ')
+                                : 'Belum dipilih'
+                            }`
+                          : 'Rekening: Semua rekening aktif'}
+                      </div>
                     </td>
                     <td className="px-4 py-3">
                       <div className="font-mono font-semibold text-[#7E22CE] dark:text-[#D8B4FE]">{b.username}</div>
@@ -454,8 +514,13 @@ export function BranchesAdminView() {
                     </td>
                     <td className="px-4 py-3 text-right font-mono tabular-nums">
                       <div className="font-semibold text-[#16A34A] dark:text-emerald-400">
-                        {formatRupiah(Number(b.verified_payments_total || 0))}
+                        {formatRupiah(Number(b.verified_hq_net_total ?? b.verified_payments_total ?? 0))}
                       </div>
+                      {Number(b.verified_branch_share_total || 0) > 0 && (
+                        <div className="text-[11px] text-[#7E22CE] dark:text-[#D8B4FE]">
+                          Fee Cabang: {formatRupiah(Number(b.verified_branch_share_total || 0))}
+                        </div>
+                      )}
                       <div className="text-[11px] text-[#D97706] dark:text-amber-400">
                         {Number(b.pending_payments_count || 0)} menunggu verifikasi
                       </div>
@@ -581,6 +646,142 @@ export function BranchesAdminView() {
             </Select>
           </div>
           <div className="sm:col-span-2">
+            <label className="block mb-1 font-semibold">Fee / Pemasukan Tetap Cabang Per Pembayaran (IDR)</label>
+            <Input
+              type="number"
+              min={0}
+              value={formState.feeAmount}
+              onChange={(e) => setFormState((p) => ({ ...p, feeAmount: e.target.value }))}
+              placeholder="Contoh: 50000"
+            />
+            <p className="mt-1 text-[11px] text-[#766B83] dark:text-slate-400">
+              Pola A: dari pembayaran pelanggan (misal Rp 150.000), nominal fee ini menjadi pemasukan cabang (misal Rp 50.000) dan sisanya (Rp 100.000) masuk ke Kas &amp; Laporan Utama.
+            </p>
+          </div>
+          <div className="sm:col-span-2">
+            <div className="flex flex-wrap items-center justify-between gap-2 mb-1.5">
+              <label className="font-semibold flex items-center gap-1.5">
+                <Wallet className="h-3.5 w-3.5 text-[#9333EA]" />
+                Rekening / Kas di Menu Bayar Cabang
+              </label>
+              <div className="inline-flex rounded-lg border border-[#E9E2F0] dark:border-[#34294B] bg-[#FAF8FD] dark:bg-[#1E1730] p-0.5">
+                <button
+                  type="button"
+                  onClick={() => setFormState((p) => ({ ...p, restrictCashAccounts: false }))}
+                  className={`px-2.5 py-1 rounded-md text-[11px] font-medium transition-colors whitespace-nowrap ${
+                    !formState.restrictCashAccounts
+                      ? 'bg-white dark:bg-[#2B2142] text-[#241B32] dark:text-white shadow-xs'
+                      : 'text-[#766B83] dark:text-slate-400 hover:text-[#241B32] dark:hover:text-white'
+                  }`}
+                >
+                  Semua Rekening Aktif
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    setFormState((p) => ({
+                      ...p,
+                      restrictCashAccounts: true,
+                      allowedCashAccountIds:
+                        p.allowedCashAccountIds.length > 0
+                          ? p.allowedCashAccountIds
+                          : activeCashAccounts.map((ca) => ca.id),
+                    }))
+                  }
+                  className={`px-2.5 py-1 rounded-md text-[11px] font-medium transition-colors whitespace-nowrap ${
+                    formState.restrictCashAccounts
+                      ? 'bg-white dark:bg-[#2B2142] text-[#7E22CE] dark:text-[#D8B4FE] shadow-xs'
+                      : 'text-[#766B83] dark:text-slate-400 hover:text-[#241B32] dark:hover:text-white'
+                  }`}
+                >
+                  Pilih Rekening Khusus
+                </button>
+              </div>
+            </div>
+
+            {!formState.restrictCashAccounts ? (
+              <p className="text-[11px] text-[#766B83] dark:text-slate-400">
+                Cabang ini dapat memilih seluruh rekening kas / bank / QRIS yang berstatus aktif ({activeCashAccounts.length} rekening).
+              </p>
+            ) : (
+              <div className="border border-[#E9E2F0] dark:border-[#2C2240] rounded-xl overflow-hidden">
+                <div className="px-3 py-2 bg-[#FAF8FD] dark:bg-[#1E1730] border-b border-[#E9E2F0] dark:border-[#2C2240] flex items-center justify-between gap-2 text-[11px]">
+                  <span className="font-medium text-[#766B83] dark:text-slate-300">
+                    Terpilih: {formState.allowedCashAccountIds.length} dari {activeCashAccounts.length} rekening aktif
+                  </span>
+                  <div className="flex items-center gap-3">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setFormState((p) => ({
+                          ...p,
+                          allowedCashAccountIds: activeCashAccounts.map((ca) => ca.id),
+                        }))
+                      }
+                      className="font-medium text-[#7E22CE] dark:text-[#D8B4FE] hover:underline"
+                    >
+                      Pilih Semua
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setFormState((p) => ({ ...p, allowedCashAccountIds: [] }))}
+                      className="font-medium text-[#766B83] dark:text-slate-400 hover:underline"
+                    >
+                      Kosongkan
+                    </button>
+                  </div>
+                </div>
+                <div className="max-h-44 overflow-y-auto divide-y divide-[#F1ECF7] dark:divide-[#2C2240]/70">
+                  {loadingCashAccounts ? (
+                    <div className="p-3 text-center text-[#766B83]">Memuat daftar rekening kas...</div>
+                  ) : activeCashAccounts.length === 0 ? (
+                    <div className="p-3 text-center text-[#766B83]">
+                      Belum ada rekening kas aktif di menu Keuangan.
+                    </div>
+                  ) : (
+                    activeCashAccounts.map((ca) => {
+                      const checked = formState.allowedCashAccountIds.includes(ca.id);
+                      return (
+                        <label
+                          key={ca.id}
+                          className={`flex items-start gap-2.5 px-3 py-2 cursor-pointer transition-colors ${
+                            checked
+                              ? 'bg-[#F3E8FF]/40 dark:bg-[#9333EA]/15'
+                              : 'hover:bg-[#FAF8FD] dark:hover:bg-[#1E1730]'
+                          }`}
+                        >
+                          <input
+                            type="checkbox"
+                            checked={checked}
+                            onChange={() => toggleAllowedCashAccount(ca.id)}
+                            className="mt-0.5 h-3.5 w-3.5 accent-[#9333EA] cursor-pointer"
+                          />
+                          <div className="min-w-0 flex-1">
+                            <div className="font-semibold text-[#241B32] dark:text-slate-100 truncate">
+                              {ca.name}
+                              {ca.is_default ? ' · Default' : ''}
+                            </div>
+                            <div className="text-[11px] font-mono text-[#766B83] dark:text-slate-400 truncate">
+                              {ca.account_type.toUpperCase()}
+                              {ca.bank_name ? ` · ${ca.bank_name}` : ''}
+                              {ca.account_number ? ` · ${ca.account_number}` : ''}
+                              {ca.holder_name ? ` · a.n. ${ca.holder_name}` : ''}
+                            </div>
+                          </div>
+                        </label>
+                      );
+                    })
+                  )}
+                </div>
+                {formState.allowedCashAccountIds.length === 0 && (
+                  <div className="px-3 py-2 bg-rose-50 dark:bg-rose-950/30 border-t border-rose-200 dark:border-rose-500/30 text-[11px] text-[#DC2626] dark:text-rose-300">
+                    Pilih minimal 1 rekening kas agar cabang dapat menggunakan menu bayar.
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+          <div className="sm:col-span-2">
             <label className="block mb-1 font-semibold">Alamat / Wilayah Kerja</label>
             <Input
               value={formState.address}
@@ -607,6 +808,7 @@ export function BranchesAdminView() {
               !formState.name.trim() ||
               !formState.username.trim() ||
               (formState.id === 0 && formState.password.length < 6) ||
+              (formState.restrictCashAccounts && formState.allowedCashAccountIds.length === 0) ||
               saveBranchMutation.isPending
             }
             onClick={() => saveBranchMutation.mutate()}

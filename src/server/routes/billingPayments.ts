@@ -230,7 +230,9 @@ router.get('/billing/payments', requirePermission('payments:read'), async (req, 
   const items = await db.query(
     `SELECT py.*, c.customer_code, c.full_name as customer_name, c.whatsapp_number,
             ca.name as cash_account_name, ca.bank_name as cash_account_bank,
-            br.name as branch_name, br.branch_code as branch_code
+            br.name as branch_name, br.branch_code as branch_code,
+            COALESCE(py.branch_share_amount, 0) as branch_share_amount,
+            COALESCE(py.hq_net_amount, py.total_paid - COALESCE(py.branch_share_amount, 0)) as hq_net_amount
      FROM payments py
      JOIN customers c ON c.id = py.customer_id
      LEFT JOIN cash_accounts ca ON ca.id = py.cash_account_id
@@ -305,6 +307,8 @@ router.post('/billing/payments/:id/verify', requirePermission('payments:write'),
     cash_account_id: number | null;
     amount: number;
     total_paid: number;
+    branch_share_amount: number | null;
+    hq_net_amount: number | null;
     status: string;
   }>('SELECT * FROM payments WHERE id = $1 AND is_deleted = 0', [id]);
 
@@ -316,6 +320,12 @@ router.post('/billing/payments/:id/verify', requirePermission('payments:write'),
     res.status(400).json({ error: `Transaksi berstatus ${py.status}, tidak dapat diverifikasi ulang` });
     return;
   }
+
+  const branchShareAmount = Math.max(0, Number(py.branch_share_amount || 0));
+  const hqNetAmount =
+    py.hq_net_amount !== null && py.hq_net_amount !== undefined
+      ? Math.max(0, Number(py.hq_net_amount))
+      : Math.max(0, Number(py.total_paid || 0) - branchShareAmount);
 
   await db.transaction(async () => {
     await db.run(
@@ -356,7 +366,7 @@ router.post('/billing/payments/:id/verify', requirePermission('payments:write'),
 
     if (py.cash_account_id) {
       await db.run('UPDATE cash_accounts SET balance = balance + $1 WHERE id = $2', [
-        py.total_paid,
+        hqNetAmount,
         py.cash_account_id,
       ]);
     }
@@ -375,7 +385,11 @@ router.post('/billing/payments/:id/verify', requirePermission('payments:write'),
       })
     : { queued: false, skippedReason: 'Pengiriman WhatsApp dinonaktifkan admin untuk transaksi ini' };
   const unisolir = await tryAutoUnisolateCustomer(py.customer_id, req.auth?.username || 'admin', 'auto');
-  await writeAuditLog(req, 'VERIFY_PAYMENT', 'payment', id, `Verifikasi pembayaran ${py.payment_number}`);
+  const splitDetail =
+    branchShareAmount > 0
+      ? ` (Bruto: Rp ${py.total_paid}, Fee Cabang: Rp ${branchShareAmount}, Masuk Kas Pusat: Rp ${hqNetAmount})`
+      : '';
+  await writeAuditLog(req, 'VERIFY_PAYMENT', 'payment', id, `Verifikasi pembayaran ${py.payment_number}${splitDetail}`);
   res.json({ ok: true, unisolir, waReceipt });
 });
 
@@ -438,6 +452,8 @@ router.post('/billing/payments/:id/:action', requirePermission('payments:write')
     customer_id: number;
     cash_account_id: number | null;
     total_paid: number;
+    branch_share_amount: number | null;
+    hq_net_amount: number | null;
     status: string;
   }>('SELECT * FROM payments WHERE id = $1 AND is_deleted = 0', [id]);
 
@@ -449,6 +465,12 @@ router.post('/billing/payments/:id/:action', requirePermission('payments:write')
     res.status(400).json({ error: 'Transaksi sudah dibatalkan/direfund sebelumnya' });
     return;
   }
+
+  const branchShareAmount = Math.max(0, Number(py.branch_share_amount || 0));
+  const hqNetAmount =
+    py.hq_net_amount !== null && py.hq_net_amount !== undefined
+      ? Math.max(0, Number(py.hq_net_amount))
+      : Math.max(0, Number(py.total_paid || 0) - branchShareAmount);
 
   const todayStr = new Date().toISOString().slice(0, 10);
   await db.transaction(async () => {
@@ -475,7 +497,7 @@ router.post('/billing/payments/:id/:action', requirePermission('payments:write')
 
       if (py.cash_account_id) {
         await db.run('UPDATE cash_accounts SET balance = balance - $1 WHERE id = $2', [
-          py.total_paid,
+          hqNetAmount,
           py.cash_account_id,
         ]);
       }
@@ -603,7 +625,9 @@ router.get('/billing/reports', requirePermission('payments:read'), async (req, r
   const rangeParams = cashAccountId > 0 ? [startDate, endDate, cashAccountId] : [startDate, endDate];
 
   const dailyRevenue = await db.query<{ date: string; total: number; count: number }>(
-    `SELECT paid_at as date, COALESCE(SUM(total_paid), 0) as total, COUNT(*) as count
+    `SELECT paid_at as date,
+            COALESCE(SUM(COALESCE(hq_net_amount, total_paid - COALESCE(branch_share_amount, 0))), 0) as total,
+            COUNT(*) as count
      FROM payments
      WHERE is_deleted = 0 AND status = 'verified' AND paid_at >= $1 AND paid_at <= $2${accFilterPay}
      GROUP BY paid_at
@@ -612,7 +636,9 @@ router.get('/billing/reports', requirePermission('payments:read'), async (req, r
   );
 
   const monthlyRevenue = await db.query<{ period: string; total: number; count: number }>(
-    `SELECT substr(paid_at, 1, 7) as period, COALESCE(SUM(total_paid), 0) as total, COUNT(*) as count
+    `SELECT substr(paid_at, 1, 7) as period,
+            COALESCE(SUM(COALESCE(hq_net_amount, total_paid - COALESCE(branch_share_amount, 0))), 0) as total,
+            COUNT(*) as count
      FROM payments
      WHERE is_deleted = 0 AND status = 'verified' AND paid_at != ''${cashAccountId > 0 ? ' AND cash_account_id = $1' : ''}
      GROUP BY substr(paid_at, 1, 7)
@@ -621,7 +647,9 @@ router.get('/billing/reports', requirePermission('payments:read'), async (req, r
   );
 
   const annualRevenue = await db.query<{ year: string; total: number; count: number }>(
-    `SELECT substr(paid_at, 1, 4) as year, COALESCE(SUM(total_paid), 0) as total, COUNT(*) as count
+    `SELECT substr(paid_at, 1, 4) as year,
+            COALESCE(SUM(COALESCE(hq_net_amount, total_paid - COALESCE(branch_share_amount, 0))), 0) as total,
+            COUNT(*) as count
      FROM payments
      WHERE is_deleted = 0 AND status = 'verified' AND paid_at != ''${cashAccountId > 0 ? ' AND cash_account_id = $1' : ''}
      GROUP BY substr(paid_at, 1, 4)
@@ -649,11 +677,15 @@ router.get('/billing/reports', requirePermission('payments:read'), async (req, r
   );
 
   const paymentsReport = await db.query(
-    `SELECT py.payment_number, py.paid_at, py.payment_method, py.amount, py.admin_fee, py.total_paid, py.status,
-            py.cash_account_id, c.customer_code, c.full_name as customer_name, ca.name as cash_account_name
+    `SELECT py.payment_number, py.paid_at, py.payment_method, py.amount, py.admin_fee, py.total_paid,
+            COALESCE(py.branch_share_amount, 0) as branch_share_amount,
+            COALESCE(py.hq_net_amount, py.total_paid - COALESCE(py.branch_share_amount, 0)) as hq_net_amount,
+            py.status, py.cash_account_id, c.customer_code, c.full_name as customer_name,
+            ca.name as cash_account_name, br.name as branch_name, br.branch_code as branch_code
      FROM payments py
      JOIN customers c ON c.id = py.customer_id
      LEFT JOIN cash_accounts ca ON ca.id = py.cash_account_id
+     LEFT JOIN branches br ON br.id = py.submitted_by_branch_id
      WHERE py.is_deleted = 0 AND py.paid_at >= $1 AND py.paid_at <= $2${accFilterPayAlias}
      ORDER BY py.paid_at DESC, py.id DESC`,
     rangeParams
@@ -670,7 +702,7 @@ router.get('/billing/reports', requirePermission('payments:read'), async (req, r
 
   const accountSummary = await db.query(
     `SELECT ca.id, ca.name, ca.bank_name, ca.account_type, ca.account_number, ca.balance, ca.is_active, COALESCE(ca.is_archived, 0) as is_archived,
-            COALESCE((SELECT SUM(p.total_paid) FROM payments p WHERE p.cash_account_id = ca.id AND p.is_deleted = 0 AND p.status = 'verified' AND p.paid_at >= $1 AND p.paid_at <= $2), 0) as period_income,
+            COALESCE((SELECT SUM(COALESCE(p.hq_net_amount, p.total_paid - COALESCE(p.branch_share_amount, 0))) FROM payments p WHERE p.cash_account_id = ca.id AND p.is_deleted = 0 AND p.status = 'verified' AND p.paid_at >= $1 AND p.paid_at <= $2), 0) as period_income,
             COALESCE((SELECT SUM(ex.amount) FROM expenses ex WHERE ex.cash_account_id = ca.id AND ex.is_deleted = 0 AND ex.expense_date >= $1 AND ex.expense_date <= $2), 0) as period_expense
      FROM cash_accounts ca
      ORDER BY COALESCE(ca.is_default, 0) DESC, ca.id ASC`,
@@ -696,15 +728,22 @@ router.get('/billing/reports', requirePermission('payments:read'), async (req, r
      ORDER BY c.status ASC, c.full_name ASC`
   );
 
-  const totalIncome = paymentsReport
-    .filter((p) => (p as { status: string }).status === 'verified')
-    .reduce((acc, p) => acc + Number((p as { total_paid: number }).total_paid || 0), 0);
+  const verifiedRows = paymentsReport.filter((p) => (p as { status: string }).status === 'verified') as Array<{
+    total_paid: number;
+    branch_share_amount: number;
+    hq_net_amount: number;
+  }>;
+  const totalIncome = verifiedRows.reduce((acc, p) => acc + Number(p.hq_net_amount || 0), 0);
+  const grossCustomerPayments = verifiedRows.reduce((acc, p) => acc + Number(p.total_paid || 0), 0);
+  const totalBranchShare = verifiedRows.reduce((acc, p) => acc + Number(p.branch_share_amount || 0), 0);
   const totalExpenses = expensesReport.reduce((acc, e) => acc + Number((e as { amount: number }).amount || 0), 0);
 
   res.json({
     range: { startDate, endDate, cashAccountId: cashAccountId || null },
     profitAndLoss: {
       totalIncome,
+      grossCustomerPayments,
+      totalBranchShare,
       totalExpenses,
       netProfit: totalIncome - totalExpenses,
     },
