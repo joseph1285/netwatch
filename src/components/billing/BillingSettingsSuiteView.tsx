@@ -185,7 +185,7 @@ export function BillingSettingsSuiteView({ section }: { section: SettingsSection
   const [runSendWa, setRunSendWa] = useState(true);
   const [runWithIsolir, setRunWithIsolir] = useState(false);
   const [runResult, setRunResult] = useState<{
-    invoiceResult: { createdCount: number; skippedDuplicate: number; skippedFreeOrInactive: number; totalBilled: number };
+    invoiceResult: { createdCount: number; skippedDuplicate: number; skippedFreeOrInactive: number; skippedCurrentMonthInstall?: number; totalBilled: number };
     isolirResult: { checked: number; isolatedCount: number; details: string[] } | null;
   } | null>(null);
 
@@ -2903,6 +2903,7 @@ sudo bash scripts/update.sh /tmp/khalifa-release-baru.tar.gz`}
             <div>Invoice baru diterbitkan: <span className="font-mono font-semibold">{runResult.invoiceResult.createdCount}</span> (Total {formatRupiah(runResult.invoiceResult.totalBilled)})</div>
             <div>Duplikat dicegah / dilewati: <span className="font-mono">{runResult.invoiceResult.skippedDuplicate}</span></div>
             <div>Pelanggan gratis / nonaktif dilewati: <span className="font-mono">{runResult.invoiceResult.skippedFreeOrInactive}</span></div>
+            <div>Pelanggan pasang bulan ini (ditunda ke tgl 1 bulan depan): <span className="font-mono">{runResult.invoiceResult.skippedCurrentMonthInstall || 0}</span></div>
             {runResult.isolirResult && (
               <div>Hasil Auto-Isolir: {runResult.isolirResult.checked} diperiksa, {runResult.isolirResult.isolatedCount} diisolir</div>
             )}

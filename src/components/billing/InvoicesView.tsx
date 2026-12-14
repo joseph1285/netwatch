@@ -156,7 +156,7 @@ export function InvoicesView() {
 
   const generateMutation = useMutation({
     mutationFn: () =>
-      apiFetch<{ createdCount: number; skippedDuplicate: number; totalBilled: number }>('/api/billing/invoices/generate', {
+      apiFetch<{ createdCount: number; skippedDuplicate: number; skippedCurrentMonthInstall?: number; totalBilled: number }>('/api/billing/invoices/generate', {
         method: 'POST',
         body: JSON.stringify({
           period: genPeriod,
@@ -167,9 +167,12 @@ export function InvoicesView() {
       }),
     onSuccess: (res) => {
       setGenOpen(false);
+      const deferredNote = res.skippedCurrentMonthInstall
+        ? ` ${res.skippedCurrentMonthInstall} pasang bulan ini ditunda ke tgl 1 bulan depan.`
+        : '';
       toast({
         title: `Berhasil membuat ${res.createdCount} invoice`,
-        description: `Total ${formatRupiah(res.totalBilled)}. ${res.skippedDuplicate} duplikat dilewati.`,
+        description: `Total ${formatRupiah(res.totalBilled)}. ${res.skippedDuplicate} duplikat dilewati.${deferredNote}`,
         variant: 'success',
       });
       void queryClient.invalidateQueries({ queryKey: ['billing-invoices'] });
@@ -864,11 +867,16 @@ export function InvoicesView() {
           <div>
             <label className="block mb-1 font-semibold text-[#241B32] dark:text-slate-200">Target Pelanggan</label>
             <Select value={genCustomerId} onChange={(e) => setGenCustomerId(e.target.value)}>
-              <option value="">Semua Pelanggan Aktif (Otomatis skip duplikat)</option>
+              <option value="">Semua Pelanggan Aktif (Otomatis skip duplikat &amp; pasang bulan ini)</option>
               {(customersQuick?.items || []).map((c) => (
                 <option key={c.id} value={c.id}>{c.full_name} ({c.customer_code})</option>
               ))}
             </Select>
+            {!genCustomerId && (
+              <p className="mt-1 text-[11px] text-[#766B83] dark:text-slate-400">
+                Pelanggan yang tanggal pasangnya berada di bulan yang sama dengan periode tagihan otomatis dilewati dan masuk tagihan massal tgl 1 bulan berikutnya.
+              </p>
+            )}
           </div>
           <label className="flex items-center gap-2 cursor-pointer">
             <input type="checkbox" className="accent-[#9333EA]" checked={genInstallFee} onChange={(e) => setGenInstallFee(e.target.checked)} />

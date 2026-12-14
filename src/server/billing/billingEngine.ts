@@ -135,6 +135,7 @@ export async function generateInvoicesForPeriod(params: {
   createdCount: number;
   skippedDuplicate: number;
   skippedFreeOrInactive: number;
+  skippedCurrentMonthInstall: number;
   totalBilled: number;
   createdInvoiceIds: number[];
 }> {
@@ -154,6 +155,7 @@ export async function generateInvoicesForPeriod(params: {
     full_name: string;
     whatsapp_number: string;
     installation_date: string;
+    created_at: string | Date | null;
     due_day: number;
     status: string;
     is_free_customer: number | boolean;
@@ -165,7 +167,7 @@ export async function generateInvoicesForPeriod(params: {
     installation_fee: number | null;
     price_override: number | null;
   }>(
-    `SELECT c.id, c.customer_code, c.full_name, c.whatsapp_number, c.installation_date,
+    `SELECT c.id, c.customer_code, c.full_name, c.whatsapp_number, c.installation_date, c.created_at,
             c.due_day, c.status, c.is_free_customer, c.custom_discount,
             cs.package_id, cs.price_override,
             p.name as package_name, p.price as package_price, p.extra_fee, p.installation_fee
@@ -180,6 +182,7 @@ export async function generateInvoicesForPeriod(params: {
   let createdCount = 0;
   let skippedDuplicate = 0;
   let skippedFreeOrInactive = 0;
+  let skippedCurrentMonthInstall = 0;
   let totalBilled = 0;
   const createdInvoiceIds: number[] = [];
 
@@ -190,6 +193,20 @@ export async function generateInvoicesForPeriod(params: {
   for (const cust of customers) {
     if (cust.status === 'inactive' || cust.status === 'suspended' || Boolean(cust.is_free_customer) || !cust.package_id) {
       skippedFreeOrInactive++;
+      continue;
+    }
+
+    const rawInstallDate = cust.installation_date
+      ? String(cust.installation_date).trim()
+      : cust.created_at instanceof Date
+        ? cust.created_at.toISOString().slice(0, 10)
+        : String(cust.created_at || '').trim();
+    const installPeriod = /^\d{4}-\d{2}/.test(rawInstallDate) ? rawInstallDate.slice(0, 7) : '';
+
+    // Exclude new customers installed in the same (or future) billing period during bulk/auto generation
+    // so they are billed in full starting on the 1st of the following month.
+    if (!params.customerId && installPeriod && installPeriod >= params.period) {
+      skippedCurrentMonthInstall++;
       continue;
     }
 
@@ -386,6 +403,7 @@ export async function generateInvoicesForPeriod(params: {
     createdCount,
     skippedDuplicate,
     skippedFreeOrInactive,
+    skippedCurrentMonthInstall,
     totalBilled,
     createdInvoiceIds,
   };

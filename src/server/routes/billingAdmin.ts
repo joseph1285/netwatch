@@ -280,7 +280,7 @@ router.post('/billing/run-billing-now', requirePermission('billing:write'), asyn
     'RUN_BILLING_MANUAL',
     'billing',
     period,
-    `Billing manual ${period}: ${invoiceResult.createdCount} invoice dibuat${isolirResult ? `, ${isolirResult.isolatedCount} diisolir` : ''}`
+    `Billing manual ${period}: ${invoiceResult.createdCount} invoice dibuat${invoiceResult.skippedCurrentMonthInstall ? `, ${invoiceResult.skippedCurrentMonthInstall} pasang bulan ini ditunda` : ''}${isolirResult ? `, ${isolirResult.isolatedCount} diisolir` : ''}`
   );
   res.json({ invoiceResult, isolirResult });
 });

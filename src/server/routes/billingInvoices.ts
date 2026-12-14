@@ -332,7 +332,7 @@ router.post('/billing/invoices/generate', requirePermission('billing:write'), as
     'GENERATE_INVOICES',
     'invoice',
     period,
-    `Generate ${result.createdCount} invoice periode ${period} (duplikat dilewati: ${result.skippedDuplicate})`
+    `Generate ${result.createdCount} invoice periode ${period} (duplikat dilewati: ${result.skippedDuplicate}, pasang bulan ini ditunda: ${result.skippedCurrentMonthInstall})`
   );
   res.json(result);
 });
