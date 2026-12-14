@@ -31,6 +31,7 @@ export type NavSection =
   | 'billing-set-isolir'
   | 'billing-set-system'
   | 'billing-set-branding'
+  | 'billing-set-portal'
   | 'billing-set-backup'
   | 'billing-set-update'
   | 'billing-hapus-data'

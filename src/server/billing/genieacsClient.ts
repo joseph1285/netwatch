@@ -1462,6 +1462,7 @@ export async function rebootGenieAcsDevice(params: {
   customerId: number | null;
   actorUsername: string;
   force?: boolean;
+  cooldownSeconds?: number;
 }): Promise<{ ok: boolean; status: 'accepted' | 'pending' | 'failed'; httpStatus?: number; sentAt: string; message: string }> {
   const sentAt = new Date().toISOString();
   const cfg = await getGenieAcsConfigRow();
@@ -1478,14 +1479,15 @@ export async function rebootGenieAcsDevice(params: {
     return { ok: false, status: 'failed', sentAt, message: 'Integrasi GenieACS belum diaktifkan oleh admin.' };
   }
 
+  const cooldownMs = Math.min(600, Math.max(30, Number(params.cooldownSeconds || 60))) * 1000;
   const devRow = await db.queryOne<{ last_reboot_at: string | null; status: string }>(
     'SELECT last_reboot_at, status FROM genieacs_devices WHERE device_id = $1',
     [params.genieacsDeviceId]
   );
   if (devRow?.last_reboot_at && !params.force) {
     const diffMs = Date.now() - Date.parse(devRow.last_reboot_at);
-    if (Number.isFinite(diffMs) && diffMs >= 0 && diffMs < 60000) {
-      const waitSec = Math.ceil((60000 - diffMs) / 1000);
+    if (Number.isFinite(diffMs) && diffMs >= 0 && diffMs < cooldownMs) {
+      const waitSec = Math.ceil((cooldownMs - diffMs) / 1000);
       return {
         ok: false,
         status: 'failed',

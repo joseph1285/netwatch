@@ -89,6 +89,28 @@ async function findCustomerByNormalizedPhone(rawPhone: string) {
   return all.find((c) => normalizeWhatsappPhone(c.whatsapp_number) === norm) || null;
 }
 
+export interface CustomerPortalConfig {
+  portal_title: string;
+  portal_subtitle: string;
+  welcome_message: string;
+  announcement_enabled: boolean;
+  announcement_type: 'info' | 'warning' | 'success';
+  announcement_title: string;
+  announcement_text: string;
+  support_whatsapp: string;
+  footer_text: string;
+  portal_theme: string;
+  show_billing_summary: boolean;
+  show_bank_accounts: boolean;
+  show_wifi_settings: boolean;
+  show_connected_clients: boolean;
+  show_reboot_button: boolean;
+  show_invoice_history: boolean;
+  auth_mode: 'pin_or_otp' | 'pin_only' | 'otp_only';
+  allow_pin_change: boolean;
+  reboot_cooldown_seconds: number;
+}
+
 const VALID_THEME_PRESETS = new Set([
   'light',
   'soft-pro',
@@ -99,25 +121,129 @@ const VALID_THEME_PRESETS = new Set([
   'nordic-night',
 ]);
 
+const DEFAULT_PORTAL_CONFIG: CustomerPortalConfig = {
+  portal_title: '',
+  portal_subtitle: 'Portal Layanan Pelanggan — Info WiFi, Perangkat & Layanan Mandiri',
+  welcome_message: '',
+  announcement_enabled: false,
+  announcement_type: 'info',
+  announcement_title: '',
+  announcement_text: '',
+  support_whatsapp: '',
+  footer_text: '',
+  portal_theme: '',
+  show_billing_summary: true,
+  show_bank_accounts: true,
+  show_wifi_settings: true,
+  show_connected_clients: true,
+  show_reboot_button: true,
+  show_invoice_history: false,
+  auth_mode: 'pin_or_otp',
+  allow_pin_change: true,
+  reboot_cooldown_seconds: 60,
+};
+
+function normalizePortalConfig(
+  raw: Record<string, unknown> | null | undefined,
+  fallbackAuthMode: 'pin_or_otp' | 'pin_only' | 'otp_only'
+): CustomerPortalConfig {
+  const src = raw && typeof raw === 'object' ? raw : {};
+  const str = (key: keyof CustomerPortalConfig, maxLen: number, defVal = ''): string => {
+    const v = src[key];
+    return typeof v === 'string' ? v.trim().slice(0, maxLen) : defVal;
+  };
+  const bool = (key: keyof CustomerPortalConfig, defVal: boolean): boolean => {
+    const v = src[key];
+    return typeof v === 'boolean' ? v : defVal;
+  };
+  const annTypeRaw = src.announcement_type;
+  const annType: 'info' | 'warning' | 'success' =
+    annTypeRaw === 'warning' || annTypeRaw === 'success' ? annTypeRaw : 'info';
+
+  const authRaw = src.auth_mode;
+  const authMode: 'pin_or_otp' | 'pin_only' | 'otp_only' =
+    authRaw === 'pin_only' || authRaw === 'otp_only' || authRaw === 'pin_or_otp' ? authRaw : fallbackAuthMode;
+
+  const themeRaw = typeof src.portal_theme === 'string' ? src.portal_theme.trim() : '';
+  const portalTheme = VALID_THEME_PRESETS.has(themeRaw) ? themeRaw : '';
+
+  const cooldownRaw = Number(src.reboot_cooldown_seconds);
+  const cooldown = Number.isFinite(cooldownRaw) ? Math.min(600, Math.max(30, Math.round(cooldownRaw))) : 60;
+
+  return {
+    portal_title: str('portal_title', 80, DEFAULT_PORTAL_CONFIG.portal_title),
+    portal_subtitle: str('portal_subtitle', 160, DEFAULT_PORTAL_CONFIG.portal_subtitle) || DEFAULT_PORTAL_CONFIG.portal_subtitle,
+    welcome_message: str('welcome_message', 300, DEFAULT_PORTAL_CONFIG.welcome_message),
+    announcement_enabled: bool('announcement_enabled', DEFAULT_PORTAL_CONFIG.announcement_enabled),
+    announcement_type: annType,
+    announcement_title: str('announcement_title', 100, DEFAULT_PORTAL_CONFIG.announcement_title),
+    announcement_text: str('announcement_text', 500, DEFAULT_PORTAL_CONFIG.announcement_text),
+    support_whatsapp: str('support_whatsapp', 30, DEFAULT_PORTAL_CONFIG.support_whatsapp),
+    footer_text: str('footer_text', 180, DEFAULT_PORTAL_CONFIG.footer_text),
+    portal_theme: portalTheme,
+    show_billing_summary: bool('show_billing_summary', DEFAULT_PORTAL_CONFIG.show_billing_summary),
+    show_bank_accounts: bool('show_bank_accounts', DEFAULT_PORTAL_CONFIG.show_bank_accounts),
+    show_wifi_settings: bool('show_wifi_settings', DEFAULT_PORTAL_CONFIG.show_wifi_settings),
+    show_connected_clients: bool('show_connected_clients', DEFAULT_PORTAL_CONFIG.show_connected_clients),
+    show_reboot_button: bool('show_reboot_button', DEFAULT_PORTAL_CONFIG.show_reboot_button),
+    show_invoice_history: bool('show_invoice_history', DEFAULT_PORTAL_CONFIG.show_invoice_history),
+    auth_mode: authMode,
+    allow_pin_change: bool('allow_pin_change', DEFAULT_PORTAL_CONFIG.allow_pin_change),
+    reboot_cooldown_seconds: cooldown,
+  };
+}
+
+async function upsertSystemSetting(key: string, value: string, description: string): Promise<void> {
+  const existing = await db.queryOne<{ key: string }>('SELECT key FROM system_settings WHERE key = $1', [key]);
+  if (existing) {
+    await db.run('UPDATE system_settings SET value = $1, updated_at = CURRENT_TIMESTAMP WHERE key = $2', [value, key]);
+  } else {
+    const insertSql =
+      db.engine === 'postgres'
+        ? 'INSERT INTO system_settings (key, value, description) VALUES ($1, $2, $3) RETURNING key'
+        : 'INSERT INTO system_settings (key, value, description) VALUES ($1, $2, $3)';
+    await db.run(insertSql, [key, value, description]);
+  }
+}
+
+async function getPortalConfig(): Promise<CustomerPortalConfig> {
+  const authMode = await getPortalAuthMode();
+  const row = await db.queryOne<{ value: string }>(
+    "SELECT value FROM system_settings WHERE key = 'customer_portal_config'"
+  );
+  if (row?.value) {
+    try {
+      const parsed = JSON.parse(row.value) as Record<string, unknown>;
+      return normalizePortalConfig(parsed, authMode);
+    } catch {
+      // fallback to defaults
+    }
+  }
+  return { ...DEFAULT_PORTAL_CONFIG, auth_mode: authMode };
+}
+
 // --- PUBLIC PORTAL BRANDING & AUTH MODE ---
 router.get('/portal/branding', async (_req, res) => {
   const settings = await getBillingSettings();
-  const authMode = await getPortalAuthMode();
+  const portalConfig = await getPortalConfig();
   const themeRow = await db.queryOne<{ value: string }>(
     "SELECT value FROM system_settings WHERE key = 'default_theme'"
   );
-  const defaultTheme =
+  const systemDefaultTheme =
     themeRow?.value && VALID_THEME_PRESETS.has(themeRow.value) ? themeRow.value : 'light';
+  const effectiveTheme = portalConfig.portal_theme || systemDefaultTheme;
+
   res.json({
     billing_title: settings.billing_title || 'Khalifa Billing',
-    isp_name: settings.isp_name || 'Khalifa Network',
+    isp_name: portalConfig.portal_title || settings.isp_name || 'Khalifa Network',
     isp_address: settings.isp_address || '',
-    isp_phone: settings.isp_phone || '',
+    isp_phone: portalConfig.support_whatsapp || settings.isp_phone || '',
     isp_email: settings.isp_email || '',
     isp_logo_data_url: settings.isp_logo_data_url || '',
-    footer_text: settings.footer_text || '',
-    auth_mode: authMode,
-    default_theme: defaultTheme,
+    footer_text: portalConfig.footer_text || settings.footer_text || '',
+    auth_mode: portalConfig.auth_mode,
+    default_theme: effectiveTheme,
+    portal_config: portalConfig,
   });
 });
 
@@ -347,19 +473,47 @@ router.get('/portal/me', requireCustomerPortalAuth, async (req: CustomerPortalRe
     return;
   }
 
-  const unpaidRow = await db.queryOne<{ unpaid_total: number }>(
-    `SELECT COALESCE(SUM(remaining_amount), 0) as unpaid_total
-     FROM invoices
-     WHERE customer_id = $1 AND is_deleted = 0 AND status != 'cancelled' AND remaining_amount > 0`,
-    [customerId]
-  );
+  const portalConfig = await getPortalConfig();
 
-  const bankAccounts = await db.query(
-    `SELECT id, name, bank_name, account_type, account_number, holder_name, is_default
-     FROM cash_accounts
-     WHERE is_active = 1 AND COALESCE(is_archived, 0) = 0 AND account_type != 'cash'
-     ORDER BY COALESCE(is_default, 0) DESC, id ASC`
-  );
+  const unpaidRow =
+    portalConfig.show_billing_summary || portalConfig.show_invoice_history
+      ? await db.queryOne<{ unpaid_total: number }>(
+          `SELECT COALESCE(SUM(remaining_amount), 0) as unpaid_total
+           FROM invoices
+           WHERE customer_id = $1 AND is_deleted = 0 AND status != 'cancelled' AND remaining_amount > 0`,
+          [customerId]
+        )
+      : null;
+
+  const invoices = portalConfig.show_invoice_history
+    ? await db.query(
+        `SELECT id, invoice_number, billing_period, issue_date, due_date, total_amount, paid_amount, remaining_amount, status, package_name_snapshot
+         FROM invoices
+         WHERE customer_id = $1 AND is_deleted = 0 AND status != 'cancelled'
+         ORDER BY billing_period DESC, id DESC LIMIT 12`,
+        [customerId]
+      )
+    : [];
+
+  const payments = portalConfig.show_invoice_history
+    ? await db.query(
+        `SELECT py.id, py.payment_number, py.paid_at, py.payment_method, py.total_paid, py.status, ca.name as cash_account_name
+         FROM payments py
+         LEFT JOIN cash_accounts ca ON ca.id = py.cash_account_id
+         WHERE py.customer_id = $1 AND py.is_deleted = 0
+         ORDER BY py.id DESC LIMIT 12`,
+        [customerId]
+      )
+    : [];
+
+  const bankAccounts = portalConfig.show_bank_accounts
+    ? await db.query(
+        `SELECT id, name, bank_name, account_type, account_number, holder_name, is_default
+         FROM cash_accounts
+         WHERE is_active = 1 AND COALESCE(is_archived, 0) = 0 AND account_type != 'cash'
+         ORDER BY COALESCE(is_default, 0) DESC, id ASC`
+      )
+    : [];
 
   const ontDeviceRaw = await db.queryOne<{
     id: number;
@@ -410,18 +564,22 @@ router.get('/portal/me', requireCustomerPortalAuth, async (req: CustomerPortalRe
   if (ontDeviceRaw) {
     const { raw_summary_json: rawSummaryJson, ...cleanOnt } = ontDeviceRaw;
     ontDevice = cleanOnt;
-    const extracted = extractConnectedClientsFromGenieSummary(rawSummaryJson, ontDeviceRaw.wifi_clients_count);
-    connectedClients = extracted.clients;
-    connectedClientsCount = extracted.totalCount;
+    if (portalConfig.show_connected_clients) {
+      const extracted = extractConnectedClientsFromGenieSummary(rawSummaryJson, ontDeviceRaw.wifi_clients_count);
+      connectedClients = extracted.clients;
+      connectedClientsCount = extracted.totalCount;
+    }
   }
 
-  const wifiLogs = await db.query(
-    `SELECT id, new_ssid, status, error_message, requested_by, created_at
-     FROM genieacs_wifi_logs
-     WHERE customer_id = $1
-     ORDER BY id DESC LIMIT 10`,
-    [customerId]
-  );
+  const wifiLogs = portalConfig.show_wifi_settings
+    ? await db.query(
+        `SELECT id, new_ssid, status, error_message, requested_by, created_at
+         FROM genieacs_wifi_logs
+         WHERE customer_id = $1
+         ORDER BY id DESC LIMIT 10`,
+        [customerId]
+      )
+    : [];
 
   res.json({
     profile: {
@@ -444,6 +602,8 @@ router.get('/portal/me', requireCustomerPortalAuth, async (req: CustomerPortalRe
       ip_address: customer.ip_address,
     },
     unpaidTotal: Number(unpaidRow?.unpaid_total || 0),
+    invoices,
+    payments,
     bankAccounts,
     ontDevice,
     connectedClients,
@@ -453,6 +613,11 @@ router.get('/portal/me', requireCustomerPortalAuth, async (req: CustomerPortalRe
 });
 
 router.post('/portal/me/pin', requireCustomerPortalAuth, async (req: CustomerPortalRequest, res) => {
+  const portalConfig = await getPortalConfig();
+  if (!portalConfig.allow_pin_change) {
+    res.status(403).json({ error: 'Pengubahan PIN mandiri sedang dinonaktifkan oleh admin.' });
+    return;
+  }
   const newPin = String(req.body?.pin || '').trim();
   if (newPin.length < 4 || newPin.length > 20) {
     res.status(400).json({ error: 'PIN baru harus terdiri dari 4 hingga 20 karakter' });
@@ -466,6 +631,11 @@ router.post('/portal/me/pin', requireCustomerPortalAuth, async (req: CustomerPor
 });
 
 router.post('/portal/me/wifi', requireCustomerPortalAuth, async (req: CustomerPortalRequest, res) => {
+  const portalConfig = await getPortalConfig();
+  if (!portalConfig.show_wifi_settings) {
+    res.status(403).json({ error: 'Pengaturan WiFi mandiri sedang dinonaktifkan oleh admin.' });
+    return;
+  }
   const customerId = req.customerAuth!.customerId;
   const ont = await db.queryOne<{ device_id: string }>(
     'SELECT device_id FROM genieacs_devices WHERE customer_id = $1 ORDER BY updated_at DESC LIMIT 1',
@@ -490,6 +660,11 @@ router.post('/portal/me/wifi', requireCustomerPortalAuth, async (req: CustomerPo
 });
 
 router.post('/portal/me/modem/refresh-clients', requireCustomerPortalAuth, async (req: CustomerPortalRequest, res) => {
+  const portalConfig = await getPortalConfig();
+  if (!portalConfig.show_connected_clients) {
+    res.status(403).json({ error: 'Informasi perangkat terhubung sedang dinonaktifkan oleh admin.' });
+    return;
+  }
   const customerId = req.customerAuth!.customerId;
   const ont = await db.queryOne<{
     device_id: string;
@@ -578,6 +753,11 @@ router.post('/portal/me/modem/refresh-clients', requireCustomerPortalAuth, async
 });
 
 router.post('/portal/me/modem/reboot', requireCustomerPortalAuth, async (req: CustomerPortalRequest, res) => {
+  const portalConfig = await getPortalConfig();
+  if (!portalConfig.show_reboot_button) {
+    res.status(403).json({ error: 'Fitur restart modem mandiri sedang dinonaktifkan oleh admin.' });
+    return;
+  }
   const customerId = req.customerAuth!.customerId;
   const ont = await db.queryOne<{ device_id: string }>(
     'SELECT device_id FROM genieacs_devices WHERE customer_id = $1 ORDER BY updated_at DESC LIMIT 1',
@@ -593,6 +773,7 @@ router.post('/portal/me/modem/reboot', requireCustomerPortalAuth, async (req: Cu
     genieacsDeviceId: ont.device_id,
     customerId,
     actorUsername: `customer:${req.customerAuth!.customerCode}`,
+    cooldownSeconds: portalConfig.reboot_cooldown_seconds,
   });
 
   res.status(result.ok ? 200 : 400).json(result);
@@ -623,19 +804,73 @@ router.post('/billing/customers/:id/portal-pin', requireAuth, requirePermission(
 });
 
 router.get('/billing/portal-settings', requireAuth, requirePermission('settings:manage'), async (_req, res) => {
-  res.json({ auth_mode: await getPortalAuthMode() });
+  const [portalConfig, settings, themeRow] = await Promise.all([
+    getPortalConfig(),
+    getBillingSettings(),
+    db.queryOne<{ value: string }>("SELECT value FROM system_settings WHERE key = 'default_theme'"),
+  ]);
+  const systemDefaultTheme =
+    themeRow?.value && VALID_THEME_PRESETS.has(themeRow.value) ? themeRow.value : 'light';
+  res.json({
+    ...portalConfig,
+    defaults: {
+      isp_name: settings.isp_name || 'Khalifa Network',
+      isp_phone: settings.isp_phone || '',
+      isp_logo_data_url: settings.isp_logo_data_url || '',
+      footer_text: settings.footer_text || '',
+      default_theme: systemDefaultTheme,
+    },
+  });
 });
 
 router.put('/billing/portal-settings', requireAuth, requirePermission('settings:manage'), async (req: AuthenticatedRequest, res) => {
-  const mode = ['pin_or_otp', 'pin_only', 'otp_only'].includes(req.body?.auth_mode)
-    ? req.body.auth_mode
-    : 'pin_or_otp';
-  await db.run(
-    `UPDATE system_settings SET value = $1, updated_at = CURRENT_TIMESTAMP WHERE key = 'customer_portal_auth_mode'`,
-    [mode]
+  const current = await getPortalConfig();
+  const next = normalizePortalConfig(
+    { ...current, ...(req.body && typeof req.body === 'object' ? req.body : {}) },
+    current.auth_mode
   );
-  await writeAuditLog(req, 'UPDATE_PORTAL_AUTH_MODE', 'system_settings', 'customer_portal_auth_mode', `Ubah mode login portal ke ${mode}`);
-  res.json({ auth_mode: mode });
+
+  await upsertSystemSetting(
+    'customer_portal_config',
+    JSON.stringify(next),
+    'Konfigurasi tampilan, pengumuman, fitur, dan keamanan Portal Pelanggan (/portal)'
+  );
+  await upsertSystemSetting(
+    'customer_portal_auth_mode',
+    next.auth_mode,
+    'Mode login portal pelanggan (pin_or_otp/pin_only/otp_only)'
+  );
+
+  await writeAuditLog(
+    req,
+    'UPDATE_PORTAL_SETTINGS',
+    'system_settings',
+    'customer_portal_config',
+    `Memperbarui konfigurasi Portal Pelanggan (/portal) · mode login: ${next.auth_mode}`
+  );
+  res.json(next);
+});
+
+router.post('/billing/portal-settings/reset', requireAuth, requirePermission('settings:manage'), async (req: AuthenticatedRequest, res) => {
+  const next = { ...DEFAULT_PORTAL_CONFIG };
+  await upsertSystemSetting(
+    'customer_portal_config',
+    JSON.stringify(next),
+    'Konfigurasi tampilan, pengumuman, fitur, dan keamanan Portal Pelanggan (/portal)'
+  );
+  await upsertSystemSetting(
+    'customer_portal_auth_mode',
+    next.auth_mode,
+    'Mode login portal pelanggan (pin_or_otp/pin_only/otp_only)'
+  );
+  await writeAuditLog(
+    req,
+    'RESET_PORTAL_SETTINGS',
+    'system_settings',
+    'customer_portal_config',
+    'Mengembalikan pengaturan Portal Pelanggan (/portal) ke default'
+  );
+  res.json(next);
 });
 
 export default router;

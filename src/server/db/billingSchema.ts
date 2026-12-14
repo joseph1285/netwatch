@@ -1250,6 +1250,7 @@ Terima kasih atas pembayaran Anda.`;
     ['map_satellite_api_key_enc', '', 'Encrypted API Key provider peta satelit (Mapbox/Custom)'],
     ['map_custom_tile_url', '', 'URL template tile satelit custom'],
     ['customer_portal_auth_mode', process.env.CUSTOMER_PORTAL_AUTH_MODE || 'pin_or_otp', 'Mode login portal pelanggan (pin_or_otp/pin_only/otp_only)'],
+    ['customer_portal_config', '', 'Konfigurasi tampilan, pengumuman, fitur, dan keamanan Portal Pelanggan (/portal)'],
   ];
   for (const [k, v, d] of sysExtra) {
     const exists = await db.queryOne('SELECT key FROM system_settings WHERE key = $1', [k]);

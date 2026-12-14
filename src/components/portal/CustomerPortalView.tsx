@@ -1,9 +1,27 @@
 import React, { useEffect, useState } from 'react';
-import { Check, Copy, CreditCard, KeyRound, Laptop, LogOut, Power, RefreshCw, Router, ShieldCheck, Smartphone, Wifi } from 'lucide-react';
-import { formatRupiah } from '../../lib/billingFormat';
+import {
+  AlertTriangle,
+  Check,
+  CheckCircle2,
+  Copy,
+  CreditCard,
+  Info,
+  KeyRound,
+  Laptop,
+  LogOut,
+  Power,
+  Receipt,
+  RefreshCw,
+  Router,
+  ShieldCheck,
+  Smartphone,
+  Wifi,
+} from 'lucide-react';
+import { formatPeriodeIndo, formatRupiah, formatTanggalIndo } from '../../lib/billingFormat';
 import { formatDateTime } from '../../lib/utils';
 import { isValidThemePreset } from '../../lib/themes';
 import { useAppStore } from '../../store/authStore';
+import type { CustomerPortalConfig } from '../billing/PortalEditorSettingsPanel';
 import { BillingStatusBadge } from '../billing/BillingStatus';
 import { Button, ConfirmDialog, Input, Panel } from '../ui';
 
@@ -17,6 +35,7 @@ interface PortalBranding {
   footer_text: string;
   auth_mode: 'pin_or_otp' | 'pin_only' | 'otp_only';
   default_theme?: string;
+  portal_config?: CustomerPortalConfig;
 }
 
 interface PortalMePayload {
@@ -40,6 +59,26 @@ interface PortalMePayload {
     ip_address: string | null;
   };
   unpaidTotal: number;
+  invoices?: Array<{
+    id: number;
+    invoice_number: string;
+    billing_period: string;
+    issue_date: string;
+    due_date: string;
+    total_amount: number;
+    paid_amount: number;
+    remaining_amount: number;
+    status: string;
+  }>;
+  payments?: Array<{
+    id: number;
+    payment_number: string;
+    paid_at: string;
+    payment_method: string;
+    total_paid: number;
+    status: string;
+    cash_account_name: string | null;
+  }>;
   bankAccounts: Array<{
     id: number;
     name: string;
@@ -84,6 +123,28 @@ interface PortalMePayload {
   }>;
 }
 
+const DEFAULT_PORTAL_CONFIG: CustomerPortalConfig = {
+  portal_title: '',
+  portal_subtitle: 'Portal Layanan Pelanggan — Info WiFi, Perangkat & Layanan Mandiri',
+  welcome_message: '',
+  announcement_enabled: false,
+  announcement_type: 'info',
+  announcement_title: '',
+  announcement_text: '',
+  support_whatsapp: '',
+  footer_text: '',
+  portal_theme: '',
+  show_billing_summary: true,
+  show_bank_accounts: true,
+  show_wifi_settings: true,
+  show_connected_clients: true,
+  show_reboot_button: true,
+  show_invoice_history: false,
+  auth_mode: 'pin_or_otp',
+  allow_pin_change: true,
+  reboot_cooldown_seconds: 60,
+};
+
 const PORTAL_TOKEN_KEY = 'khalifa_customer_portal_token';
 
 async function portalFetch<T>(url: string, opts: RequestInit = {}, token?: string | null): Promise<T> {
@@ -98,6 +159,37 @@ async function portalFetch<T>(url: string, opts: RequestInit = {}, token?: strin
     throw new Error((data as { error?: string; message?: string }).error || (data as { message?: string }).message || `HTTP ${resp.status}`);
   }
   return data as T;
+}
+
+function AnnouncementBanner({ config }: { config: CustomerPortalConfig }) {
+  if (!config.announcement_enabled) return null;
+  const title = config.announcement_title.trim();
+  const text = config.announcement_text.trim();
+  if (!title && !text) return null;
+
+  const toneClass =
+    config.announcement_type === 'warning'
+      ? 'border-amber-300 bg-amber-50 text-amber-900 dark:border-amber-700/70 dark:bg-amber-950/40 dark:text-amber-200'
+      : config.announcement_type === 'success'
+        ? 'border-emerald-300 bg-emerald-50 text-emerald-900 dark:border-emerald-700/70 dark:bg-emerald-950/40 dark:text-emerald-200'
+        : 'border-sky-300 bg-sky-50 text-sky-900 dark:border-sky-700/70 dark:bg-sky-950/40 dark:text-sky-200';
+
+  const Icon =
+    config.announcement_type === 'warning'
+      ? AlertTriangle
+      : config.announcement_type === 'success'
+        ? CheckCircle2
+        : Info;
+
+  return (
+    <div className={`rounded-2xl border px-4 py-3 text-xs flex items-start gap-2.5 ${toneClass}`}>
+      <Icon className="h-4 w-4 shrink-0 mt-0.5" />
+      <div className="space-y-0.5 min-w-0">
+        {title && <div className="font-semibold">{title}</div>}
+        {text && <div className="opacity-90 whitespace-pre-line">{text}</div>}
+      </div>
+    </div>
+  );
 }
 
 export function CustomerPortalView() {
@@ -316,10 +408,14 @@ export function CustomerPortalView() {
     }
   };
 
+  const portalConfig: CustomerPortalConfig = {
+    ...DEFAULT_PORTAL_CONFIG,
+    ...(branding?.portal_config || {}),
+  };
   const ispName = branding?.isp_name || 'Khalifa Network';
 
   if (!token || !meData) {
-    const authMode = branding?.auth_mode || 'pin_or_otp';
+    const authMode = branding?.auth_mode || portalConfig.auth_mode || 'pin_or_otp';
     return (
       <div className="min-h-screen bg-[#F7F5FA] dark:bg-[#100C18] text-[#241B32] dark:text-[#F4EFFA] flex flex-col justify-between p-4">
         <div className="max-w-md w-full mx-auto my-auto space-y-5">
@@ -332,8 +428,12 @@ export function CustomerPortalView() {
               )}
             </div>
             <h1 className="text-xl font-bold">{ispName}</h1>
-            <p className="text-xs text-[#766B83] dark:text-[#9D8FB5]">Portal Layanan Pelanggan — Cek Tagihan &amp; Atur WiFi Mandiri</p>
+            <p className="text-xs text-[#766B83] dark:text-[#9D8FB5]">
+              {portalConfig.portal_subtitle || DEFAULT_PORTAL_CONFIG.portal_subtitle}
+            </p>
           </div>
+
+          <AnnouncementBanner config={portalConfig} />
 
           <Panel className="p-6 space-y-4">
             {authMode === 'pin_or_otp' && (
@@ -436,7 +536,20 @@ export function CustomerPortalView() {
     );
   }
 
-  const { profile, unpaidTotal, bankAccounts, ontDevice, connectedClients = [], connectedClientsCount = 0, wifiLogs } = meData;
+  const {
+    profile,
+    unpaidTotal,
+    invoices = [],
+    payments = [],
+    bankAccounts,
+    ontDevice,
+    connectedClients = [],
+    connectedClientsCount = 0,
+    wifiLogs,
+  } = meData;
+
+  const showModemPanel = portalConfig.show_wifi_settings || portalConfig.show_reboot_button;
+  const showRightUtilityColumn = portalConfig.show_bank_accounts || portalConfig.allow_pin_change;
 
   return (
     <div className="min-h-screen bg-[#F7F5FA] dark:bg-[#100C18] text-[#241B32] dark:text-[#F4EFFA] flex flex-col">
@@ -463,9 +576,17 @@ export function CustomerPortalView() {
       </header>
 
       <main className="flex-1 max-w-5xl w-full mx-auto p-4 sm:p-6 space-y-5">
+        <AnnouncementBanner config={portalConfig} />
+
+        {portalConfig.welcome_message.trim() && (
+          <Panel className="px-4 py-3 text-xs text-[#241B32] dark:text-[#F4EFFA]">
+            {portalConfig.welcome_message.trim()}
+          </Panel>
+        )}
+
         {/* Account Overview */}
-        <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-          <Panel className="p-4 space-y-2 md:col-span-2">
+        <div className={`grid grid-cols-1 ${portalConfig.show_billing_summary ? 'md:grid-cols-3' : ''} gap-4`}>
+          <Panel className={`p-4 space-y-2 ${portalConfig.show_billing_summary ? 'md:col-span-2' : ''}`}>
             <div className="flex items-start justify-between gap-2">
               <div>
                 <div className="text-base font-bold">{profile.full_name}</div>
@@ -492,294 +613,404 @@ export function CustomerPortalView() {
             </div>
           </Panel>
 
-          <Panel className="p-4 flex flex-col justify-between">
-            <div className="text-xs text-slate-500">Total Tagihan Belum Lunas</div>
-            <div className={`text-2xl font-bold font-mono tabular-nums my-2 ${unpaidTotal > 0 ? 'text-red-600 dark:text-red-400' : 'text-emerald-600 dark:text-emerald-400'}`}>
-              {formatRupiah(unpaidTotal)}
-            </div>
-            <div className="text-[11px] text-slate-500">
-              {unpaidTotal > 0 ? 'Segera selesaikan pembayaran sebelum jatuh tempo.' : 'Semua tagihan sudah lunas.'}
-            </div>
-          </Panel>
+          {portalConfig.show_billing_summary && (
+            <Panel className="p-4 flex flex-col justify-between">
+              <div className="text-xs text-slate-500">Total Tagihan Belum Lunas</div>
+              <div className={`text-2xl font-bold font-mono tabular-nums my-2 ${unpaidTotal > 0 ? 'text-red-600 dark:text-red-400' : 'text-emerald-600 dark:text-emerald-400'}`}>
+                {formatRupiah(unpaidTotal)}
+              </div>
+              <div className="text-[11px] text-slate-500">
+                {unpaidTotal > 0 ? 'Segera selesaikan pembayaran sebelum jatuh tempo.' : 'Semua tagihan sudah lunas.'}
+              </div>
+            </Panel>
+          )}
         </div>
 
         {/* WiFi Self-Service (GenieACS) & Bank Transfer Info */}
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
-          <Panel className="p-5 space-y-4">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-2 font-semibold text-sm">
-                <Router className="h-4 w-4 text-sky-500" />
-                Pengaturan WiFi &amp; Modem (ONT)
-              </div>
-              <div className="flex items-center gap-2">
-                {ontDevice && <BillingStatusBadge status={ontDevice.status} />}
-                {ontDevice && (
-                  <Button
-                    type="button"
-                    variant="secondary"
-                    size="sm"
-                    onClick={() => {
-                      setRebootErr('');
-                      setRebootNotice('');
-                      setRebootConfirmOpen(true);
-                    }}
-                    disabled={rebooting}
-                  >
-                    <Power className="h-3.5 w-3.5 text-rose-500" /> Restart Modem
-                  </Button>
-                )}
-              </div>
-            </div>
-
-            {ontDevice ? (
-              <>
-                <div className="rounded-xl bg-[#FAF8FC] dark:bg-[#140F20] border border-[#E9E2F0] dark:border-[#2B223D] p-3 text-xs space-y-1 font-mono">
-                  <div>Model: {ontDevice.manufacturer} {ontDevice.model_name}</div>
-                  <div>Serial: {ontDevice.serial_number || ontDevice.device_id}</div>
-                  <div>SSID Aktif: <strong>{ontDevice.wifi_ssid || '-'}</strong> · Optik RX: {ontDevice.rx_power || '-'}</div>
-                  <div className="text-[11px] text-[#766B83] dark:text-[#9D8FB5]">
-                    Perangkat Terhubung: <strong>{connectedClientsCount}</strong>
-                    {ontDevice.last_inform_at ? ` · Sync: ${formatDateTime(ontDevice.last_inform_at)}` : ''}
+        {(showModemPanel || showRightUtilityColumn) && (
+          <div className={`grid grid-cols-1 ${showModemPanel && showRightUtilityColumn ? 'lg:grid-cols-2' : ''} gap-5`}>
+            {showModemPanel && (
+              <Panel className="p-5 space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 font-semibold text-sm">
+                    <Router className="h-4 w-4 text-sky-500" />
+                    {portalConfig.show_wifi_settings ? 'Pengaturan WiFi & Modem (ONT)' : 'Kontrol Modem (ONT)'}
+                  </div>
+                  <div className="flex items-center gap-2">
+                    {ontDevice && <BillingStatusBadge status={ontDevice.status} />}
+                    {ontDevice && portalConfig.show_reboot_button && (
+                      <Button
+                        type="button"
+                        variant="secondary"
+                        size="sm"
+                        onClick={() => {
+                          setRebootErr('');
+                          setRebootNotice('');
+                          setRebootConfirmOpen(true);
+                        }}
+                        disabled={rebooting}
+                      >
+                        <Power className="h-3.5 w-3.5 text-rose-500" /> Restart Modem
+                      </Button>
+                    )}
                   </div>
                 </div>
 
-                {rebootNotice && (
-                  <div className="rounded border border-emerald-300 bg-emerald-50 dark:bg-emerald-950/30 p-2.5 text-xs text-emerald-700 dark:text-emerald-300">
-                    {rebootNotice}
-                  </div>
-                )}
-                {rebootErr && (
-                  <div className="rounded border border-red-300 bg-red-50 dark:bg-red-950/30 p-2.5 text-xs text-red-700 dark:text-red-300">
-                    {rebootErr}
-                  </div>
-                )}
-
-                {wifiNotice && (
-                  <div className="rounded border border-emerald-300 bg-emerald-50 dark:bg-emerald-950/30 p-2.5 text-xs text-emerald-700 dark:text-emerald-300">
-                    {wifiNotice}
-                  </div>
-                )}
-                {wifiErr && (
-                  <div className="rounded border border-red-300 bg-red-50 dark:bg-red-950/30 p-2.5 text-xs text-red-700 dark:text-red-300">
-                    {wifiErr}
-                  </div>
-                )}
-
-                <form onSubmit={handleUpdateWifi} className="space-y-3 text-xs">
-                  <div>
-                    <label className="block mb-1 font-medium">Nama WiFi (SSID Baru)</label>
-                    <Input
-                      value={newSsid}
-                      onChange={(e) => setNewSsid(e.target.value)}
-                      maxLength={32}
-                      placeholder="Contoh: Khalifa-Home"
-                      required
-                    />
-                  </div>
-                  <div>
-                    <label className="block mb-1 font-medium">Password WiFi Baru (8–63 karakter, kosongkan jika hanya ganti nama)</label>
-                    <Input
-                      type="password"
-                      value={newWifiPass}
-                      onChange={(e) => setNewWifiPass(e.target.value)}
-                      placeholder="Minimal 8 karakter"
-                    />
-                  </div>
-                  <p className="text-[11px] text-amber-600 dark:text-amber-400">
-                    Perhatian: Setelah disimpan, perangkat HP/laptop yang tersambung ke WiFi Anda akan terputus sebentar dan perlu menghubungkan ulang dengan SSID/password baru.
-                  </p>
-                  <Button type="submit" size="sm" disabled={savingWifi || !newSsid}>
-                    <Wifi className="h-3.5 w-3.5" /> {savingWifi ? 'Mengirim ke ONT...' : 'Simpan Pengaturan WiFi'}
-                  </Button>
-                </form>
-
-                {wifiLogs.length > 0 && (
-                  <div className="pt-2 border-t border-slate-100 dark:border-slate-800 space-y-1 text-[11px]">
-                    <div className="font-semibold text-slate-500">Riwayat Perubahan WiFi Terakhir:</div>
-                    {wifiLogs.slice(0, 3).map((l) => (
-                      <div key={l.id} className="flex justify-between">
-                        <span className="font-mono">{l.new_ssid}</span>
-                        <BillingStatusBadge status={l.status} />
+                {ontDevice ? (
+                  <>
+                    <div className="rounded-xl bg-[#FAF8FC] dark:bg-[#140F20] border border-[#E9E2F0] dark:border-[#2B223D] p-3 text-xs space-y-1 font-mono">
+                      <div>Model: {ontDevice.manufacturer} {ontDevice.model_name}</div>
+                      <div>Serial: {ontDevice.serial_number || ontDevice.device_id}</div>
+                      <div>SSID Aktif: <strong>{ontDevice.wifi_ssid || '-'}</strong> · Optik RX: {ontDevice.rx_power || '-'}</div>
+                      <div className="text-[11px] text-[#766B83] dark:text-[#9D8FB5]">
+                        {portalConfig.show_connected_clients && (
+                          <>
+                            Perangkat Terhubung: <strong>{connectedClientsCount}</strong>
+                            {ontDevice.last_inform_at ? ' · ' : ''}
+                          </>
+                        )}
+                        {ontDevice.last_inform_at ? `Sync: ${formatDateTime(ontDevice.last_inform_at)}` : ''}
                       </div>
-                    ))}
+                    </div>
+
+                    {rebootNotice && (
+                      <div className="rounded border border-emerald-300 bg-emerald-50 dark:bg-emerald-950/30 p-2.5 text-xs text-emerald-700 dark:text-emerald-300">
+                        {rebootNotice}
+                      </div>
+                    )}
+                    {rebootErr && (
+                      <div className="rounded border border-red-300 bg-red-50 dark:bg-red-950/30 p-2.5 text-xs text-red-700 dark:text-red-300">
+                        {rebootErr}
+                      </div>
+                    )}
+
+                    {portalConfig.show_wifi_settings && (
+                      <>
+                        {wifiNotice && (
+                          <div className="rounded border border-emerald-300 bg-emerald-50 dark:bg-emerald-950/30 p-2.5 text-xs text-emerald-700 dark:text-emerald-300">
+                            {wifiNotice}
+                          </div>
+                        )}
+                        {wifiErr && (
+                          <div className="rounded border border-red-300 bg-red-50 dark:bg-red-950/30 p-2.5 text-xs text-red-700 dark:text-red-300">
+                            {wifiErr}
+                          </div>
+                        )}
+
+                        <form onSubmit={handleUpdateWifi} className="space-y-3 text-xs">
+                          <div>
+                            <label className="block mb-1 font-medium">Nama WiFi (SSID Baru)</label>
+                            <Input
+                              value={newSsid}
+                              onChange={(e) => setNewSsid(e.target.value)}
+                              maxLength={32}
+                              placeholder="Contoh: Khalifa-Home"
+                              required
+                            />
+                          </div>
+                          <div>
+                            <label className="block mb-1 font-medium">Password WiFi Baru (8–63 karakter, kosongkan jika hanya ganti nama)</label>
+                            <Input
+                              type="password"
+                              value={newWifiPass}
+                              onChange={(e) => setNewWifiPass(e.target.value)}
+                              placeholder="Minimal 8 karakter"
+                            />
+                          </div>
+                          <p className="text-[11px] text-amber-600 dark:text-amber-400">
+                            Perhatian: Setelah disimpan, perangkat HP/laptop yang tersambung ke WiFi Anda akan terputus sebentar dan perlu menghubungkan ulang dengan SSID/password baru.
+                          </p>
+                          <Button type="submit" size="sm" disabled={savingWifi || !newSsid}>
+                            <Wifi className="h-3.5 w-3.5" /> {savingWifi ? 'Mengirim ke ONT...' : 'Simpan Pengaturan WiFi'}
+                          </Button>
+                        </form>
+
+                        {wifiLogs.length > 0 && (
+                          <div className="pt-2 border-t border-slate-100 dark:border-slate-800 space-y-1 text-[11px]">
+                            <div className="font-semibold text-slate-500">Riwayat Perubahan WiFi Terakhir:</div>
+                            {wifiLogs.slice(0, 3).map((l) => (
+                              <div key={l.id} className="flex justify-between">
+                                <span className="font-mono">{l.new_ssid}</span>
+                                <BillingStatusBadge status={l.status} />
+                              </div>
+                            ))}
+                          </div>
+                        )}
+                      </>
+                    )}
+                  </>
+                ) : (
+                  <div className="py-6 text-xs text-slate-500">
+                    Perangkat ONT/Router Anda belum tertaut dengan GenieACS. Silakan hubungi teknisi/admin {ispName} untuk pengaitan perangkat.
                   </div>
                 )}
-              </>
-            ) : (
-              <div className="py-6 text-xs text-slate-500">
-                Perangkat ONT/Router Anda belum tertaut dengan GenieACS. Silakan hubungi teknisi/admin {ispName} untuk pengaitan perangkat.
+              </Panel>
+            )}
+
+            {showRightUtilityColumn && (
+              <div className="space-y-4">
+                {portalConfig.show_bank_accounts && (
+                  <Panel className="p-5 space-y-3">
+                    <div className="flex items-center gap-2 font-semibold text-sm">
+                      <CreditCard className="h-4 w-4 text-emerald-500" />
+                      Rekening Pembayaran Resmi {ispName}
+                    </div>
+                    <div className="space-y-2 text-xs">
+                      {bankAccounts.map((b) => (
+                        <div key={b.id} className="p-3 rounded-xl border border-[#E9E2F0] dark:border-[#2B223D] bg-[#FAF8FC] dark:bg-[#140F20] flex items-center justify-between gap-2">
+                          <div>
+                            <div className="font-semibold">{b.bank_name || b.name}</div>
+                            <div className="font-mono text-sm font-bold text-sky-600 dark:text-sky-400">{b.account_number}</div>
+                            <div className="text-[11px] text-slate-500">a.n. {b.holder_name}</div>
+                          </div>
+                          <Button
+                            variant="secondary"
+                            size="sm"
+                            onClick={() => {
+                              void navigator.clipboard?.writeText(b.account_number);
+                              setCopiedAcc(b.account_number);
+                              setTimeout(() => setCopiedAcc(null), 2000);
+                            }}
+                          >
+                            {copiedAcc === b.account_number ? <Check className="h-3.5 w-3.5 text-emerald-500" /> : <Copy className="h-3.5 w-3.5" />}
+                            {copiedAcc === b.account_number ? 'Disalin' : 'Salin'}
+                          </Button>
+                        </div>
+                      ))}
+                      {bankAccounts.length === 0 && <div className="text-slate-500">Hubungi admin untuk informasi pembayaran.</div>}
+                    </div>
+                  </Panel>
+                )}
+
+                {portalConfig.allow_pin_change && (
+                  <Panel className="p-5 space-y-3">
+                    <div className="flex items-center gap-2 font-semibold text-sm">
+                      <ShieldCheck className="h-4 w-4 text-indigo-500" />
+                      Keamanan PIN Portal Pelanggan
+                    </div>
+                    <form onSubmit={handleSavePin} className="flex items-center gap-2 text-xs">
+                      <Input
+                        type="password"
+                        value={newPin}
+                        onChange={(e) => setNewPin(e.target.value)}
+                        placeholder={profile.has_pin ? 'Ubah PIN baru (4-20 karakter)' : 'Buat PIN login cepat'}
+                        className="font-mono"
+                      />
+                      <Button type="submit" size="sm" disabled={newPin.trim().length < 4}>Simpan PIN</Button>
+                    </form>
+                    {pinMsg && <div className="text-xs text-emerald-600 dark:text-emerald-400">{pinMsg}</div>}
+                  </Panel>
+                )}
               </div>
             )}
-          </Panel>
-
-          <div className="space-y-4">
-            <Panel className="p-5 space-y-3">
-              <div className="flex items-center gap-2 font-semibold text-sm">
-                <CreditCard className="h-4 w-4 text-emerald-500" />
-                Rekening Pembayaran Resmi {ispName}
-              </div>
-              <div className="space-y-2 text-xs">
-                {bankAccounts.map((b) => (
-                  <div key={b.id} className="p-3 rounded-xl border border-[#E9E2F0] dark:border-[#2B223D] bg-[#FAF8FC] dark:bg-[#140F20] flex items-center justify-between gap-2">
-                    <div>
-                      <div className="font-semibold">{b.bank_name || b.name}</div>
-                      <div className="font-mono text-sm font-bold text-sky-600 dark:text-sky-400">{b.account_number}</div>
-                      <div className="text-[11px] text-slate-500">a.n. {b.holder_name}</div>
-                    </div>
-                    <Button
-                      variant="secondary"
-                      size="sm"
-                      onClick={() => {
-                        void navigator.clipboard?.writeText(b.account_number);
-                        setCopiedAcc(b.account_number);
-                        setTimeout(() => setCopiedAcc(null), 2000);
-                      }}
-                    >
-                      {copiedAcc === b.account_number ? <Check className="h-3.5 w-3.5 text-emerald-500" /> : <Copy className="h-3.5 w-3.5" />}
-                      {copiedAcc === b.account_number ? 'Disalin' : 'Salin'}
-                    </Button>
-                  </div>
-                ))}
-                {bankAccounts.length === 0 && <div className="text-slate-500">Hubungi admin untuk informasi pembayaran.</div>}
-              </div>
-            </Panel>
-
-            <Panel className="p-5 space-y-3">
-              <div className="flex items-center gap-2 font-semibold text-sm">
-                <ShieldCheck className="h-4 w-4 text-indigo-500" />
-                Keamanan PIN Portal Pelanggan
-              </div>
-              <form onSubmit={handleSavePin} className="flex items-center gap-2 text-xs">
-                <Input
-                  type="password"
-                  value={newPin}
-                  onChange={(e) => setNewPin(e.target.value)}
-                  placeholder={profile.has_pin ? 'Ubah PIN baru (4-20 karakter)' : 'Buat PIN login cepat'}
-                  className="font-mono"
-                />
-                <Button type="submit" size="sm" disabled={newPin.trim().length < 4}>Simpan PIN</Button>
-              </form>
-              {pinMsg && <div className="text-xs text-emerald-600 dark:text-emerald-400">{pinMsg}</div>}
-            </Panel>
           </div>
-        </div>
+        )}
 
         {/* Connected Clients to Modem (GenieACS) */}
-        <Panel className="overflow-hidden">
-          <div className="px-5 py-4 border-b border-[#E9E2F0] dark:border-[#2B223D] flex flex-wrap items-center justify-between gap-3">
-            <div>
-              <div className="flex flex-wrap items-center gap-2">
-                <Laptop className="h-4 w-4 text-[#9333EA]" />
-                <h3 className="font-semibold text-sm">Perangkat Terhubung ke Modem</h3>
-                {ontDevice && (
-                  <span className="font-mono tabular-nums text-xs font-semibold text-[#16A34A] dark:text-emerald-400">
-                    · {connectedClientsCount} Terhubung
-                  </span>
+        {portalConfig.show_connected_clients && (
+          <Panel className="overflow-hidden">
+            <div className="px-5 py-4 border-b border-[#E9E2F0] dark:border-[#2B223D] flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <Laptop className="h-4 w-4 text-[#9333EA]" />
+                  <h3 className="font-semibold text-sm">Perangkat Terhubung ke Modem</h3>
+                  {ontDevice && (
+                    <span className="font-mono tabular-nums text-xs font-semibold text-[#16A34A] dark:text-emerald-400">
+                      · {connectedClientsCount} Terhubung
+                    </span>
+                  )}
+                </div>
+                <p className="text-xs text-[#766B83] dark:text-[#9D8FB5] mt-0.5">
+                  Daftar perangkat yang terhubung via WiFi atau kabel LAN berdasarkan data GenieACS modem Anda
+                </p>
+              </div>
+
+              {ontDevice && (
+                <Button
+                  type="button"
+                  variant="secondary"
+                  size="sm"
+                  onClick={() => void handleRefreshClients()}
+                  disabled={refreshingClients}
+                >
+                  <RefreshCw className={`h-3.5 w-3.5 ${refreshingClients ? 'animate-spin' : ''}`} />
+                  {refreshingClients ? 'Memperbarui...' : 'Perbarui dari Modem'}
+                </Button>
+              )}
+            </div>
+
+            {(clientsNotice || clientsErr) && (
+              <div className="px-5 pt-3">
+                {clientsNotice && (
+                  <div className="rounded border border-emerald-300 bg-emerald-50 dark:bg-emerald-950/30 p-2.5 text-xs text-emerald-700 dark:text-emerald-300">
+                    {clientsNotice}
+                  </div>
+                )}
+                {clientsErr && (
+                  <div className="rounded border border-red-300 bg-red-50 dark:bg-red-950/30 p-2.5 text-xs text-red-700 dark:text-red-300">
+                    {clientsErr}
+                  </div>
                 )}
               </div>
-              <p className="text-xs text-[#766B83] dark:text-[#9D8FB5] mt-0.5">
-                Daftar perangkat yang terhubung via WiFi atau kabel LAN berdasarkan data GenieACS modem Anda
-              </p>
-            </div>
-
-            {ontDevice && (
-              <Button
-                type="button"
-                variant="secondary"
-                size="sm"
-                onClick={() => void handleRefreshClients()}
-                disabled={refreshingClients}
-              >
-                <RefreshCw className={`h-3.5 w-3.5 ${refreshingClients ? 'animate-spin' : ''}`} />
-                {refreshingClients ? 'Memperbarui...' : 'Perbarui dari Modem'}
-              </Button>
             )}
-          </div>
 
-          {(clientsNotice || clientsErr) && (
-            <div className="px-5 pt-3">
-              {clientsNotice && (
-                <div className="rounded border border-emerald-300 bg-emerald-50 dark:bg-emerald-950/30 p-2.5 text-xs text-emerald-700 dark:text-emerald-300">
-                  {clientsNotice}
+            {!ontDevice ? (
+              <div className="p-6 text-center text-xs text-[#766B83] dark:text-[#9D8FB5]">
+                Perangkat ONT/Router Anda belum tertaut dengan GenieACS. Silakan hubungi teknisi/admin {ispName}.
+              </div>
+            ) : connectedClients.length === 0 ? (
+              <div className="p-6 text-center text-xs text-[#766B83] dark:text-[#9D8FB5] space-y-1">
+                {connectedClientsCount > 0 ? (
+                  <div>
+                    Modem melaporkan <strong className="font-mono">{connectedClientsCount}</strong> perangkat WiFi terhubung, namun detail nama/IP perangkat belum tersedia dari firmware modem.
+                  </div>
+                ) : (
+                  <div>Belum ada perangkat terhubung yang tercatat. Tekan tombol <strong>Perbarui dari Modem</strong> untuk membaca daftar terbaru.</div>
+                )}
+              </div>
+            ) : (
+              <>
+                <div className="hidden md:block overflow-x-auto">
+                  <table className="w-full text-xs">
+                    <thead>
+                      <tr className="border-b border-[#E9E2F0] dark:border-[#2B223D] bg-[#F7F5FA] dark:bg-[#140F20] text-[#766B83] dark:text-[#9D8FB5]">
+                        <th className="py-2.5 px-4 text-left font-semibold">Nama Perangkat</th>
+                        <th className="py-2.5 px-3 text-left font-semibold">IP Address</th>
+                        <th className="py-2.5 px-3 text-left font-semibold">MAC Address</th>
+                        <th className="py-2.5 px-3 text-left font-semibold">Koneksi</th>
+                        <th className="py-2.5 px-4 text-right font-semibold">Sinyal</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-[#F0EBF5] dark:divide-[#241B38]">
+                      {connectedClients.map((client) => (
+                        <tr key={client.id} className="hover:bg-[#FAF7FD] dark:hover:bg-[#201733]">
+                          <td className="py-2.5 px-4 font-semibold text-[#241B32] dark:text-[#F4EFFA]">
+                            {client.hostName || 'Perangkat Terhubung'}
+                            {client.ssid && (
+                              <span className="ml-2 text-[11px] font-normal text-[#766B83] dark:text-[#9D8FB5]">
+                                ({client.ssid})
+                              </span>
+                            )}
+                          </td>
+                          <td className="py-2.5 px-3 font-mono tabular-nums">{client.ipAddress || '-'}</td>
+                          <td className="py-2.5 px-3 font-mono text-[#766B83] dark:text-[#9D8FB5]">{client.macAddress || '-'}</td>
+                          <td className="py-2.5 px-3">{client.connectionType}</td>
+                          <td className="py-2.5 px-4 text-right font-mono tabular-nums text-[#766B83] dark:text-[#9D8FB5]">
+                            {client.rssi ? `${client.rssi} dBm` : '-'}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
                 </div>
-              )}
-              {clientsErr && (
-                <div className="rounded border border-red-300 bg-red-50 dark:bg-red-950/30 p-2.5 text-xs text-red-700 dark:text-red-300">
-                  {clientsErr}
-                </div>
-              )}
-            </div>
-          )}
 
-          {!ontDevice ? (
-            <div className="p-6 text-center text-xs text-[#766B83] dark:text-[#9D8FB5]">
-              Perangkat ONT/Router Anda belum tertaut dengan GenieACS. Silakan hubungi teknisi/admin {ispName}.
-            </div>
-          ) : connectedClients.length === 0 ? (
-            <div className="p-6 text-center text-xs text-[#766B83] dark:text-[#9D8FB5] space-y-1">
-              {connectedClientsCount > 0 ? (
-                <div>
-                  Modem melaporkan <strong className="font-mono">{connectedClientsCount}</strong> perangkat WiFi terhubung, namun detail nama/IP perangkat belum tersedia dari firmware modem.
+                <div className="md:hidden divide-y divide-[#F0EBF5] dark:divide-[#241B38]">
+                  {connectedClients.map((client) => (
+                    <div key={client.id} className="p-3.5 space-y-1 text-xs">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-semibold truncate">{client.hostName || 'Perangkat Terhubung'}</span>
+                        <span className="text-[11px] text-[#766B83] dark:text-[#9D8FB5] shrink-0">
+                          {client.connectionType}
+                        </span>
+                      </div>
+                      <div className="flex items-center justify-between font-mono text-[11px] text-[#766B83] dark:text-[#9D8FB5]">
+                        <span>{client.ipAddress || '-'}</span>
+                        <span>{client.macAddress || '-'}</span>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </>
+            )}
+          </Panel>
+        )}
+
+        {/* Optional Invoice & Payment History (when enabled in Edit Portal Pelanggan) */}
+        {portalConfig.show_invoice_history && (
+          <div className="grid grid-cols-1 lg:grid-cols-2 gap-5">
+            <Panel className="overflow-hidden">
+              <div className="px-5 py-3.5 border-b border-[#E9E2F0] dark:border-[#2B223D] flex items-center gap-2 font-semibold text-sm">
+                <Receipt className="h-4 w-4 text-[#9333EA]" />
+                Daftar Tagihan (Invoice)
+              </div>
+              {invoices.length === 0 ? (
+                <div className="p-5 text-xs text-center text-[#766B83] dark:text-[#9D8FB5]">
+                  Belum ada data tagihan.
                 </div>
               ) : (
-                <div>Belum ada perangkat terhubung yang tercatat. Tekan tombol <strong>Perbarui dari Modem</strong> untuk membaca daftar terbaru.</div>
-              )}
-            </div>
-          ) : (
-            <>
-              <div className="hidden md:block overflow-x-auto">
-                <table className="w-full text-xs">
-                  <thead>
-                    <tr className="border-b border-[#E9E2F0] dark:border-[#2B223D] bg-[#F7F5FA] dark:bg-[#140F20] text-[#766B83] dark:text-[#9D8FB5]">
-                      <th className="py-2.5 px-4 text-left font-semibold">Nama Perangkat</th>
-                      <th className="py-2.5 px-3 text-left font-semibold">IP Address</th>
-                      <th className="py-2.5 px-3 text-left font-semibold">MAC Address</th>
-                      <th className="py-2.5 px-3 text-left font-semibold">Koneksi</th>
-                      <th className="py-2.5 px-4 text-right font-semibold">Sinyal</th>
-                    </tr>
-                  </thead>
-                  <tbody className="divide-y divide-[#F0EBF5] dark:divide-[#241B38]">
-                    {connectedClients.map((client) => (
-                      <tr key={client.id} className="hover:bg-[#FAF7FD] dark:hover:bg-[#201733]">
-                        <td className="py-2.5 px-4 font-semibold text-[#241B32] dark:text-[#F4EFFA]">
-                          {client.hostName || 'Perangkat Terhubung'}
-                          {client.ssid && (
-                            <span className="ml-2 text-[11px] font-normal text-[#766B83] dark:text-[#9D8FB5]">
-                              ({client.ssid})
-                            </span>
-                          )}
-                        </td>
-                        <td className="py-2.5 px-3 font-mono tabular-nums">{client.ipAddress || '-'}</td>
-                        <td className="py-2.5 px-3 font-mono text-[#766B83] dark:text-[#9D8FB5]">{client.macAddress || '-'}</td>
-                        <td className="py-2.5 px-3">{client.connectionType}</td>
-                        <td className="py-2.5 px-4 text-right font-mono tabular-nums text-[#766B83] dark:text-[#9D8FB5]">
-                          {client.rssi ? `${client.rssi} dBm` : '-'}
-                        </td>
+                <div className="overflow-x-auto">
+                  <table className="w-full text-xs">
+                    <thead>
+                      <tr className="border-b border-[#E9E2F0] dark:border-[#2B223D] bg-[#F7F5FA] dark:bg-[#140F20] text-[#766B83] dark:text-[#9D8FB5]">
+                        <th className="py-2 px-4 text-left font-semibold">Invoice / Periode</th>
+                        <th className="py-2 px-3 text-right font-semibold">Tagihan</th>
+                        <th className="py-2 px-4 text-right font-semibold">Status</th>
                       </tr>
-                    ))}
-                  </tbody>
-                </table>
-              </div>
+                    </thead>
+                    <tbody className="divide-y divide-[#F0EBF5] dark:divide-[#241B38]">
+                      {invoices.map((inv) => (
+                        <tr key={inv.id}>
+                          <td className="py-2 px-4">
+                            <div className="font-mono font-semibold">{inv.invoice_number}</div>
+                            <div className="text-[11px] text-[#766B83] dark:text-[#9D8FB5]">
+                              {formatPeriodeIndo(inv.billing_period)} · Tempo {formatTanggalIndo(inv.due_date)}
+                            </div>
+                          </td>
+                          <td className="py-2 px-3 text-right font-mono tabular-nums font-semibold">
+                            {formatRupiah(inv.total_amount)}
+                          </td>
+                          <td className="py-2 px-4 text-right">
+                            <BillingStatusBadge status={inv.status} />
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </Panel>
 
-              <div className="md:hidden divide-y divide-[#F0EBF5] dark:divide-[#241B38]">
-                {connectedClients.map((client) => (
-                  <div key={client.id} className="p-3.5 space-y-1 text-xs">
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="font-semibold truncate">{client.hostName || 'Perangkat Terhubung'}</span>
-                      <span className="text-[11px] text-[#766B83] dark:text-[#9D8FB5] shrink-0">
-                        {client.connectionType}
-                      </span>
-                    </div>
-                    <div className="flex items-center justify-between font-mono text-[11px] text-[#766B83] dark:text-[#9D8FB5]">
-                      <span>{client.ipAddress || '-'}</span>
-                      <span>{client.macAddress || '-'}</span>
-                    </div>
-                  </div>
-                ))}
+            <Panel className="overflow-hidden">
+              <div className="px-5 py-3.5 border-b border-[#E9E2F0] dark:border-[#2B223D] flex items-center gap-2 font-semibold text-sm">
+                <CreditCard className="h-4 w-4 text-emerald-500" />
+                Riwayat Pembayaran
               </div>
-            </>
-          )}
-        </Panel>
+              {payments.length === 0 ? (
+                <div className="p-5 text-xs text-center text-[#766B83] dark:text-[#9D8FB5]">
+                  Belum ada riwayat pembayaran.
+                </div>
+              ) : (
+                <div className="overflow-x-auto">
+                  <table className="w-full text-xs">
+                    <thead>
+                      <tr className="border-b border-[#E9E2F0] dark:border-[#2B223D] bg-[#F7F5FA] dark:bg-[#140F20] text-[#766B83] dark:text-[#9D8FB5]">
+                        <th className="py-2 px-4 text-left font-semibold">Kwitansi</th>
+                        <th className="py-2 px-3 text-left font-semibold">Metode</th>
+                        <th className="py-2 px-4 text-right font-semibold">Nominal</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-[#F0EBF5] dark:divide-[#241B38]">
+                      {payments.map((pay) => (
+                        <tr key={pay.id}>
+                          <td className="py-2 px-4">
+                            <div className="font-mono font-semibold">{pay.payment_number}</div>
+                            <div className="text-[11px] text-[#766B83] dark:text-[#9D8FB5]">
+                              {formatTanggalIndo(pay.paid_at)}
+                            </div>
+                          </td>
+                          <td className="py-2 px-3">{pay.cash_account_name || pay.payment_method}</td>
+                          <td className="py-2 px-4 text-right font-mono tabular-nums font-semibold text-emerald-600 dark:text-emerald-400">
+                            {formatRupiah(pay.total_paid)}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </Panel>
+          </div>
+        )}
       </main>
 
       <ConfirmDialog
@@ -794,7 +1025,14 @@ export function CustomerPortalView() {
       />
 
       <footer className="text-center text-[11px] text-[#766B83] dark:text-[#9D8FB5] py-3 border-t border-[#E9E2F0] dark:border-[#2B223D]">
-        {branding?.footer_text || `${ispName} · Portal Pelanggan`}
+        <div className="max-w-5xl mx-auto px-4 flex flex-wrap items-center justify-center gap-x-4 gap-y-1">
+          <span>{branding?.footer_text || `${ispName} · Portal Pelanggan`}</span>
+          {branding?.isp_phone && (
+            <span>
+              WA Bantuan: <span className="font-mono font-semibold">{branding.isp_phone}</span>
+            </span>
+          )}
+        </div>
       </footer>
     </div>
   );

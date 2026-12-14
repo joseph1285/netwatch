@@ -24,6 +24,7 @@ import { THEME_CATALOG, getThemeMeta, isValidThemePreset, type ThemePresetId } f
 import { useAppStore } from '../../store/authStore';
 import { Button, Input, Panel, Select, useToast } from '../ui';
 import { BillingStatusBadge } from './BillingStatus';
+import { PortalEditorSettingsPanel } from './PortalEditorSettingsPanel';
 
 export type SettingsSection =
   | 'whatsapp'
@@ -32,6 +33,7 @@ export type SettingsSection =
   | 'isolir'
   | 'system'
   | 'branding'
+  | 'portal'
   | 'backup'
   | 'update'
   | 'setting-bill'
@@ -2219,10 +2221,10 @@ export function BillingSettingsSuiteView({ section }: { section: SettingsSection
               <div>
                 <h3 className="text-sm font-semibold">Mode Autentikasi Portal Pelanggan (/portal)</h3>
                 <p className="text-xs text-slate-500 mt-0.5">
-                  Tentukan metode login pelanggan pada halaman mandiri <span className="font-mono">/portal</span> (PIN, OTP WhatsApp, atau keduanya).
+                  Tentukan metode login pelanggan pada halaman mandiri <span className="font-mono">/portal</span> atau kelola tampilan, pengumuman &amp; fitur di Editor Portal Pelanggan.
                 </p>
               </div>
-              <div className="flex items-center gap-2">
+              <div className="flex flex-wrap items-center gap-2">
                 <Select
                   value={portalSettings.auth_mode}
                   onChange={async (e) => {
@@ -2240,6 +2242,9 @@ export function BillingSettingsSuiteView({ section }: { section: SettingsSection
                   <option value="pin_only">Hanya PIN</option>
                   <option value="otp_only">Hanya OTP WhatsApp</option>
                 </Select>
+                <Button variant="secondary" size="sm" onClick={() => setActiveNav('billing-set-portal')}>
+                  Edit Portal Pelanggan
+                </Button>
               </div>
             </div>
           </Panel>
@@ -2835,6 +2840,10 @@ sudo bash scripts/update.sh /tmp/khalifa-release-baru.tar.gz`}
         </Panel>
       </div>
     );
+  }
+
+  if (section === 'portal') {
+    return <PortalEditorSettingsPanel />;
   }
 
   // --- DEFAULT: SETTING BILL ---

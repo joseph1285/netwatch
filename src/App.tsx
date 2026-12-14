@@ -181,6 +181,7 @@ const KHALIFA_BILLING_MENUS: BillingMenuItem[] = [
     icon: Settings,
     children: [
       { id: 'billing-set-branding', label: 'Profil Bisnis & Logo', icon: Building2 },
+      { id: 'billing-set-portal', label: 'Edit Portal Pelanggan', icon: UserCircle2 },
       { id: 'billing-set-whatsapp', label: 'Pengaturan WhatsApp', icon: MessageSquare },
       { id: 'billing-set-mikrotik', label: 'Pengaturan MikroTik', icon: Router },
       { id: 'billing-set-radius', label: 'Pengaturan RADIUS', icon: Radio },
@@ -234,6 +235,7 @@ const NAV_BREADCRUMBS: Record<NavSection, { group: string; label: string }> = {
   'billing-finance': { group: 'Pembayaran & Keuangan', label: 'Keuangan & Laporan' },
   'billing-wa-bulk': { group: 'Billing & ISP', label: 'WhatsApp & Tagihan' },
   'billing-set-branding': { group: 'Pengaturan', label: 'Profil Bisnis & Logo' },
+  'billing-set-portal': { group: 'Pengaturan', label: 'Edit Portal Pelanggan' },
   'billing-set-whatsapp': { group: 'Pengaturan', label: 'Pengaturan WhatsApp' },
   'billing-set-mikrotik': { group: 'Pengaturan', label: 'Pengaturan MikroTik' },
   'billing-set-radius': { group: 'Pengaturan', label: 'Pengaturan RADIUS' },
@@ -885,6 +887,7 @@ function NetWatchWorkspace() {
             {activeNav === 'billing-finance' && <PaymentsFinanceView mode="finance" />}
             {activeNav === 'billing-wa-bulk' && <WhatsappBulkView />}
             {activeNav === 'billing-set-branding' && <BillingSettingsSuiteView section="branding" />}
+            {activeNav === 'billing-set-portal' && <BillingSettingsSuiteView section="portal" />}
             {activeNav === 'billing-set-whatsapp' && <BillingSettingsSuiteView section="whatsapp" />}
             {activeNav === 'billing-set-mikrotik' && <BillingSettingsSuiteView section="mikrotik" />}
             {activeNav === 'billing-set-radius' && <BillingSettingsSuiteView section="radius" />}
