@@ -74,6 +74,22 @@ interface OverviewResponse {
     activeUsers: number;
     inactiveUsers: number;
   };
+  staticIpSummary?: {
+    totalUsers: number;
+    onlineUsers: number;
+    offlineUsers: number;
+    customers: Array<{
+      id: number;
+      customer_code: string;
+      full_name: string;
+      status: string;
+      connection_status: string;
+      ip_address: string;
+      mac_address: string;
+      last_online_at: string | null;
+      router_name: string;
+    }>;
+  };
   series: Array<{
     time: string;
     rxBps: number;
@@ -127,12 +143,14 @@ const DEFAULT_NETWORK_WIDGETS: DashboardWidgetConfigItem[] = [
   { id: 'kpiPppoeActive', title: 'KPI: PPPoE Aktif', group: 'KPI Utama', visible: true, order: 1, size: 'sm', allowedSizes: ['sm', 'md'] },
   { id: 'kpiPppoeOffline', title: 'KPI: PPPoE Offline', group: 'KPI Utama', visible: true, order: 2, size: 'sm', allowedSizes: ['sm', 'md'] },
   { id: 'kpiMikrotikTotal', title: 'KPI: Total MikroTik', group: 'KPI Utama', visible: true, order: 3, size: 'sm', allowedSizes: ['sm', 'md'] },
-  { id: 'mikrotikInterfaceTraffic', title: 'Monitor Trafik Interface MikroTik (ether1–ether10)', group: 'Grafik Jaringan', visible: true, order: 4, size: 'full', allowedSizes: ['md', 'lg', 'full'] },
-  { id: 'networkHealthOverview', title: 'Status Perangkat Jaringan', group: 'Perangkat & Latensi', visible: true, order: 5, size: 'full', allowedSizes: ['md', 'lg', 'full'] },
-  { id: 'externalLatency', title: 'Latensi DNS & Platform Populer', group: 'Perangkat & Latensi', visible: true, order: 6, size: 'full', allowedSizes: ['md', 'lg', 'full'] },
-  { id: 'serverPerformance', title: 'Performa Server Linux', group: 'Ringkasan Sistem', visible: true, order: 7, size: 'md', allowedSizes: ['md', 'full'] },
-  { id: 'alertSummary', title: 'Ringkasan Alert Aktif', group: 'Ringkasan Sistem', visible: true, order: 8, size: 'md', allowedSizes: ['md', 'full'] },
-  { id: 'quickAccess', title: 'Akses Cepat Operasional', group: 'Panel Operasional', visible: false, order: 9, size: 'full', allowedSizes: ['md', 'lg', 'full'] },
+  { id: 'kpiStaticIpOnline', title: 'KPI: IP Static Online', group: 'KPI Utama', visible: false, order: 4, size: 'sm', allowedSizes: ['sm', 'md'] },
+  { id: 'staticIpOverview', title: 'Ringkasan Pelanggan IP Static (MikroTik)', group: 'Perangkat & Latensi', visible: true, order: 5, size: 'full', allowedSizes: ['md', 'lg', 'full'] },
+  { id: 'mikrotikInterfaceTraffic', title: 'Monitor Trafik Interface MikroTik (ether1–ether10)', group: 'Grafik Jaringan', visible: true, order: 6, size: 'full', allowedSizes: ['md', 'lg', 'full'] },
+  { id: 'networkHealthOverview', title: 'Status Perangkat Jaringan', group: 'Perangkat & Latensi', visible: true, order: 7, size: 'full', allowedSizes: ['md', 'lg', 'full'] },
+  { id: 'externalLatency', title: 'Latensi DNS & Platform Populer', group: 'Perangkat & Latensi', visible: true, order: 8, size: 'full', allowedSizes: ['md', 'lg', 'full'] },
+  { id: 'serverPerformance', title: 'Performa Server Linux', group: 'Ringkasan Sistem', visible: true, order: 9, size: 'md', allowedSizes: ['md', 'full'] },
+  { id: 'alertSummary', title: 'Ringkasan Alert Aktif', group: 'Ringkasan Sistem', visible: true, order: 10, size: 'md', allowedSizes: ['md', 'full'] },
+  { id: 'quickAccess', title: 'Akses Cepat Operasional', group: 'Panel Operasional', visible: false, order: 11, size: 'full', allowedSizes: ['md', 'lg', 'full'] },
 ];
 
 const TIME_RANGES: Array<{ value: TimeRange; label: string }> = [
@@ -191,6 +209,7 @@ export function DashboardView() {
   const theme = useAppStore((s) => s.theme);
 
   const [showCustomize, setShowCustomize] = useState(false);
+  const [staticFilter, setStaticFilter] = useState<'all' | 'online' | 'offline'>('all');
 
   const canReadBilling =
     user?.roles.includes('super_admin') || user?.permissions.includes('billing:read');
@@ -318,7 +337,44 @@ export function DashboardView() {
   const sp = data?.serverPerformance;
   const al = data?.alertSummary;
   const pp = data?.pppoeSummary;
+  const sip = data?.staticIpSummary;
   const custSummary = billingSummary?.customers;
+
+  const syncStaticIpMutation = useMutation({
+    mutationFn: () =>
+      apiFetch<{
+        ok: boolean;
+        checkedCount: number;
+        staticOnline: number;
+        staticOffline: number;
+        errors: string[];
+      }>('/api/monitoring/static-ip/sync', { method: 'POST', body: JSON.stringify({}) }),
+    onSuccess: (res) => {
+      toast({
+        title: 'Status IP Static diperbarui dari MikroTik',
+        description: `${res.staticOnline} online · ${res.staticOffline} offline (${res.checkedCount} dicek)${
+          res.errors.length > 0 ? ` · ${res.errors[0]}` : ''
+        }`,
+        variant: res.errors.length > 0 ? 'warning' : 'success',
+      });
+      void queryClient.invalidateQueries({ queryKey: ['overview'] });
+      void queryClient.invalidateQueries({ queryKey: ['billing-customers'] });
+    },
+    onError: (err) => {
+      toast({
+        title: 'Gagal menyinkronkan IP Static',
+        description: err instanceof Error ? err.message : undefined,
+        variant: 'error',
+      });
+    },
+  });
+
+  const filteredStaticCustomers = useMemo(() => {
+    const list = sip?.customers || [];
+    if (staticFilter === 'online') return list.filter((c) => c.connection_status === 'online');
+    if (staticFilter === 'offline') return list.filter((c) => c.connection_status !== 'online');
+    return list;
+  }, [sip?.customers, staticFilter]);
 
   const sortedDevices = useMemo(() => {
     const list = [...(data?.devices || [])];
@@ -395,6 +451,196 @@ export function DashboardView() {
             onClick={() => setActiveNav('devices')}
           />
         );
+      case 'kpiStaticIpOnline':
+        return (
+          <StatCard
+            title="IP Static Online"
+            value={sip?.onlineUsers ?? 0}
+            subtitle={`Offline: ${sip?.offlineUsers ?? 0} · Total ${sip?.totalUsers ?? 0} IP Static`}
+            icon={<Wifi className="h-5 w-5" />}
+            tone={(sip?.onlineUsers ?? 0) > 0 ? 'success' : 'neutral'}
+            onClick={() => setActiveNav('billing-customers')}
+          />
+        );
+      case 'staticIpOverview': {
+        const totalStatic = sip?.totalUsers ?? 0;
+        const onlineStatic = sip?.onlineUsers ?? 0;
+        const offlineStatic = sip?.offlineUsers ?? 0;
+        return (
+          <Panel className="overflow-hidden">
+            <div className="px-5 py-4 border-b border-[#E9E2F0] dark:border-[#2B223D] flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <div className="flex flex-wrap items-center gap-2.5">
+                  <h3 className="text-sm font-semibold">Pelanggan IP Static (MikroTik)</h3>
+                  <span className="font-mono tabular-nums text-xs text-[#16A34A] dark:text-emerald-400 font-semibold">
+                    {onlineStatic} Online
+                  </span>
+                  <span aria-hidden="true" className="text-[#766B83]">·</span>
+                  <span className="font-mono tabular-nums text-xs text-[#766B83] dark:text-[#9D8FB5]">
+                    {offlineStatic} Offline · Total {totalStatic}
+                  </span>
+                </div>
+                <p className="text-xs text-[#766B83] dark:text-[#9D8FB5] mt-0.5">
+                  Status koneksi pelanggan IP Static berdasarkan ARP, DHCP lease, dan ping router MikroTik
+                </p>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                {totalStatic > 0 && (
+                  <div className="flex items-center gap-1 rounded-xl border border-[#E9E2F0] dark:border-[#2B223D] bg-[#FAF8FC] dark:bg-[#140F20] p-1">
+                    {(
+                      [
+                        { id: 'all', label: `Semua (${totalStatic})` },
+                        { id: 'online', label: `Online (${onlineStatic})` },
+                        { id: 'offline', label: `Offline (${offlineStatic})` },
+                      ] as const
+                    ).map((tab) => (
+                      <button
+                        key={tab.id}
+                        type="button"
+                        onClick={() => setStaticFilter(tab.id)}
+                        className={`px-2.5 py-1 text-[11px] font-medium rounded-lg transition-all cursor-pointer ${
+                          staticFilter === tab.id
+                            ? 'bg-[#F3E8FF] dark:bg-[#9333EA]/25 text-[#7E22CE] dark:text-[#E9D5FF]'
+                            : 'text-[#766B83] dark:text-[#9D8FB5] hover:text-[#241B32] dark:hover:text-white'
+                        }`}
+                      >
+                        {tab.label}
+                      </button>
+                    ))}
+                  </div>
+                )}
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  onClick={() => syncStaticIpMutation.mutate()}
+                  disabled={syncStaticIpMutation.isPending || totalStatic === 0}
+                >
+                  <RefreshCw className={`h-3.5 w-3.5 ${syncStaticIpMutation.isPending ? 'animate-spin' : ''}`} />
+                  {syncStaticIpMutation.isPending ? 'Menyinkronkan...' : 'Sinkron MikroTik'}
+                </Button>
+                <Button variant="secondary" size="sm" onClick={() => setActiveNav('billing-customers')}>
+                  Data Pelanggan
+                </Button>
+              </div>
+            </div>
+
+            {isLoading ? (
+              <div className="p-6 text-center text-xs text-[#766B83]">Memuat data pelanggan IP Static...</div>
+            ) : totalStatic === 0 ? (
+              <div className="p-6 text-center text-xs text-[#766B83] dark:text-[#9D8FB5]">
+                Belum ada pelanggan dengan tipe layanan <span className="font-semibold">IP Static</span>.
+              </div>
+            ) : filteredStaticCustomers.length === 0 ? (
+              <div className="p-6 text-center text-xs text-[#766B83] dark:text-[#9D8FB5]">
+                Tidak ada pelanggan IP Static dengan filter ini.
+              </div>
+            ) : (
+              <>
+                <div className="hidden md:block overflow-x-auto max-h-[320px] overflow-y-auto">
+                  <table className="w-full text-left text-xs">
+                    <thead className="sticky top-0 z-10">
+                      <tr className="border-b border-[#E9E2F0] dark:border-[#2B223D] bg-[#F7F5FA] dark:bg-[#140F20] text-[#766B83] dark:text-[#9D8FB5]">
+                        <th className="py-2.5 px-4 font-semibold">Pelanggan</th>
+                        <th className="py-2.5 px-3 font-semibold">IP Static</th>
+                        <th className="py-2.5 px-3 font-semibold">Router</th>
+                        <th className="py-2.5 px-3 font-semibold">Status Koneksi</th>
+                        <th className="py-2.5 px-3 font-semibold">Layanan</th>
+                        <th className="py-2.5 px-4 font-semibold text-right">Terakhir Online</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-[#F0EBF5] dark:divide-[#241B38]">
+                      {filteredStaticCustomers.map((c) => {
+                        const connKey =
+                          c.connection_status === 'online'
+                            ? 'ONLINE'
+                            : c.connection_status === 'offline'
+                              ? 'OFFLINE'
+                              : 'UNKNOWN';
+                        const statusLabel =
+                          c.status === 'isolated'
+                            ? 'Isolir'
+                            : c.status === 'active'
+                              ? 'Aktif'
+                              : c.status;
+                        return (
+                          <tr
+                            key={c.id}
+                            className="transition-colors hover:bg-[#FAF7FD] dark:hover:bg-[#201733]"
+                          >
+                            <td className="py-2.5 px-4">
+                              <div className="font-semibold text-[#241B32] dark:text-[#F4EFFA]">{c.full_name}</div>
+                              <div className="font-mono text-[11px] text-[#766B83] dark:text-[#9D8FB5]">
+                                {c.customer_code}
+                              </div>
+                            </td>
+                            <td className="py-2.5 px-3 font-mono tabular-nums">
+                              <div>{c.ip_address || '-'}</div>
+                              {c.mac_address && (
+                                <div className="text-[10px] text-[#766B83] dark:text-[#9D8FB5]">{c.mac_address}</div>
+                              )}
+                            </td>
+                            <td className="py-2.5 px-3 text-[#766B83] dark:text-[#9D8FB5]">
+                              {c.router_name || 'Router Default'}
+                            </td>
+                            <td className="py-2.5 px-3">
+                              <StatusText status={connKey} />
+                            </td>
+                            <td className="py-2.5 px-3">
+                              <span
+                                className={
+                                  c.status === 'isolated'
+                                    ? 'text-[#DC2626] dark:text-rose-400 font-medium'
+                                    : c.status === 'active'
+                                      ? 'text-[#16A34A] dark:text-emerald-400 font-medium'
+                                      : 'text-[#766B83] dark:text-[#9D8FB5]'
+                                }
+                              >
+                                {statusLabel}
+                              </span>
+                            </td>
+                            <td className="py-2.5 px-4 text-right font-mono text-[#766B83] dark:text-[#9D8FB5] whitespace-nowrap">
+                              {c.last_online_at ? formatDateTime(c.last_online_at) : '-'}
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+
+                <div className="md:hidden divide-y divide-[#F0EBF5] dark:divide-[#241B38] max-h-[360px] overflow-y-auto">
+                  {filteredStaticCustomers.map((c) => {
+                    const connKey =
+                      c.connection_status === 'online'
+                        ? 'ONLINE'
+                        : c.connection_status === 'offline'
+                          ? 'OFFLINE'
+                          : 'UNKNOWN';
+                    return (
+                      <div key={c.id} className="p-3.5 space-y-1.5 text-xs">
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="min-w-0">
+                            <div className="font-semibold truncate">{c.full_name}</div>
+                            <div className="font-mono text-[11px] text-[#766B83]">
+                              {c.ip_address || '-'} · {c.customer_code}
+                            </div>
+                          </div>
+                          <StatusText status={connKey} />
+                        </div>
+                        <div className="flex items-center justify-between text-[11px] text-[#766B83] dark:text-[#9D8FB5]">
+                          <span>{c.router_name || 'Router Default'}</span>
+                          <span className="font-mono">{c.last_online_at ? formatDateTime(c.last_online_at) : '-'}</span>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </>
+            )}
+          </Panel>
+        );
+      }
       case 'mikrotikInterfaceTraffic':
         return (
           <MikrotikInterfaceTrafficWidget
@@ -767,7 +1013,7 @@ export function DashboardView() {
             Network Overview
           </h1>
           <p className="text-xs text-[#766B83] dark:text-[#9D8FB5]">
-            Pantau kesehatan jaringan ISP, pelanggan PPPoE, perangkat MikroTik, trafik download/upload, dan widget dashboard yang dapat diatur sesuai kebutuhan.
+            Pantau kesehatan jaringan ISP, pelanggan PPPoE &amp; IP Static, perangkat MikroTik, trafik download/upload, dan widget dashboard yang dapat diatur sesuai kebutuhan.
           </p>
         </div>
 

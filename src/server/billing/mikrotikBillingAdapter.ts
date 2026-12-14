@@ -1641,8 +1641,23 @@ function normalizeIpOnly(raw: string): string {
   return trimmed.split('/')[0].trim();
 }
 
-export async function syncBranchCustomersMikrotikStatus(branchId: number): Promise<BranchMikrotikSyncResult> {
+async function syncCustomersMikrotikStatus(options: {
+  branchId?: number;
+  onlyServiceType?: 'pppoe' | 'hotspot' | 'static_ip';
+}): Promise<BranchMikrotikSyncResult> {
   const syncedAt = new Date().toISOString();
+  const whereClauses: string[] = ['c.is_deleted = 0'];
+  const params: unknown[] = [];
+
+  if (options.branchId !== undefined) {
+    params.push(options.branchId);
+    whereClauses.push(`c.branch_id = $${params.length}`);
+  }
+  if (options.onlyServiceType) {
+    params.push(options.onlyServiceType);
+    whereClauses.push(`cs.service_type = $${params.length}`);
+  }
+
   const rows = await db.query<{
     customer_id: number;
     service_id: number;
@@ -1656,8 +1671,8 @@ export async function syncBranchCustomersMikrotikStatus(branchId: number): Promi
             COALESCE(cs.ip_address, '') as ip_address
      FROM customers c
      JOIN customer_services cs ON cs.customer_id = c.id AND cs.is_active = 1
-     WHERE c.branch_id = $1 AND c.is_deleted = 0`,
-    [branchId]
+     WHERE ${whereClauses.join(' AND ')}`,
+    params
   );
 
   const result: BranchMikrotikSyncResult = {
@@ -1687,7 +1702,11 @@ export async function syncBranchCustomersMikrotikStatus(branchId: number): Promi
   }
 
   if (grouped.size === 0) {
-    result.errors.push('Belum ada router MikroTik aktif yang terhubung ke pelanggan cabang.');
+    result.errors.push(
+      options.branchId !== undefined
+        ? 'Belum ada router MikroTik aktif yang terhubung ke pelanggan cabang.'
+        : 'Belum ada router MikroTik aktif yang terhubung ke pelanggan.'
+    );
     return result;
   }
 
@@ -1868,4 +1887,11 @@ export async function syncBranchCustomersMikrotikStatus(branchId: number): Promi
   return result;
 }
 
+export async function syncBranchCustomersMikrotikStatus(branchId: number): Promise<BranchMikrotikSyncResult> {
+  return syncCustomersMikrotikStatus({ branchId });
+}
+
+export async function syncStaticIpCustomersMikrotikStatus(): Promise<BranchMikrotikSyncResult> {
+  return syncCustomersMikrotikStatus({ onlyServiceType: 'static_ip' });
+}
 

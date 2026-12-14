@@ -8,6 +8,7 @@ import {
   listMikrotikMonitorRouters,
   type TrafficWindowKey,
 } from '../collectors/mikrotikInterfaceMonitor.ts';
+import { syncStaticIpCustomersMikrotikStatus } from '../billing/mikrotikBillingAdapter.ts';
 
 const router = Router();
 router.use(requireAuth);
@@ -215,6 +216,61 @@ router.get('/monitoring/overview', async (req, res) => {
       inactiveUsers: mikrotikDevices.reduce((acc, d) => acc + (Number(d.pppoe_inactive) || 0), 0),
     };
 
+    let staticIpSummary: {
+      totalUsers: number;
+      onlineUsers: number;
+      offlineUsers: number;
+      customers: Array<{
+        id: number;
+        customer_code: string;
+        full_name: string;
+        status: string;
+        connection_status: string;
+        ip_address: string;
+        mac_address: string;
+        last_online_at: string | null;
+        router_name: string;
+      }>;
+    } = { totalUsers: 0, onlineUsers: 0, offlineUsers: 0, customers: [] };
+
+    try {
+      const staticRows = await db.query<{
+        id: number;
+        customer_code: string;
+        full_name: string;
+        status: string;
+        connection_status: string;
+        ip_address: string;
+        mac_address: string;
+        last_online_at: string | null;
+        router_name: string;
+      }>(
+        `SELECT c.id, c.customer_code, c.full_name, c.status, c.connection_status,
+                COALESCE(cs.ip_address, '') as ip_address,
+                COALESCE(cs.mac_address, '') as mac_address,
+                cs.last_online_at,
+                COALESCE(r.name, '') as router_name
+         FROM customers c
+         JOIN customer_services cs ON cs.customer_id = c.id AND cs.is_active = 1
+         LEFT JOIN routers r ON r.id = cs.router_id
+         WHERE c.is_deleted = 0 AND cs.service_type = 'static_ip'
+         ORDER BY CASE
+                    WHEN c.connection_status = 'online' THEN 0
+                    WHEN c.connection_status = 'offline' THEN 1
+                    ELSE 2
+                  END,
+                  c.full_name ASC`
+      );
+      staticIpSummary = {
+        totalUsers: staticRows.length,
+        onlineUsers: staticRows.filter((r) => r.connection_status === 'online').length,
+        offlineUsers: staticRows.filter((r) => r.connection_status !== 'online').length,
+        customers: staticRows,
+      };
+    } catch {
+      // Billing tables may not exist in standalone telemetry contexts
+    }
+
     res.json({
       range,
       bucketSeconds: bucketSec,
@@ -245,12 +301,31 @@ router.get('/monitoring/overview', async (req, res) => {
         unacknowledgedAlerts,
       },
       pppoeSummary,
+      staticIpSummary,
       series,
       devices,
     });
   } catch (err) {
     console.error('Monitoring overview error:', err);
     res.status(500).json({ error: 'Failed to load monitoring overview' });
+  }
+});
+
+router.post('/monitoring/static-ip/sync', async (_req, res) => {
+  try {
+    const syncRes = await syncStaticIpCustomersMikrotikStatus();
+    res.json({
+      ok: true,
+      checkedCount: syncRes.checkedCount,
+      staticOnline: syncRes.staticOnline,
+      staticOffline: syncRes.staticOffline,
+      errors: syncRes.errors,
+      syncedAt: syncRes.syncedAt,
+    });
+  } catch (err) {
+    res.status(500).json({
+      error: err instanceof Error ? err.message : 'Gagal menyinkronkan status IP Static dari MikroTik',
+    });
   }
 });
 
