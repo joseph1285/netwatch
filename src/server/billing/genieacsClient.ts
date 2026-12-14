@@ -654,6 +654,21 @@ export function extractTelemetryFromGenieDoc(
         const enableRaw = resolveTr069Path(doc, `${tr181SsidPath}.Enable`).trim();
         const secMode = resolveTr069Path(doc, `${tr181ApPath}.Security.ModeEnabled`).trim();
         const assocRaw = resolveTr069Path(doc, `${tr181ApPath}.AssociatedDeviceNumberOfEntries`).trim();
+        const tr181Clients: Array<{ mac: string; ip: string; hostName: string; rssi: string }> = [];
+        const tr181AssocNode = resolveTr069Node(doc, `${tr181ApPath}.AssociatedDevice`);
+        if (tr181AssocNode && typeof tr181AssocNode === 'object') {
+          for (const [key, val] of Object.entries(tr181AssocNode as Record<string, unknown>)) {
+            if (!/^\d+$/.test(key) || !val || typeof val !== 'object') continue;
+            const bp = `${tr181ApPath}.AssociatedDevice.${key}`;
+            const cmac = resolveTr069Path(doc, `${bp}.MACAddress`);
+            const cip = resolveTr069Path(doc, `${bp}.IPAddress`);
+            const chost = resolveTr069Path(doc, `${bp}.HostName`);
+            const crssi = resolveTr069Path(doc, `${bp}.SignalStrength`);
+            if (cmac || cip || chost) {
+              tr181Clients.push({ mac: cmac, ip: cip, hostName: chost, rssi: crssi });
+            }
+          }
+        }
         const band = i >= 5 ? '5 GHz' : '2.4 GHz';
         if (ssid || enableRaw) {
           wifiInterfaces.push({
@@ -665,8 +680,13 @@ export function extractTelemetryFromGenieDoc(
             band,
             standard: '',
             securityMode: secMode || 'Tidak tersedia',
-            connectedClientsCount: assocRaw !== '' && Number.isFinite(Number(assocRaw)) ? Number(assocRaw) : null,
-            clients: [],
+            connectedClientsCount:
+              assocRaw !== '' && Number.isFinite(Number(assocRaw))
+                ? Number(assocRaw)
+                : tr181Clients.length > 0
+                  ? tr181Clients.length
+                  : null,
+            clients: tr181Clients,
             ssidPath: `${tr181SsidPath}.SSID`,
             passwordPath: `${tr181ApPath}.Security.KeyPassphrase`,
             securityPath: `${tr181ApPath}.Security.ModeEnabled`,
@@ -714,7 +734,7 @@ export function extractTelemetryFromGenieDoc(
     }
   }
 
-  // Extract LAN hosts summary
+  // Extract LAN hosts summary (TR-069 InternetGatewayDevice + TR-181 Device.Hosts fallback)
   const lanHosts: DeviceSummaryPayload['lanHosts'] = [];
   const hostsNode = resolveTr069Node(doc, 'InternetGatewayDevice.LANDevice.1.Hosts.Host');
   if (hostsNode && typeof hostsNode === 'object') {
@@ -734,6 +754,28 @@ export function extractTelemetryFromGenieDoc(
           active: activeRaw === '1' || activeRaw.toLowerCase() === 'true',
           interfaceType: ifType,
         });
+      }
+    }
+  } else {
+    const tr181HostsNode = resolveTr069Node(doc, 'Device.Hosts.Host');
+    if (tr181HostsNode && typeof tr181HostsNode === 'object') {
+      for (const [key, val] of Object.entries(tr181HostsNode as Record<string, unknown>)) {
+        if (!/^\d+$/.test(key) || !val || typeof val !== 'object') continue;
+        const hp = `Device.Hosts.Host.${key}`;
+        const ip = resolveTr069Path(doc, `${hp}.IPAddress`);
+        const mac = resolveTr069Path(doc, `${hp}.PhysAddress`);
+        const hostName = resolveTr069Path(doc, `${hp}.HostName`);
+        const activeRaw = resolveTr069Path(doc, `${hp}.Active`);
+        const ifType = resolveTr069Path(doc, `${hp}.Layer1Interface`);
+        if (ip || mac || hostName) {
+          lanHosts.push({
+            hostName,
+            ip,
+            mac,
+            active: activeRaw === '1' || activeRaw.toLowerCase() === 'true',
+            interfaceType: ifType,
+          });
+        }
       }
     }
   }
@@ -770,6 +812,106 @@ export function extractTelemetryFromGenieDoc(
       wanIp: Boolean(ipRes.value),
     },
   };
+}
+
+export interface GenieConnectedClient {
+  id: string;
+  hostName: string;
+  ipAddress: string;
+  macAddress: string;
+  connectionType: string;
+  ssid: string;
+  rssi: string;
+  active: boolean;
+}
+
+export function extractConnectedClientsFromGenieSummary(
+  summaryOrJson: Partial<DeviceSummaryPayload> | string | null | undefined,
+  fallbackClientsCount?: number | null
+): { clients: GenieConnectedClient[]; totalCount: number; treeRoot: 'InternetGatewayDevice' | 'Device' } {
+  let summary: Partial<DeviceSummaryPayload> | null = null;
+  if (typeof summaryOrJson === 'string' && summaryOrJson.trim()) {
+    try {
+      summary = JSON.parse(summaryOrJson) as Partial<DeviceSummaryPayload>;
+    } catch {
+      summary = null;
+    }
+  } else if (summaryOrJson && typeof summaryOrJson === 'object') {
+    summary = summaryOrJson;
+  }
+
+  const treeRoot: 'InternetGatewayDevice' | 'Device' =
+    summary?.treeRoot === 'Device' ? 'Device' : 'InternetGatewayDevice';
+
+  const byKey = new Map<string, GenieConnectedClient>();
+  let wifiAssocSum = 0;
+  let hasWifiAssoc = false;
+
+  for (const iface of summary?.wifiInterfaces || []) {
+    if (typeof iface.connectedClientsCount === 'number' && Number.isFinite(iface.connectedClientsCount)) {
+      wifiAssocSum += iface.connectedClientsCount;
+      hasWifiAssoc = true;
+    }
+    const connLabel = iface.band ? `WiFi ${iface.band}` : 'WiFi';
+    for (const c of iface.clients || []) {
+      const mac = String(c.mac || '').trim();
+      const ip = String(c.ip || '').trim();
+      const hostName = String(c.hostName || '').trim();
+      if (!mac && !ip && !hostName) continue;
+      const key = mac ? `mac:${mac.toUpperCase()}` : ip ? `ip:${ip}` : `host:${hostName}`;
+      byKey.set(key, {
+        id: key,
+        hostName: hostName || 'Perangkat WiFi',
+        ipAddress: ip,
+        macAddress: mac.toUpperCase(),
+        connectionType: connLabel,
+        ssid: iface.ssid || '',
+        rssi: String(c.rssi || '').trim(),
+        active: true,
+      });
+    }
+  }
+
+  for (const h of summary?.lanHosts || []) {
+    if (!h.active) continue;
+    const mac = String(h.mac || '').trim();
+    const ip = String(h.ip || '').trim();
+    const hostName = String(h.hostName || '').trim();
+    if (!mac && !ip && !hostName) continue;
+    const key = mac ? `mac:${mac.toUpperCase()}` : ip ? `ip:${ip}` : `host:${hostName}`;
+    const existing = byKey.get(key);
+    const ifRaw = String(h.interfaceType || '').trim();
+    const isWifiIf = /802\.11|wifi|wlan|wireless/i.test(ifRaw);
+    if (existing) {
+      if (hostName && existing.hostName === 'Perangkat WiFi') existing.hostName = hostName;
+      if (ip && !existing.ipAddress) existing.ipAddress = ip;
+      if (mac && !existing.macAddress) existing.macAddress = mac.toUpperCase();
+    } else {
+      byKey.set(key, {
+        id: key,
+        hostName: hostName || (isWifiIf ? 'Perangkat WiFi' : 'Perangkat LAN'),
+        ipAddress: ip,
+        macAddress: mac.toUpperCase(),
+        connectionType: isWifiIf ? 'WiFi' : ifRaw || 'LAN / Kabel',
+        ssid: '',
+        rssi: '',
+        active: true,
+      });
+    }
+  }
+
+  const clients = Array.from(byKey.values()).sort((a, b) => {
+    const aWifi = a.connectionType.startsWith('WiFi') ? 0 : 1;
+    const bWifi = b.connectionType.startsWith('WiFi') ? 0 : 1;
+    if (aWifi !== bWifi) return aWifi - bWifi;
+    return a.hostName.localeCompare(b.hostName);
+  });
+
+  const fallbackNum =
+    typeof fallbackClientsCount === 'number' && Number.isFinite(fallbackClientsCount) ? fallbackClientsCount : 0;
+  const totalCount = Math.max(clients.length, hasWifiAssoc ? wifiAssocSum : 0, fallbackNum);
+
+  return { clients, totalCount, treeRoot };
 }
 
 function buildIssueEvaluation(params: {

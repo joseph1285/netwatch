@@ -10,7 +10,15 @@ import {
 } from '../crypto.ts';
 import { getBillingSettings } from '../billing/billingEngine.ts';
 import { enqueueWhatsAppMessage, normalizeWhatsappPhone } from '../billing/whatsappGateway.ts';
-import { changeGenieAcsWifiCredentials } from '../billing/genieacsClient.ts';
+import {
+  changeGenieAcsWifiCredentials,
+  extractConnectedClientsFromGenieSummary,
+  extractTelemetryFromGenieDoc,
+  fetchLiveGenieAcsDeviceDocument,
+  getGenieAcsConfigRow,
+  rebootGenieAcsDevice,
+  refreshGenieAcsDeviceParameters,
+} from '../billing/genieacsClient.ts';
 import { requireAuth, requirePermission, writeAuditLog, type AuthenticatedRequest } from '../middleware/auth.ts';
 
 const router = Router();
@@ -339,20 +347,10 @@ router.get('/portal/me', requireCustomerPortalAuth, async (req: CustomerPortalRe
     return;
   }
 
-  const invoices = await db.query(
-    `SELECT id, invoice_number, billing_period, issue_date, due_date, total_amount, paid_amount, remaining_amount, status, package_name_snapshot
+  const unpaidRow = await db.queryOne<{ unpaid_total: number }>(
+    `SELECT COALESCE(SUM(remaining_amount), 0) as unpaid_total
      FROM invoices
-     WHERE customer_id = $1 AND is_deleted = 0 AND status != 'cancelled'
-     ORDER BY billing_period DESC, id DESC LIMIT 12`,
-    [customerId]
-  );
-
-  const payments = await db.query(
-    `SELECT py.id, py.payment_number, py.paid_at, py.payment_method, py.total_paid, py.status, ca.name as cash_account_name
-     FROM payments py
-     LEFT JOIN cash_accounts ca ON ca.id = py.cash_account_id
-     WHERE py.customer_id = $1 AND py.is_deleted = 0
-     ORDER BY py.id DESC LIMIT 12`,
+     WHERE customer_id = $1 AND is_deleted = 0 AND status != 'cancelled' AND remaining_amount > 0`,
     [customerId]
   );
 
@@ -363,13 +361,59 @@ router.get('/portal/me', requireCustomerPortalAuth, async (req: CustomerPortalRe
      ORDER BY COALESCE(is_default, 0) DESC, id ASC`
   );
 
-  const ontDevice = await db.queryOne(
-    `SELECT id, device_id, manufacturer, model_name, serial_number, software_version, ip_address, wifi_ssid, rx_power, status, last_inform_at
+  const ontDeviceRaw = await db.queryOne<{
+    id: number;
+    device_id: string;
+    manufacturer: string;
+    model_name: string;
+    serial_number: string;
+    software_version: string;
+    ip_address: string;
+    wifi_ssid: string;
+    wifi_clients_count: number | null;
+    rx_power: string;
+    status: string;
+    last_inform_at: string | null;
+    last_reboot_at: string | null;
+    last_reboot_status: string;
+    raw_summary_json: string;
+  }>(
+    `SELECT id, device_id, manufacturer, model_name, serial_number, software_version,
+            ip_address, wifi_ssid, wifi_clients_count, rx_power, status,
+            last_inform_at, last_reboot_at, COALESCE(last_reboot_status, '') as last_reboot_status,
+            COALESCE(raw_summary_json, '') as raw_summary_json
      FROM genieacs_devices
      WHERE customer_id = $1
      ORDER BY updated_at DESC LIMIT 1`,
     [customerId]
   );
+
+  let ontDevice: {
+    id: number;
+    device_id: string;
+    manufacturer: string;
+    model_name: string;
+    serial_number: string;
+    software_version: string;
+    ip_address: string;
+    wifi_ssid: string;
+    wifi_clients_count: number | null;
+    rx_power: string;
+    status: string;
+    last_inform_at: string | null;
+    last_reboot_at: string | null;
+    last_reboot_status: string;
+  } | null = null;
+  let connectedClients: ReturnType<typeof extractConnectedClientsFromGenieSummary>['clients'] = [];
+  let connectedClientsCount = 0;
+
+  if (ontDeviceRaw) {
+    const { raw_summary_json: rawSummaryJson, ...cleanOnt } = ontDeviceRaw;
+    ontDevice = cleanOnt;
+    const extracted = extractConnectedClientsFromGenieSummary(rawSummaryJson, ontDeviceRaw.wifi_clients_count);
+    connectedClients = extracted.clients;
+    connectedClientsCount = extracted.totalCount;
+  }
 
   const wifiLogs = await db.query(
     `SELECT id, new_ssid, status, error_message, requested_by, created_at
@@ -399,10 +443,11 @@ router.get('/portal/me', requireCustomerPortalAuth, async (req: CustomerPortalRe
       pppoe_username: customer.pppoe_username,
       ip_address: customer.ip_address,
     },
-    invoices,
-    payments,
+    unpaidTotal: Number(unpaidRow?.unpaid_total || 0),
     bankAccounts,
-    ontDevice: ontDevice || null,
+    ontDevice,
+    connectedClients,
+    connectedClientsCount,
     wifiLogs,
   });
 });
@@ -439,6 +484,115 @@ router.post('/portal/me/wifi', requireCustomerPortalAuth, async (req: CustomerPo
     ssid,
     wifiPassword,
     requestedBy: `customer:${req.customerAuth!.customerCode}`,
+  });
+
+  res.status(result.ok ? 200 : 400).json(result);
+});
+
+router.post('/portal/me/modem/refresh-clients', requireCustomerPortalAuth, async (req: CustomerPortalRequest, res) => {
+  const customerId = req.customerAuth!.customerId;
+  const ont = await db.queryOne<{
+    device_id: string;
+    wifi_clients_count: number | null;
+    last_inform_at: string | null;
+    raw_summary_json: string;
+  }>(
+    `SELECT device_id, wifi_clients_count, last_inform_at, COALESCE(raw_summary_json, '') as raw_summary_json
+     FROM genieacs_devices
+     WHERE customer_id = $1
+     ORDER BY updated_at DESC LIMIT 1`,
+    [customerId]
+  );
+
+  if (!ont) {
+    res.status(404).json({ error: 'Perangkat ONT/Router Anda belum tertaut dengan GenieACS. Hubungi admin.' });
+    return;
+  }
+
+  const cachedExtracted = extractConnectedClientsFromGenieSummary(ont.raw_summary_json, ont.wifi_clients_count);
+  const objectName = cachedExtracted.treeRoot === 'Device' ? 'Device.Hosts.' : 'InternetGatewayDevice.LANDevice.1.';
+
+  const refreshRes = await refreshGenieAcsDeviceParameters({
+    genieacsDeviceId: ont.device_id,
+    customerId,
+    objectName,
+    actorUsername: `customer:${req.customerAuth!.customerCode}`,
+  });
+
+  // Also attempt to pull latest GenieACS document even if refreshObject returned 202 pending
+  let latestSummaryJson = ont.raw_summary_json;
+  let latestCount = ont.wifi_clients_count;
+  let latestInform = ont.last_inform_at;
+
+  const live = await fetchLiveGenieAcsDeviceDocument(ont.device_id);
+  if (live.ok && live.doc) {
+    const cfg = await getGenieAcsConfigRow();
+    const parsed = extractTelemetryFromGenieDoc(live.doc, cfg);
+    const totalWifiClients = parsed.wifiInterfaces.reduce<number | null>(
+      (acc, w) => (w.connectedClientsCount === null ? acc : (acc ?? 0) + w.connectedClientsCount),
+      null
+    );
+    latestSummaryJson = JSON.stringify(parsed);
+    latestCount = totalWifiClients;
+    latestInform = parsed.lastInform || latestInform;
+    await db.run(
+      `UPDATE genieacs_devices
+       SET wifi_ssid = COALESCE(NULLIF($1, ''), wifi_ssid),
+           wifi_clients_count = COALESCE($2, wifi_clients_count),
+           raw_summary_json = $3,
+           last_inform_at = COALESCE(NULLIF($4, ''), last_inform_at),
+           updated_at = CURRENT_TIMESTAMP
+       WHERE device_id = $5`,
+      [parsed.wifiSsid, totalWifiClients, latestSummaryJson, parsed.lastInform || '', ont.device_id]
+    );
+  } else {
+    const updatedRow = await db.queryOne<{
+      wifi_clients_count: number | null;
+      last_inform_at: string | null;
+      raw_summary_json: string;
+    }>(
+      'SELECT wifi_clients_count, last_inform_at, COALESCE(raw_summary_json, \'\') as raw_summary_json FROM genieacs_devices WHERE device_id = $1',
+      [ont.device_id]
+    );
+    if (updatedRow) {
+      latestSummaryJson = updatedRow.raw_summary_json;
+      latestCount = updatedRow.wifi_clients_count;
+      latestInform = updatedRow.last_inform_at;
+    }
+  }
+
+  const finalExtracted = extractConnectedClientsFromGenieSummary(latestSummaryJson, latestCount);
+
+  res.status(refreshRes.ok || live.ok ? 200 : 400).json({
+    ok: refreshRes.ok || live.ok,
+    status: refreshRes.status,
+    message: refreshRes.ok
+      ? refreshRes.message
+      : live.ok
+        ? 'Menampilkan data perangkat terhubung terbaru dari cache GenieACS.'
+        : refreshRes.message,
+    connectedClients: finalExtracted.clients,
+    connectedClientsCount: finalExtracted.totalCount,
+    lastInformAt: latestInform,
+  });
+});
+
+router.post('/portal/me/modem/reboot', requireCustomerPortalAuth, async (req: CustomerPortalRequest, res) => {
+  const customerId = req.customerAuth!.customerId;
+  const ont = await db.queryOne<{ device_id: string }>(
+    'SELECT device_id FROM genieacs_devices WHERE customer_id = $1 ORDER BY updated_at DESC LIMIT 1',
+    [customerId]
+  );
+
+  if (!ont) {
+    res.status(404).json({ error: 'Perangkat ONT/Router Anda belum tertaut dengan GenieACS. Hubungi admin.' });
+    return;
+  }
+
+  const result = await rebootGenieAcsDevice({
+    genieacsDeviceId: ont.device_id,
+    customerId,
+    actorUsername: `customer:${req.customerAuth!.customerCode}`,
   });
 
   res.status(result.ok ? 200 : 400).json(result);
