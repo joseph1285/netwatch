@@ -70,6 +70,7 @@ export function BillingStatusBadge({ status }: { status: string }) {
     offline: { dot: 'bg-[#DC2626]', text: 'text-[#DC2626] dark:text-rose-400', label: 'Offline' },
     disconnected: { dot: 'bg-[#766B83]', text: 'text-[#766B83] dark:text-[#9D8FB5]', label: 'Terputus' },
     failed: { dot: 'bg-[#DC2626]', text: 'text-[#DC2626] dark:text-rose-400', label: 'Gagal' },
+    rejected: { dot: 'bg-[#DC2626]', text: 'text-[#DC2626] dark:text-rose-400', label: 'Ditolak' },
     rolled_back: { dot: 'bg-[#F59E0B]', text: 'text-[#D97706] dark:text-amber-400', label: 'Rollback' },
     cancelled: { dot: 'bg-[#766B83]', text: 'text-[#766B83] dark:text-[#9D8FB5]', label: 'Dibatalkan' },
     refunded: { dot: 'bg-[#9333EA]', text: 'text-[#9333EA] dark:text-purple-400', label: 'Refund' },

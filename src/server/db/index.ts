@@ -244,6 +244,11 @@ class NetWatchDatabase {
         const hotspotDesignSql = fs.readFileSync(hotspotDesignColorsPath, 'utf8');
         await this.pgPool.query(hotspotDesignSql);
       }
+      const multiBranchPath = path.resolve(process.cwd(), 'db/migrations/012_multi_branch.sql');
+      if (fs.existsSync(multiBranchPath)) {
+        const multiBranchSql = fs.readFileSync(multiBranchPath, 'utf8');
+        await this.pgPool.query(multiBranchSql);
+      }
     } else if (this.sqliteDb) {
       this.sqliteDb.exec(`
         CREATE TABLE IF NOT EXISTS users (

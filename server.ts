@@ -25,6 +25,8 @@ import systemUpdateRoutes from './src/server/routes/systemUpdate.ts';
 import fiberRoutes, { fiberTileProxyRouter } from './src/server/routes/fiber.ts';
 import genieacsRoutes from './src/server/routes/genieacs.ts';
 import portalRoutes from './src/server/routes/portal.ts';
+import branchPortalRoutes from './src/server/routes/branchPortal.ts';
+import billingBranchesRoutes from './src/server/routes/billingBranches.ts';
 import dashboardWidgetsRoutes from './src/server/routes/dashboardWidgets.ts';
 import billingHotspotRoutes, { hotspotPublicRouter } from './src/server/routes/billingHotspot.ts';
 import { startBillingWorkers } from './src/server/billing/billingEngine.ts';
@@ -99,6 +101,7 @@ async function bootstrap(): Promise<void> {
 
   app.use('/api/auth', wrapRouterAsync(authRoutes));
   app.use('/api', wrapRouterAsync(portalRoutes));
+  app.use('/api', wrapRouterAsync(branchPortalRoutes));
   app.use('/api', wrapRouterAsync(fiberTileProxyRouter));
   app.use('/api', wrapRouterAsync(devicesRoutes));
   app.use('/api', wrapRouterAsync(monitoringRoutes));
@@ -108,6 +111,7 @@ async function bootstrap(): Promise<void> {
   app.use('/api', wrapRouterAsync(latencyRoutes));
   app.use('/api', wrapRouterAsync(pppoeRoutes));
   app.use('/api', wrapRouterAsync(billingCustomersRoutes));
+  app.use('/api', wrapRouterAsync(billingBranchesRoutes));
   app.use('/api', wrapRouterAsync(billingInvoicesRoutes));
   app.use('/api', wrapRouterAsync(billingPaymentsRoutes));
   app.use('/api', wrapRouterAsync(billingMikrotikRoutes));

@@ -177,6 +177,53 @@ export function verifyCustomerPortalToken(token: string): CustomerPortalPayload 
   }
 }
 
+export interface BranchPortalPayload {
+  tokenType: 'branch';
+  branchId: number;
+  branchCode: string;
+  username: string;
+  branchName: string;
+  exp: number;
+}
+
+export function signBranchToken(
+  payload: Omit<BranchPortalPayload, 'exp' | 'tokenType'>,
+  ttlSeconds = 86400
+): string {
+  const fullPayload: BranchPortalPayload = {
+    ...payload,
+    tokenType: 'branch',
+    exp: Math.floor(Date.now() / 1000) + ttlSeconds,
+  };
+  const encoded = Buffer.from(JSON.stringify(fullPayload), 'utf8').toString('base64url');
+  const sig = crypto
+    .createHmac('sha256', getSessionSecret())
+    .update(encoded)
+    .digest('base64url');
+  return `${encoded}.${sig}`;
+}
+
+export function verifyBranchToken(token: string): BranchPortalPayload | null {
+  if (!token || !token.includes('.')) return null;
+  const [encoded, sig] = token.split('.');
+  if (!encoded || !sig) return null;
+  const expectedSig = crypto
+    .createHmac('sha256', getSessionSecret())
+    .update(encoded)
+    .digest('base64url');
+  const a = Buffer.from(sig);
+  const b = Buffer.from(expectedSig);
+  if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return null;
+  try {
+    const parsed = JSON.parse(Buffer.from(encoded, 'base64url').toString('utf8')) as BranchPortalPayload;
+    if (parsed.tokenType !== 'branch') return null;
+    if (!parsed.branchId || !parsed.exp || parsed.exp < Math.floor(Date.now() / 1000)) return null;
+    return parsed;
+  } catch {
+    return null;
+  }
+}
+
 const HOSTNAME_REGEX = /^(?=.{1,253}$)(?:[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?\.)*[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?$/;
 
 export function isValidTargetHost(host: string): boolean {

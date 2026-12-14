@@ -947,6 +947,7 @@ export async function recordAndVerifyPayment(params: {
   amount: number;
   adminFee?: number;
   status?: 'pending' | 'verified';
+  submittedByBranchId?: number | null;
   idempotencyKey?: string;
   proofFileName?: string;
   proofDataUrl?: string;
@@ -995,8 +996,8 @@ export async function recordAndVerifyPayment(params: {
       `INSERT INTO payments (
         payment_number, idempotency_key, customer_id, cash_account_id, payment_method,
         amount, admin_fee, total_paid, status, proof_file_name, proof_data_url, notes,
-        paid_at, verified_by, verified_at, created_by
-      ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)`,
+        paid_at, verified_by, verified_at, submitted_by_branch_id, created_by
+      ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17)`,
       [
         payNum,
         idemKey,
@@ -1013,6 +1014,7 @@ export async function recordAndVerifyPayment(params: {
         paidAt,
         status === 'verified' ? params.actor : '',
         status === 'verified' ? new Date().toISOString() : null,
+        params.submittedByBranchId ?? null,
         params.actor,
       ]
     );

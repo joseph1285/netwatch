@@ -16,6 +16,7 @@ export type NavSection =
   | 'billing-dashboard-billing'
   | 'billing-customers'
   | 'billing-customer-add'
+  | 'billing-branches'
   | 'billing-packages'
   | 'billing-fiber-odc'
   | 'billing-fiber-map'

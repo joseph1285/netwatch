@@ -1623,3 +1623,249 @@ export async function fetchRouterServiceUsernames(params: {
   }
 }
 
+export interface BranchMikrotikSyncResult {
+  checkedCount: number;
+  pppoeOnline: number;
+  pppoeOffline: number;
+  staticOnline: number;
+  staticOffline: number;
+  hotspotOnline: number;
+  hotspotOffline: number;
+  errors: string[];
+  syncedAt: string;
+}
+
+function normalizeIpOnly(raw: string): string {
+  const trimmed = String(raw || '').trim();
+  if (!trimmed) return '';
+  return trimmed.split('/')[0].trim();
+}
+
+export async function syncBranchCustomersMikrotikStatus(branchId: number): Promise<BranchMikrotikSyncResult> {
+  const syncedAt = new Date().toISOString();
+  const rows = await db.query<{
+    customer_id: number;
+    service_id: number;
+    router_id: number | null;
+    service_type: 'pppoe' | 'hotspot' | 'static_ip';
+    pppoe_username: string;
+    ip_address: string;
+  }>(
+    `SELECT c.id as customer_id, cs.id as service_id, cs.router_id, cs.service_type,
+            COALESCE(cs.pppoe_username, '') as pppoe_username,
+            COALESCE(cs.ip_address, '') as ip_address
+     FROM customers c
+     JOIN customer_services cs ON cs.customer_id = c.id AND cs.is_active = 1
+     WHERE c.branch_id = $1 AND c.is_deleted = 0`,
+    [branchId]
+  );
+
+  const result: BranchMikrotikSyncResult = {
+    checkedCount: 0,
+    pppoeOnline: 0,
+    pppoeOffline: 0,
+    staticOnline: 0,
+    staticOffline: 0,
+    hotspotOnline: 0,
+    hotspotOffline: 0,
+    errors: [],
+    syncedAt,
+  };
+
+  if (rows.length === 0) {
+    return result;
+  }
+
+  const defaultRouter = await getDefaultActiveRouter();
+  const grouped = new Map<number, typeof rows>();
+  for (const row of rows) {
+    const rid = row.router_id || defaultRouter?.id || 0;
+    if (!rid) continue;
+    const arr = grouped.get(rid) || [];
+    arr.push(row);
+    grouped.set(rid, arr);
+  }
+
+  if (grouped.size === 0) {
+    result.errors.push('Belum ada router MikroTik aktif yang terhubung ke pelanggan cabang.');
+    return result;
+  }
+
+  for (const [routerId, custServices] of grouped.entries()) {
+    const router = await getRouterWithCreds(routerId);
+    if (!router) {
+      result.errors.push(`Router ID ${routerId} tidak ditemukan.`);
+      continue;
+    }
+
+    const password = router.encrypted_password ? decryptSecret(router.encrypted_password) : '';
+    let client: RouterOsApiClient | null = null;
+    try {
+      const conn = await connectRouterClient({
+        host: router.host,
+        apiPort: router.api_port || (router.use_tls ? 8729 : 8728),
+        useTls: Boolean(router.use_tls),
+        username: router.username || 'admin',
+        password,
+      });
+      client = conn.client;
+
+      const hasPppoe = custServices.some((s) => s.service_type === 'pppoe' && s.pppoe_username.trim());
+      const hasHotspot = custServices.some((s) => s.service_type === 'hotspot' && s.pppoe_username.trim());
+      const hasStatic = custServices.some((s) => s.service_type === 'static_ip' && normalizeIpOnly(s.ip_address));
+
+      const pppActiveMap = new Map<string, Record<string, string>>();
+      if (hasPppoe) {
+        const actives = await withCommandTimeout(client.command(['/ppp/active/print']), 10_000, 'sesi aktif PPPoE');
+        for (const a of actives) {
+          if (a.name) pppActiveMap.set(a.name.trim().toLowerCase(), a);
+        }
+      }
+
+      const hotspotActiveMap = new Map<string, Record<string, string>>();
+      if (hasHotspot) {
+        const hActives = await withCommandTimeout(
+          client.command(['/ip/hotspot/active/print']),
+          10_000,
+          'sesi aktif Hotspot'
+        ).catch(() => []);
+        for (const h of hActives) {
+          if (h.user) hotspotActiveMap.set(h.user.trim().toLowerCase(), h);
+        }
+      }
+
+      const arpOnlineIps = new Set<string>();
+      const arpAllEntries = new Map<string, Record<string, string>>();
+      const dhcpBoundIps = new Set<string>();
+      if (hasStatic) {
+        const arpRows = await withCommandTimeout(client.command(['/ip/arp/print']), 10_000, 'tabel ARP MikroTik').catch(
+          () => []
+        );
+        for (const arp of arpRows) {
+          const ip = normalizeIpOnly(arp.address || '');
+          if (!ip) continue;
+          arpAllEntries.set(ip, arp);
+          const status = String(arp.status || '').toLowerCase();
+          const complete = arp.complete === 'true' || arp.complete === 'yes';
+          const invalid = arp.invalid === 'true' || arp.disabled === 'true';
+          if (!invalid && (complete || status === 'reachable' || status === 'delay' || status === 'stale')) {
+            arpOnlineIps.add(ip);
+          }
+        }
+
+        const leases = await withCommandTimeout(
+          client.command(['/ip/dhcp-server/lease/print']),
+          8_000,
+          'DHCP lease MikroTik'
+        ).catch(() => []);
+        for (const lease of leases) {
+          const ip = normalizeIpOnly(lease['active-address'] || lease.address || '');
+          const st = String(lease.status || '').toLowerCase();
+          if (ip && st === 'bound' && lease.disabled !== 'true') {
+            dhcpBoundIps.add(ip);
+          }
+        }
+      }
+
+      let pingBudget = 20;
+      for (const svc of custServices) {
+        result.checkedCount++;
+        if (svc.service_type === 'pppoe') {
+          const uname = svc.pppoe_username.trim().toLowerCase();
+          const active = uname ? pppActiveMap.get(uname) : undefined;
+          const online = Boolean(active);
+          if (online) result.pppoeOnline++;
+          else result.pppoeOffline++;
+
+          const ipAddr = (active?.address || '').trim();
+          const macAddr = (active?.['caller-id'] || '').trim();
+          await db.run(
+            `UPDATE customer_services
+             SET ip_address = COALESCE(NULLIF($1, ''), ip_address),
+                 mac_address = COALESCE(NULLIF($2, ''), mac_address),
+                 last_online_at = CASE WHEN $3 = 1 THEN $4 ELSE last_online_at END,
+                 updated_at = CURRENT_TIMESTAMP
+             WHERE id = $5`,
+            [ipAddr, macAddr, online ? 1 : 0, syncedAt, svc.service_id]
+          );
+          await db.run(
+            `UPDATE customers SET connection_status = $1, updated_at = CURRENT_TIMESTAMP WHERE id = $2`,
+            [online ? 'online' : 'offline', svc.customer_id]
+          );
+        } else if (svc.service_type === 'hotspot') {
+          const uname = svc.pppoe_username.trim().toLowerCase();
+          const active = uname ? hotspotActiveMap.get(uname) : undefined;
+          const online = Boolean(active);
+          if (online) result.hotspotOnline++;
+          else result.hotspotOffline++;
+
+          const ipAddr = (active?.address || '').trim();
+          const macAddr = (active?.['mac-address'] || '').trim();
+          await db.run(
+            `UPDATE customer_services
+             SET ip_address = COALESCE(NULLIF($1, ''), ip_address),
+                 mac_address = COALESCE(NULLIF($2, ''), mac_address),
+                 last_online_at = CASE WHEN $3 = 1 THEN $4 ELSE last_online_at END,
+                 updated_at = CURRENT_TIMESTAMP
+             WHERE id = $5`,
+            [ipAddr, macAddr, online ? 1 : 0, syncedAt, svc.service_id]
+          );
+          await db.run(
+            `UPDATE customers SET connection_status = $1, updated_at = CURRENT_TIMESTAMP WHERE id = $2`,
+            [online ? 'online' : 'offline', svc.customer_id]
+          );
+        } else if (svc.service_type === 'static_ip') {
+          const ip = normalizeIpOnly(svc.ip_address);
+          let online = false;
+          let macAddr = '';
+          if (ip) {
+            const arpEntry = arpAllEntries.get(ip);
+            macAddr = (arpEntry?.['mac-address'] || '').trim();
+            if (arpOnlineIps.has(ip) || dhcpBoundIps.has(ip)) {
+              online = true;
+            } else if (pingBudget > 0 && net.isIP(ip)) {
+              pingBudget--;
+              const pingRows = await withCommandTimeout(
+                client.command(['/tool/ping', `=address=${ip}`, '=count=1']),
+                3500,
+                `ping IP Static ${ip}`
+              ).catch(() => []);
+              const received = pingRows.some((r) => Number(r.received || 0) > 0 || Boolean(r.time));
+              if (received) online = true;
+            }
+          }
+          if (online) result.staticOnline++;
+          else result.staticOffline++;
+
+          await db.run(
+            `UPDATE customer_services
+             SET mac_address = COALESCE(NULLIF($1, ''), mac_address),
+                 last_online_at = CASE WHEN $2 = 1 THEN $3 ELSE last_online_at END,
+                 updated_at = CURRENT_TIMESTAMP
+             WHERE id = $4`,
+            [macAddr, online ? 1 : 0, syncedAt, svc.service_id]
+          );
+          await db.run(
+            `UPDATE customers SET connection_status = $1, updated_at = CURRENT_TIMESTAMP WHERE id = $2`,
+            [online ? 'online' : 'offline', svc.customer_id]
+          );
+        }
+      }
+
+      await db
+        .run(`UPDATE routers SET status = 'ONLINE', last_checked = CURRENT_TIMESTAMP, last_error = '' WHERE id = $1`, [
+          router.id,
+        ])
+        .catch(() => {});
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : `Gagal membaca status koneksi dari router ${router.name}`;
+      result.errors.push(`${router.name}: ${msg}`);
+    } finally {
+      client?.close();
+    }
+  }
+
+  return result;
+}
+
+

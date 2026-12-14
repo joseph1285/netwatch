@@ -61,6 +61,24 @@ export function initBillingSqliteTables(sqliteDb: DatabaseSync): void {
       updated_at TEXT NOT NULL DEFAULT (datetime('now'))
     );
 
+    CREATE TABLE IF NOT EXISTS branches (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      branch_code TEXT NOT NULL UNIQUE,
+      name TEXT NOT NULL,
+      username TEXT NOT NULL UNIQUE,
+      password_hash TEXT NOT NULL,
+      phone TEXT NOT NULL DEFAULT '',
+      address TEXT NOT NULL DEFAULT '',
+      notes TEXT NOT NULL DEFAULT '',
+      is_active INTEGER NOT NULL DEFAULT 1,
+      last_login_at TEXT,
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_branches_username ON branches(username);
+    CREATE INDEX IF NOT EXISTS idx_branches_active ON branches(is_active);
+
     CREATE TABLE IF NOT EXISTS customers (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       customer_code TEXT NOT NULL UNIQUE,
@@ -80,6 +98,7 @@ export function initBillingSqliteTables(sqliteDb: DatabaseSync): void {
       custom_discount INTEGER NOT NULL DEFAULT 0,
       mikrotik_id TEXT NOT NULL DEFAULT '',
       radius_id TEXT NOT NULL DEFAULT '',
+      branch_id INTEGER REFERENCES branches(id) ON DELETE SET NULL,
       is_deleted INTEGER NOT NULL DEFAULT 0,
       deleted_at TEXT,
       created_at TEXT NOT NULL DEFAULT (datetime('now')),
@@ -205,13 +224,17 @@ export function initBillingSqliteTables(sqliteDb: DatabaseSync): void {
       amount INTEGER NOT NULL DEFAULT 0,
       admin_fee INTEGER NOT NULL DEFAULT 0,
       total_paid INTEGER NOT NULL DEFAULT 0,
-      status TEXT NOT NULL DEFAULT 'verified' CHECK (status IN ('pending', 'verified', 'cancelled', 'refunded')),
+      status TEXT NOT NULL DEFAULT 'verified' CHECK (status IN ('pending', 'verified', 'rejected', 'cancelled', 'refunded')),
       proof_file_name TEXT NOT NULL DEFAULT '',
       proof_data_url TEXT NOT NULL DEFAULT '',
       notes TEXT NOT NULL DEFAULT '',
       paid_at TEXT NOT NULL DEFAULT '',
       verified_by TEXT NOT NULL DEFAULT '',
       verified_at TEXT,
+      submitted_by_branch_id INTEGER REFERENCES branches(id) ON DELETE SET NULL,
+      rejection_reason TEXT NOT NULL DEFAULT '',
+      rejected_by TEXT NOT NULL DEFAULT '',
+      rejected_at TEXT,
       is_deleted INTEGER NOT NULL DEFAULT 0,
       deleted_at TEXT,
       created_by TEXT NOT NULL DEFAULT 'system',
@@ -813,6 +836,94 @@ export function initBillingSqliteTables(sqliteDb: DatabaseSync): void {
   ensureCol('genieacs_devices', 'issue_summary', "TEXT NOT NULL DEFAULT ''");
   sqliteDb.exec('CREATE INDEX IF NOT EXISTS idx_genieacs_devices_serial ON genieacs_devices(serial_number);');
   sqliteDb.exec('CREATE INDEX IF NOT EXISTS idx_genieacs_devices_odp ON genieacs_devices(odp_id);');
+
+  // Multi-Branch / Portal Cabang migrations
+  ensureCol('customers', 'branch_id', 'INTEGER REFERENCES branches(id) ON DELETE SET NULL');
+  sqliteDb.exec('CREATE INDEX IF NOT EXISTS idx_customers_branch ON customers(branch_id);');
+
+  // Safely upgrade existing SQLite payments table CHECK constraint to allow 'rejected'
+  const paySchemaRow = sqliteDb
+    .prepare(`SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'payments'`)
+    .get() as { sql?: string } | undefined;
+  if (paySchemaRow?.sql && !paySchemaRow.sql.includes("'rejected'")) {
+    const existingCols = (
+      sqliteDb.prepare('PRAGMA table_info(payments)').all() as Array<{ name: string }>
+    ).map((c) => c.name);
+    const hasBranchCol = existingCols.includes('submitted_by_branch_id');
+    const hasRejectReason = existingCols.includes('rejection_reason');
+    const hasRejectedBy = existingCols.includes('rejected_by');
+    const hasRejectedAt = existingCols.includes('rejected_at');
+
+    sqliteDb.exec('PRAGMA foreign_keys = OFF;');
+    try {
+      sqliteDb.exec(`
+        BEGIN IMMEDIATE;
+        CREATE TABLE payments_new (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          payment_number TEXT NOT NULL UNIQUE,
+          idempotency_key TEXT UNIQUE,
+          customer_id INTEGER NOT NULL REFERENCES customers(id) ON DELETE CASCADE,
+          cash_account_id INTEGER REFERENCES cash_accounts(id) ON DELETE SET NULL,
+          payment_method TEXT NOT NULL CHECK (payment_method IN ('cash', 'bank_transfer', 'qris', 'va', 'manual')),
+          amount INTEGER NOT NULL DEFAULT 0,
+          admin_fee INTEGER NOT NULL DEFAULT 0,
+          total_paid INTEGER NOT NULL DEFAULT 0,
+          status TEXT NOT NULL DEFAULT 'verified' CHECK (status IN ('pending', 'verified', 'rejected', 'cancelled', 'refunded')),
+          proof_file_name TEXT NOT NULL DEFAULT '',
+          proof_data_url TEXT NOT NULL DEFAULT '',
+          notes TEXT NOT NULL DEFAULT '',
+          paid_at TEXT NOT NULL DEFAULT '',
+          verified_by TEXT NOT NULL DEFAULT '',
+          verified_at TEXT,
+          submitted_by_branch_id INTEGER REFERENCES branches(id) ON DELETE SET NULL,
+          rejection_reason TEXT NOT NULL DEFAULT '',
+          rejected_by TEXT NOT NULL DEFAULT '',
+          rejected_at TEXT,
+          is_deleted INTEGER NOT NULL DEFAULT 0,
+          deleted_at TEXT,
+          created_by TEXT NOT NULL DEFAULT 'system',
+          created_at TEXT NOT NULL DEFAULT (datetime('now'))
+        );
+        INSERT INTO payments_new (
+          id, payment_number, idempotency_key, customer_id, cash_account_id, payment_method,
+          amount, admin_fee, total_paid, status, proof_file_name, proof_data_url, notes,
+          paid_at, verified_by, verified_at, submitted_by_branch_id, rejection_reason,
+          rejected_by, rejected_at, is_deleted, deleted_at, created_by, created_at
+        )
+        SELECT
+          id, payment_number, idempotency_key, customer_id, cash_account_id, payment_method,
+          amount, admin_fee, total_paid, status, proof_file_name, proof_data_url, notes,
+          paid_at, verified_by, verified_at,
+          ${hasBranchCol ? 'submitted_by_branch_id' : 'NULL'},
+          ${hasRejectReason ? 'rejection_reason' : "''"},
+          ${hasRejectedBy ? 'rejected_by' : "''"},
+          ${hasRejectedAt ? 'rejected_at' : 'NULL'},
+          is_deleted, deleted_at, created_by, created_at
+        FROM payments;
+        DROP TABLE payments;
+        ALTER TABLE payments_new RENAME TO payments;
+        CREATE INDEX IF NOT EXISTS idx_payments_customer ON payments(customer_id);
+        CREATE INDEX IF NOT EXISTS idx_payments_status ON payments(status);
+        CREATE INDEX IF NOT EXISTS idx_payments_branch ON payments(submitted_by_branch_id);
+        COMMIT;
+      `);
+    } catch (err) {
+      try {
+        sqliteDb.exec('ROLLBACK;');
+      } catch {
+        // ignore
+      }
+      throw err;
+    } finally {
+      sqliteDb.exec('PRAGMA foreign_keys = ON;');
+    }
+  } else {
+    ensureCol('payments', 'submitted_by_branch_id', 'INTEGER REFERENCES branches(id) ON DELETE SET NULL');
+    ensureCol('payments', 'rejection_reason', "TEXT NOT NULL DEFAULT ''");
+    ensureCol('payments', 'rejected_by', "TEXT NOT NULL DEFAULT ''");
+    ensureCol('payments', 'rejected_at', 'TEXT');
+    sqliteDb.exec('CREATE INDEX IF NOT EXISTS idx_payments_branch ON payments(submitted_by_branch_id);');
+  }
 }
 
 export async function seedBillingDefaults(db: DbAdapter): Promise<void> {

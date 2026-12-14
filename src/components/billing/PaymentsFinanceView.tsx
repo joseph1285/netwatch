@@ -89,6 +89,12 @@ interface PaymentRow {
   notes: string;
   paid_at: string;
   verified_by: string;
+  submitted_by_branch_id?: number | null;
+  branch_name?: string | null;
+  branch_code?: string | null;
+  rejection_reason?: string;
+  rejected_by?: string;
+  rejected_at?: string | null;
 }
 
 export function PaymentsFinanceView({ mode }: { mode: 'payments' | 'finance' }) {
@@ -102,14 +108,17 @@ export function PaymentsFinanceView({ mode }: { mode: 'payments' | 'finance' }) 
   const [search, setSearch] = useState('');
   const [filterStatus, setFilterStatus] = useState('all');
   const [filterMethod, setFilterMethod] = useState('all');
+  const [filterBranchId, setFilterBranchId] = useState('all');
   const [startDate, setStartDate] = useState(new Date().toISOString().slice(0, 7) + '-01');
   const [endDate, setEndDate] = useState(new Date().toISOString().slice(0, 10));
 
-  // Confirmations
+  // Confirmations & Reject Modal
   const [confirmPaymentAction, setConfirmPaymentAction] = useState<{
     row: PaymentRow;
     action: 'cancel' | 'refund';
   } | null>(null);
+  const [rejectModalRow, setRejectModalRow] = useState<PaymentRow | null>(null);
+  const [rejectReason, setRejectReason] = useState('');
   const [confirmAccountDelete, setConfirmAccountDelete] = useState<CashAccount | null>(null);
 
   // Payment modal
@@ -186,10 +195,24 @@ export function PaymentsFinanceView({ mode }: { mode: 'payments' | 'finance' }) 
       apiFetch<{ isp_name: string; isp_address: string; isp_phone: string; isp_logo_data_url?: string; footer_text?: string }>('/api/billing/branding'),
   });
 
+  const { data: branchesList } = useQuery({
+    queryKey: ['billing-branches-filter'],
+    queryFn: () => apiFetch<{ items: Array<{ id: number; name: string; branch_code: string }> }>('/api/billing/branches'),
+    enabled: mode === 'payments',
+  });
+
   const { data: paymentsData, isLoading: loadingPayments } = useQuery({
-    queryKey: ['billing-payments', search, filterStatus, filterMethod],
+    queryKey: ['billing-payments', search, filterStatus, filterMethod, filterBranchId],
     queryFn: () => {
-      const qs = new URLSearchParams({ search, status: filterStatus, method: filterMethod, limit: '50' });
+      const qs = new URLSearchParams({
+        search,
+        status: filterStatus,
+        method: filterMethod,
+        limit: '50',
+      });
+      if (filterBranchId !== 'all') {
+        qs.set('branchId', filterBranchId);
+      }
       return apiFetch<{ items: PaymentRow[]; total: number }>(`/api/billing/payments?${qs.toString()}`);
     },
     enabled: mode === 'payments',
@@ -386,12 +409,43 @@ export function PaymentsFinanceView({ mode }: { mode: 'payments' | 'finance' }) 
         variant: 'success',
       });
       void queryClient.invalidateQueries({ queryKey: ['billing-payments'] });
+      void queryClient.invalidateQueries({ queryKey: ['billing-invoices'] });
+      void queryClient.invalidateQueries({ queryKey: ['billing-customers'] });
       void queryClient.invalidateQueries({ queryKey: ['billing-cash-accounts'] });
       void queryClient.invalidateQueries({ queryKey: ['billing-dashboard'] });
+      void queryClient.invalidateQueries({ queryKey: ['billing-reports'] });
+      void queryClient.invalidateQueries({ queryKey: ['billing-branches'] });
     },
     onError: (err) => {
       toast({
         title: 'Gagal memverifikasi pembayaran',
+        description: err instanceof Error ? err.message : 'Terjadi kesalahan server',
+        variant: 'error',
+      });
+    },
+  });
+
+  const rejectPaymentMutation = useMutation({
+    mutationFn: ({ id, reason }: { id: number; reason: string }) =>
+      apiFetch<{ ok: boolean }>(`/api/billing/payments/${id}/reject`, {
+        method: 'POST',
+        body: JSON.stringify({ reason }),
+      }),
+    onSuccess: () => {
+      setRejectModalRow(null);
+      setRejectReason('');
+      toast({
+        title: 'Pembayaran ditolak',
+        description: 'Status ditandai Ditolak dan alasan tercatat untuk cabang.',
+        variant: 'info',
+      });
+      void queryClient.invalidateQueries({ queryKey: ['billing-payments'] });
+      void queryClient.invalidateQueries({ queryKey: ['billing-branches'] });
+      void queryClient.invalidateQueries({ queryKey: ['billing-dashboard'] });
+    },
+    onError: (err) => {
+      toast({
+        title: 'Gagal menolak pembayaran',
         description: err instanceof Error ? err.message : 'Terjadi kesalahan server',
         variant: 'error',
       });
@@ -765,11 +819,11 @@ export function PaymentsFinanceView({ mode }: { mode: 'payments' | 'finance' }) 
         </div>
 
         <Panel className="p-4">
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
             <SearchField
               value={search}
               onChange={setSearch}
-              placeholder="Cari nomor kwitansi atau nama pelanggan..."
+              placeholder="Cari nomor kwitansi, pelanggan, atau cabang..."
             />
             <Select value={filterMethod} onChange={(e) => setFilterMethod(e.target.value)}>
               <option value="all">Semua Metode Bayar</option>
@@ -783,8 +837,17 @@ export function PaymentsFinanceView({ mode }: { mode: 'payments' | 'finance' }) 
               <option value="all">Semua Status</option>
               <option value="verified">Terverifikasi</option>
               <option value="pending">Menunggu Verifikasi</option>
+              <option value="rejected">Ditolak</option>
               <option value="cancelled">Dibatalkan</option>
               <option value="refunded">Refund</option>
+            </Select>
+            <Select value={filterBranchId} onChange={(e) => setFilterBranchId(e.target.value)}>
+              <option value="all">Semua Sumber (Admin &amp; Cabang)</option>
+              {(branchesList?.items || []).map((br) => (
+                <option key={br.id} value={br.id}>
+                  Cabang: {br.name} ({br.branch_code})
+                </option>
+              ))}
             </Select>
           </div>
         </Panel>
@@ -795,7 +858,7 @@ export function PaymentsFinanceView({ mode }: { mode: 'payments' | 'finance' }) 
               <thead>
                 <tr className="border-b border-[#E9E2F0] dark:border-[#2C2240] bg-[#FAF8FD] dark:bg-[#1E1730] text-[#766B83] dark:text-slate-400">
                   <th className="px-4 py-3 text-left font-semibold">No. Pembayaran</th>
-                  <th className="px-4 py-3 text-left font-semibold">Pelanggan</th>
+                  <th className="px-4 py-3 text-left font-semibold">Pelanggan &amp; Sumber</th>
                   <th className="px-4 py-3 text-left font-semibold">Metode &amp; Akun Kas</th>
                   <th className="px-4 py-3 text-right font-semibold">Total Bayar</th>
                   <th className="px-4 py-3 text-left font-semibold">Status</th>
@@ -812,6 +875,11 @@ export function PaymentsFinanceView({ mode }: { mode: 'payments' | 'finance' }) 
                     <td className="px-4 py-3">
                       <div className="font-semibold text-[#241B32] dark:text-slate-100">{py.customer_name}</div>
                       <div className="text-[11px] text-[#766B83] dark:text-slate-400 font-mono">{py.customer_code}</div>
+                      {py.branch_name && (
+                        <div className="mt-0.5 text-[11px] font-medium text-[#7E22CE] dark:text-[#D8B4FE]">
+                          Cabang: {py.branch_name} ({py.branch_code})
+                        </div>
+                      )}
                     </td>
                     <td className="px-4 py-3">
                       <div className="uppercase font-mono">{py.payment_method}</div>
@@ -820,7 +888,14 @@ export function PaymentsFinanceView({ mode }: { mode: 'payments' | 'finance' }) 
                     <td className="px-4 py-3 text-right font-mono tabular-nums font-semibold">
                       {formatRupiah(py.total_paid)}
                     </td>
-                    <td className="px-4 py-3"><BillingStatusBadge status={py.status} /></td>
+                    <td className="px-4 py-3">
+                      <BillingStatusBadge status={py.status} />
+                      {py.status === 'rejected' && py.rejection_reason && (
+                        <div className="mt-1 text-[11px] text-[#DC2626] dark:text-rose-400 max-w-[200px]">
+                          Alasan: {py.rejection_reason}
+                        </div>
+                      )}
+                    </td>
                     <td className="px-4 py-3 text-right">
                       <div className="inline-flex items-center gap-1">
                         {py.proof_data_url && (
@@ -846,14 +921,28 @@ export function PaymentsFinanceView({ mode }: { mode: 'payments' | 'finance' }) 
                           <Printer className="h-3.5 w-3.5" />
                         </Button>
                         {canWritePayments && py.status === 'pending' && (
-                          <Button
-                            variant="ghost"
-                            size="sm"
-                            onClick={() => verifyPaymentMutation.mutate(py.id)}
-                            title="Verifikasi Pembayaran"
-                          >
-                            <CheckCircle2 className="h-3.5 w-3.5 text-[#16A34A]" />
-                          </Button>
+                          <>
+                            <Button
+                              variant="ghost"
+                              size="sm"
+                              onClick={() => verifyPaymentMutation.mutate(py.id)}
+                              disabled={verifyPaymentMutation.isPending}
+                              title="Setujui & Verifikasi Pembayaran"
+                            >
+                              <CheckCircle2 className="h-3.5 w-3.5 text-[#16A34A]" />
+                            </Button>
+                            <Button
+                              variant="ghost"
+                              size="sm"
+                              onClick={() => {
+                                setRejectModalRow(py);
+                                setRejectReason('');
+                              }}
+                              title="Tolak Pembayaran"
+                            >
+                              <XCircle className="h-3.5 w-3.5 text-[#DC2626]" />
+                            </Button>
+                          </>
                         )}
                         {canWritePayments && py.status === 'verified' && (
                           <>
@@ -1083,6 +1172,54 @@ export function PaymentsFinanceView({ mode }: { mode: 'payments' | 'finance' }) 
           confirmLabel="Ya, Proses"
           loading={cancelOrRefundMutation.isPending}
         />
+
+        <Modal
+          open={Boolean(rejectModalRow)}
+          onClose={() => setRejectModalRow(null)}
+          title={rejectModalRow ? `Tolak Pembayaran ${rejectModalRow.payment_number}` : 'Tolak Pembayaran'}
+          subtitle="Pembayaran yang ditolak tidak tercatat sebagai pendapatan dan alasan penolakan akan terlihat di Portal Cabang."
+          size="md"
+        >
+          {rejectModalRow && (
+            <div className="space-y-3 text-xs">
+              <div className="rounded-xl border border-[#E9E2F0] dark:border-[#2C2240] bg-[#FAF8FD] dark:bg-[#1E1730] p-3 space-y-1">
+                <div className="font-semibold text-[#241B32] dark:text-slate-100">
+                  {rejectModalRow.customer_name} ({rejectModalRow.customer_code})
+                </div>
+                <div className="text-[#766B83] dark:text-slate-400">
+                  Nominal: <span className="font-mono font-semibold text-[#241B32] dark:text-slate-100">{formatRupiah(rejectModalRow.total_paid)}</span>
+                  {rejectModalRow.branch_name ? ` · Cabang: ${rejectModalRow.branch_name}` : ''}
+                </div>
+              </div>
+              <div>
+                <label className="block mb-1 font-semibold">Alasan Penolakan *</label>
+                <Input
+                  value={rejectReason}
+                  onChange={(e) => setRejectReason(e.target.value)}
+                  placeholder="Contoh: Bukti transfer buram atau nominal belum masuk mutasi"
+                />
+              </div>
+              <div className="flex justify-end gap-2 pt-3 border-t border-[#E9E2F0] dark:border-[#2C2240]">
+                <Button variant="ghost" size="sm" onClick={() => setRejectModalRow(null)}>
+                  Batal
+                </Button>
+                <Button
+                  variant="danger"
+                  size="sm"
+                  disabled={!rejectReason.trim() || rejectPaymentMutation.isPending}
+                  onClick={() =>
+                    rejectPaymentMutation.mutate({
+                      id: rejectModalRow.id,
+                      reason: rejectReason.trim(),
+                    })
+                  }
+                >
+                  {rejectPaymentMutation.isPending ? 'Memproses...' : 'Tolak Pembayaran'}
+                </Button>
+              </div>
+            </div>
+          )}
+        </Modal>
       </div>
     );
   }

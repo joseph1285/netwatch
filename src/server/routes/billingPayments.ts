@@ -176,6 +176,7 @@ router.get('/billing/payments', requirePermission('payments:read'), async (req, 
   const status = String(req.query.status || '').trim();
   const method = String(req.query.method || '').trim();
   const cashAccountId = Number(req.query.cashAccountId || 0);
+  const branchId = Number(req.query.branchId || 0);
   const search = String(req.query.search || '').trim();
   const startDate = String(req.query.startDate || '').trim();
   const endDate = String(req.query.endDate || '').trim();
@@ -198,6 +199,10 @@ router.get('/billing/payments', requirePermission('payments:read'), async (req, 
     params.push(cashAccountId);
     where.push(`py.cash_account_id = $${params.length}`);
   }
+  if (branchId > 0) {
+    params.push(branchId);
+    where.push(`py.submitted_by_branch_id = $${params.length}`);
+  }
   if (startDate) {
     params.push(startDate);
     where.push(`py.paid_at >= $${params.length}`);
@@ -209,21 +214,27 @@ router.get('/billing/payments', requirePermission('payments:read'), async (req, 
   if (search) {
     params.push(`%${search}%`);
     const idx = params.length;
-    where.push(`(py.payment_number ILIKE $${idx} OR c.full_name ILIKE $${idx} OR c.customer_code ILIKE $${idx})`);
+    where.push(`(py.payment_number ILIKE $${idx} OR c.full_name ILIKE $${idx} OR c.customer_code ILIKE $${idx} OR COALESCE(br.name, '') ILIKE $${idx})`);
   }
 
   const whereSql = where.join(' AND ');
   const countRow = await db.queryOne<{ cnt: number }>(
-    `SELECT COUNT(*) as cnt FROM payments py JOIN customers c ON c.id = py.customer_id WHERE ${whereSql}`,
+    `SELECT COUNT(*) as cnt
+     FROM payments py
+     JOIN customers c ON c.id = py.customer_id
+     LEFT JOIN branches br ON br.id = py.submitted_by_branch_id
+     WHERE ${whereSql}`,
     params
   );
 
   const items = await db.query(
     `SELECT py.*, c.customer_code, c.full_name as customer_name, c.whatsapp_number,
-            ca.name as cash_account_name, ca.bank_name as cash_account_bank
+            ca.name as cash_account_name, ca.bank_name as cash_account_bank,
+            br.name as branch_name, br.branch_code as branch_code
      FROM payments py
      JOIN customers c ON c.id = py.customer_id
      LEFT JOIN cash_accounts ca ON ca.id = py.cash_account_id
+     LEFT JOIN branches br ON br.id = py.submitted_by_branch_id
      WHERE ${whereSql}
      ORDER BY py.id DESC
      LIMIT $${params.length + 1} OFFSET $${params.length + 2}`,
@@ -366,6 +377,51 @@ router.post('/billing/payments/:id/verify', requirePermission('payments:write'),
   const unisolir = await tryAutoUnisolateCustomer(py.customer_id, req.auth?.username || 'admin', 'auto');
   await writeAuditLog(req, 'VERIFY_PAYMENT', 'payment', id, `Verifikasi pembayaran ${py.payment_number}`);
   res.json({ ok: true, unisolir, waReceipt });
+});
+
+router.post('/billing/payments/:id/reject', requirePermission('payments:write'), async (req: AuthenticatedRequest, res) => {
+  const id = Number(req.params.id);
+  const reason = String(req.body?.reason || '').trim().slice(0, 500);
+  if (!reason) {
+    res.status(400).json({ error: 'Alasan penolakan wajib diisi' });
+    return;
+  }
+
+  const py = await db.queryOne<{
+    id: number;
+    payment_number: string;
+    customer_id: number;
+    status: string;
+    submitted_by_branch_id: number | null;
+  }>('SELECT id, payment_number, customer_id, status, submitted_by_branch_id FROM payments WHERE id = $1 AND is_deleted = 0', [id]);
+
+  if (!py) {
+    res.status(404).json({ error: 'Transaksi pembayaran tidak ditemukan' });
+    return;
+  }
+  if (py.status !== 'pending') {
+    res.status(400).json({ error: `Hanya pembayaran berstatus Menunggu Verifikasi yang dapat ditolak (status saat ini: ${py.status})` });
+    return;
+  }
+
+  await db.run(
+    `UPDATE payments
+     SET status = 'rejected',
+         rejection_reason = $1,
+         rejected_by = $2,
+         rejected_at = CURRENT_TIMESTAMP
+     WHERE id = $3`,
+    [reason, req.auth?.username || 'admin', id]
+  );
+
+  await writeAuditLog(
+    req,
+    'REJECT_PAYMENT',
+    'payment',
+    id,
+    `Menolak pembayaran ${py.payment_number} (alasan: ${reason})`
+  );
+  res.json({ ok: true });
 });
 
 router.post('/billing/payments/:id/:action', requirePermission('payments:write'), async (req: AuthenticatedRequest, res) => {

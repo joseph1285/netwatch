@@ -63,6 +63,7 @@ import { PppoeView } from './components/PppoeView';
 import { KhalifaLogo } from './components/billing/BillingStatus';
 import { BillingDashboardsView } from './components/billing/BillingDashboardsView';
 import { CustomersPackagesView } from './components/billing/CustomersPackagesView';
+import { BranchesAdminView } from './components/billing/BranchesAdminView';
 import { InvoicesView } from './components/billing/InvoicesView';
 import { PaymentsFinanceView } from './components/billing/PaymentsFinanceView';
 import { WhatsappBulkView } from './components/billing/WhatsappBulkView';
@@ -81,6 +82,7 @@ import { HotspotSalesView } from './components/billing/hotspot/HotspotSalesView'
 import { HotspotReportsView } from './components/billing/hotspot/HotspotReportsView';
 import { HotspotSettingsView } from './components/billing/hotspot/HotspotSettingsView';
 import { CustomerPortalView } from './components/portal/CustomerPortalView';
+import { BranchPortalView } from './components/branch/BranchPortalView';
 import { useBranding } from './lib/useBranding';
 import { Dropdown, ErrorBoundary, ToastProvider } from './components/ui';
 
@@ -128,6 +130,7 @@ const KHALIFA_BILLING_MENUS: BillingMenuItem[] = [
     children: [
       { id: 'billing-customers', label: 'Daftar Pelanggan', icon: Users },
       { id: 'billing-customer-add', label: 'Tambah Pelanggan', icon: UserPlus },
+      { id: 'billing-branches', label: 'Manajemen Cabang', icon: Building2 },
       { id: 'billing-packages', label: 'Manajemen Paket', icon: Package },
       { id: 'billing-fiber-odc', label: 'ODC & ODP Fiber', icon: Network },
       { id: 'billing-fiber-map', label: 'Peta Jaringan Satelit', icon: MapPin },
@@ -221,6 +224,7 @@ const NAV_BREADCRUMBS: Record<NavSection, { group: string; label: string }> = {
   'billing-dashboard-billing': { group: 'Billing & ISP', label: 'Statistik Tagihan' },
   'billing-customers': { group: 'Pelanggan & Paket', label: 'Daftar Pelanggan' },
   'billing-customer-add': { group: 'Pelanggan & Paket', label: 'Tambah Pelanggan' },
+  'billing-branches': { group: 'Pelanggan & Paket', label: 'Manajemen Cabang' },
   'billing-packages': { group: 'Pelanggan & Paket', label: 'Manajemen Paket' },
   'billing-fiber-odc': { group: 'Pelanggan & Paket', label: 'ODC & ODP Fiber' },
   'billing-fiber-map': { group: 'Pelanggan & Paket', label: 'Peta Jaringan Satelit' },
@@ -581,6 +585,22 @@ function NetWatchWorkspace() {
               </>
             )}
           </a>
+          <a
+            href="/cabang"
+            target="_blank"
+            rel="noreferrer"
+            title="Buka Portal Cabang (/cabang)"
+            className={`flex items-center ${sidebarCollapsed ? 'justify-center' : 'justify-between'} px-3 py-2 rounded-xl bg-[#F7F5FA] hover:bg-[#EFEAF6] dark:bg-[#241B38] dark:hover:bg-[#31254A] text-[#241B32] dark:text-[#F4EFFA] border border-[#E9E2F0] dark:border-[#34294B] transition-colors font-medium`}
+          >
+            {sidebarCollapsed ? (
+              <Building2 className="h-3.5 w-3.5 shrink-0 text-[#9333EA]" />
+            ) : (
+              <>
+                <span className="truncate">Portal Cabang</span>
+                <ExternalLink className="h-3.5 w-3.5 shrink-0 text-[#9333EA]" />
+              </>
+            )}
+          </a>
           <div
             className={`flex items-center ${sidebarCollapsed ? 'justify-center' : 'gap-2 px-1'}`}
             title={wsConnected ? 'Real-time WebSocket Terhubung' : 'Menghubungkan ulang WebSocket...'}
@@ -855,6 +875,7 @@ function NetWatchWorkspace() {
             {activeNav === 'billing-dashboard-billing' && <BillingDashboardsView mode="billing" />}
             {activeNav === 'billing-customers' && <CustomersPackagesView mode="customers" />}
             {activeNav === 'billing-customer-add' && <CustomersPackagesView mode="add-customer" />}
+            {activeNav === 'billing-branches' && <BranchesAdminView />}
             {activeNav === 'billing-packages' && <CustomersPackagesView mode="packages" />}
             {activeNav === 'billing-fiber-odc' && <FiberInfraView />}
             {activeNav === 'billing-fiber-map' && <FiberMapView />}
@@ -963,15 +984,25 @@ function NetWatchWorkspace() {
 }
 
 export default function App() {
-  const isPortalPath =
-    typeof window !== 'undefined' &&
-    (window.location.pathname === '/portal' || window.location.pathname.startsWith('/portal/'));
+  const pathname = typeof window !== 'undefined' ? window.location.pathname : '';
+  const isPortalPath = pathname === '/portal' || pathname.startsWith('/portal/');
+  const isBranchPath = pathname === '/cabang' || pathname.startsWith('/cabang/');
 
   if (isPortalPath) {
     return (
       <ToastProvider>
         <ErrorBoundary title="Terjadi Kesalahan di Portal Pelanggan">
           <CustomerPortalView />
+        </ErrorBoundary>
+      </ToastProvider>
+    );
+  }
+
+  if (isBranchPath) {
+    return (
+      <ToastProvider>
+        <ErrorBoundary title="Terjadi Kesalahan di Portal Cabang">
+          <BranchPortalView />
         </ErrorBoundary>
       </ToastProvider>
     );
