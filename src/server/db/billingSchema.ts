@@ -629,6 +629,7 @@ export function initBillingSqliteTables(sqliteDb: DatabaseSync): void {
       background_color TEXT NOT NULL DEFAULT '#FFFFFF',
       text_color TEXT NOT NULL DEFAULT '#1E1B2E',
       paper_size TEXT NOT NULL DEFAULT 'A4',
+      paper_orientation TEXT NOT NULL DEFAULT 'portrait',
       custom_paper_width_mm REAL NOT NULL DEFAULT 210,
       custom_paper_height_mm REAL NOT NULL DEFAULT 297,
       voucher_width_mm REAL NOT NULL DEFAULT 62,
@@ -807,6 +808,7 @@ export function initBillingSqliteTables(sqliteDb: DatabaseSync): void {
   ensureCol('hotspot_voucher_templates', 'logo_url', "TEXT NOT NULL DEFAULT ''");
   ensureCol('hotspot_voucher_templates', 'use_price_colors', 'INTEGER NOT NULL DEFAULT 1');
   ensureCol('hotspot_voucher_templates', 'price_colors_json', "TEXT NOT NULL DEFAULT '[]'");
+  ensureCol('hotspot_voucher_templates', 'paper_orientation', "TEXT NOT NULL DEFAULT 'portrait'");
   sqliteDb.exec('CREATE INDEX IF NOT EXISTS idx_wa_messages_idempotency ON whatsapp_messages(idempotency_key);');
   sqliteDb.exec('CREATE INDEX IF NOT EXISTS idx_wa_messages_payment ON whatsapp_messages(payment_id);');
 

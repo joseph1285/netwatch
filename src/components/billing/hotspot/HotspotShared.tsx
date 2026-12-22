@@ -151,6 +151,7 @@ export interface HotspotTemplateItem {
   background_color: string;
   text_color: string;
   paper_size: 'A4' | 'A5' | 'F4' | 'thermal_58' | 'thermal_80' | 'custom' | string;
+  paper_orientation?: 'portrait' | 'landscape' | string;
   custom_paper_width_mm: number;
   custom_paper_height_mm: number;
   voucher_width_mm: number;
@@ -720,14 +721,24 @@ function escapeHtmlSafe(val: unknown): string {
     .replace(/'/g, '&#39;');
 }
 
+export function resolvePaperOrientation(template?: Partial<HotspotTemplateItem> | null): 'portrait' | 'landscape' {
+  return String(template?.paper_orientation || '').toLowerCase() === 'landscape' ? 'landscape' : 'portrait';
+}
+
 export function resolvePaperMm(template: HotspotTemplateItem): { width: number; height: number } {
-  if (template.paper_size === 'custom') {
-    return {
-      width: Math.max(40, Number(template.custom_paper_width_mm || 210)),
-      height: Math.max(40, Number(template.custom_paper_height_mm || 297)),
-    };
-  }
-  return PAPER_DIMENSIONS_MM[template.paper_size] || PAPER_DIMENSIONS_MM.A4;
+  const base =
+    template.paper_size === 'custom'
+      ? {
+          width: Math.max(40, Number(template.custom_paper_width_mm || 210)),
+          height: Math.max(40, Number(template.custom_paper_height_mm || 297)),
+        }
+      : PAPER_DIMENSIONS_MM[template.paper_size] || PAPER_DIMENSIONS_MM.A4;
+  const orientation = resolvePaperOrientation(template);
+  const shortSide = Math.min(base.width, base.height);
+  const longSide = Math.max(base.width, base.height);
+  return orientation === 'landscape'
+    ? { width: longSide, height: shortSide }
+    : { width: shortSide, height: longSide };
 }
 
 export async function printVouchersViaIframe(
@@ -759,7 +770,12 @@ export async function printVouchersViaIframe(
         ? `${window.location.origin}${rawLogoSrc}`
         : '');
 
+  const orientation = resolvePaperOrientation(template);
   const paper = resolvePaperMm(template);
+  const pageSizeCss =
+    template.paper_size === 'A4' || template.paper_size === 'A5'
+      ? `${template.paper_size} ${orientation}`
+      : `${paper.width}mm ${paper.height}mm`;
   const perPage = Math.max(1, Number(template.vouchers_per_page || template.columns_count * template.rows_count || 21));
   const pages: Array<Array<{ v: HotspotVoucherItem; qr: string }>> = [];
   for (let i = 0; i < vouchers.length; i += perPage) {
@@ -835,7 +851,7 @@ export async function printVouchersViaIframe(
   <meta charset="utf-8" />
   <title>Cetak Voucher Hotspot</title>
   <style>
-    @page { size: ${paper.width}mm ${paper.height}mm; margin: 5mm; }
+    @page { size: ${pageSizeCss}; margin: 5mm; }
     * { box-sizing: border-box; -webkit-print-color-adjust: exact !important; print-color-adjust: exact !important; }
     body { margin: 0; padding: 0; background: #fff; }
     .page {
@@ -895,9 +911,10 @@ export async function exportVouchersToPdf(
   fileName = 'voucher-hotspot.pdf'
 ): Promise<void> {
   if (vouchers.length === 0) return;
+  const orientation = resolvePaperOrientation(template);
   const paper = resolvePaperMm(template);
   const doc = new jsPDF({
-    orientation: paper.width > paper.height ? 'landscape' : 'portrait',
+    orientation,
     unit: 'mm',
     format: [paper.width, paper.height],
   });
@@ -928,7 +945,7 @@ export async function exportVouchersToPdf(
   for (let i = 0; i < vouchers.length; i++) {
     const idxInPage = i % perPage;
     if (i > 0 && idxInPage === 0) {
-      doc.addPage([paper.width, paper.height]);
+      doc.addPage([paper.width, paper.height], orientation);
     }
     const col = idxInPage % cols;
     const row = Math.floor(idxInPage / cols);
@@ -1081,7 +1098,7 @@ export function VoucherPrintSheetModal({
             >
               {templates.map((t) => (
                 <option key={t.id} value={t.id}>
-                  {t.name} ({t.paper_size})
+                  {t.name} ({t.paper_size} · {resolvePaperOrientation(t) === 'landscape' ? 'Landscape' : 'Portrait'})
                 </option>
               ))}
             </Select>

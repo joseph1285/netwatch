@@ -85,6 +85,7 @@ import { CustomerPortalView } from './components/portal/CustomerPortalView';
 import { BranchPortalView } from './components/branch/BranchPortalView';
 import { useBranding } from './lib/useBranding';
 import { Dropdown, ErrorBoundary, ToastProvider } from './components/ui';
+import { OfflineIndicator, PWAInstallButton } from './components/PWAInstallButton';
 
 const queryClient = new QueryClient({
   defaultOptions: {
@@ -705,6 +706,8 @@ function NetWatchWorkspace() {
               </button>
             </div>
 
+            <PWAInstallButton compact />
+
             <button
               type="button"
               onClick={() => selectRoute('alerts')}
@@ -994,6 +997,7 @@ export default function App() {
   if (isPortalPath) {
     return (
       <ToastProvider>
+        <OfflineIndicator />
         <ErrorBoundary title="Terjadi Kesalahan di Portal Pelanggan">
           <CustomerPortalView />
         </ErrorBoundary>
@@ -1004,6 +1008,7 @@ export default function App() {
   if (isBranchPath) {
     return (
       <ToastProvider>
+        <OfflineIndicator />
         <ErrorBoundary title="Terjadi Kesalahan di Portal Cabang">
           <BranchPortalView />
         </ErrorBoundary>
@@ -1014,6 +1019,7 @@ export default function App() {
   return (
     <QueryClientProvider client={queryClient}>
       <ToastProvider>
+        <OfflineIndicator />
         <ErrorBoundary title="Terjadi Kesalahan Aplikasi">
           <NetWatchWorkspace />
         </ErrorBoundary>

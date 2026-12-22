@@ -259,6 +259,11 @@ class NetWatchDatabase {
         const branchCashAccSql = fs.readFileSync(branchCashAccPath, 'utf8');
         await this.pgPool.query(branchCashAccSql);
       }
+      const hotspotOrientationPath = path.resolve(process.cwd(), 'db/migrations/015_hotspot_voucher_orientation.sql');
+      if (fs.existsSync(hotspotOrientationPath)) {
+        const hotspotOrientationSql = fs.readFileSync(hotspotOrientationPath, 'utf8');
+        await this.pgPool.query(hotspotOrientationSql);
+      }
     } else if (this.sqliteDb) {
       this.sqliteDb.exec(`
         CREATE TABLE IF NOT EXISTS users (

@@ -8,6 +8,8 @@ import {
   Palette,
   Plus,
   Printer,
+  RectangleHorizontal,
+  RectangleVertical,
   RotateCcw,
   Save,
   Sparkles,
@@ -32,6 +34,8 @@ import {
   PAPER_DIMENSIONS_MM,
   parsePriceColorRules,
   printVouchersViaIframe,
+  resolvePaperMm,
+  resolvePaperOrientation,
   resolveTemplateLogoSrc,
   useHasPermission,
   VoucherCardPreview,
@@ -96,6 +100,7 @@ const DEFAULT_SAMPLE_VOUCHERS: HotspotVoucherItem[] = Array.from({ length: 6 }).
 function normalizeTemplateForDraft(tpl: HotspotTemplateItem): HotspotTemplateItem {
   return {
     ...tpl,
+    paper_orientation: resolvePaperOrientation(tpl),
     logo_url: tpl.logo_url || '',
     border_color: tpl.border_color || '#D8B4FE',
     use_price_colors: tpl.use_price_colors === 0 ? 0 : 1,
@@ -119,6 +124,7 @@ function buildComparableSnapshot(tpl: HotspotTemplateItem | null): string {
     border_color: norm.border_color,
     text_color: norm.text_color,
     paper_size: norm.paper_size,
+    paper_orientation: resolvePaperOrientation(norm),
     custom_paper_width_mm: Number(norm.custom_paper_width_mm || 210),
     custom_paper_height_mm: Number(norm.custom_paper_height_mm || 297),
     voucher_width_mm: Number(norm.voucher_width_mm || 62),
@@ -515,6 +521,8 @@ export function HotspotDesignerView() {
 
   const currentLogoSrc = resolveTemplateLogoSrc(draft);
   const isServerLogo = Boolean(draft.logo_url);
+  const currentOrientation = resolvePaperOrientation(draft);
+  const resolvedPaper = resolvePaperMm(draft);
 
   return (
     <div className="space-y-4">
@@ -731,12 +739,21 @@ export function HotspotDesignerView() {
                 onChange={(e) => {
                   const ps = e.target.value;
                   const dims = PAPER_DIMENSIONS_MM[ps];
+                  const nextIsLandscape = currentOrientation === 'landscape';
                   setDraft({
                     ...draft,
                     paper_size: ps,
                     columns_count: ps === 'thermal_58' || ps === 'thermal_80' ? 1 : draft.columns_count,
-                    custom_paper_width_mm: dims ? dims.width : draft.custom_paper_width_mm,
-                    custom_paper_height_mm: dims ? dims.height : draft.custom_paper_height_mm,
+                    custom_paper_width_mm: dims
+                      ? nextIsLandscape
+                        ? Math.max(dims.width, dims.height)
+                        : Math.min(dims.width, dims.height)
+                      : draft.custom_paper_width_mm,
+                    custom_paper_height_mm: dims
+                      ? nextIsLandscape
+                        ? Math.min(dims.width, dims.height)
+                        : Math.max(dims.width, dims.height)
+                      : draft.custom_paper_height_mm,
                   });
                 }}
               >
@@ -747,6 +764,48 @@ export function HotspotDesignerView() {
                 <option value="thermal_80">Thermal 80 mm</option>
                 <option value="custom">Ukuran Kertas Custom</option>
               </Select>
+            </div>
+
+            <div>
+              <label className="block font-medium mb-1">Posisi Kertas (Orientasi)</label>
+              <div className="grid grid-cols-2 gap-1.5">
+                {(
+                  [
+                    { value: 'portrait', label: 'Portrait', sub: 'Tegak', Icon: RectangleVertical },
+                    { value: 'landscape', label: 'Landscape', sub: 'Mendatar', Icon: RectangleHorizontal },
+                  ] as const
+                ).map(({ value, label, sub, Icon }) => {
+                  const active = currentOrientation === value;
+                  return (
+                    <button
+                      key={value}
+                      type="button"
+                      onClick={() => {
+                        if (draft.paper_orientation === value) return;
+                        const w = Number(draft.custom_paper_width_mm || 210);
+                        const h = Number(draft.custom_paper_height_mm || 297);
+                        const shortSide = Math.min(w, h);
+                        const longSide = Math.max(w, h);
+                        setDraft({
+                          ...draft,
+                          paper_orientation: value,
+                          custom_paper_width_mm: value === 'landscape' ? longSide : shortSide,
+                          custom_paper_height_mm: value === 'landscape' ? shortSide : longSide,
+                        });
+                      }}
+                      className={`h-9 px-2.5 rounded-xl border text-xs font-medium inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer ${
+                        active
+                          ? 'bg-[#9333EA] text-white border-[#9333EA]'
+                          : 'bg-white dark:bg-[#120D1D] border-[#E9E2F0] dark:border-[#34294B] text-[#241B32] dark:text-[#F4EFFA] hover:border-[#9333EA]/50'
+                      }`}
+                      title={`${label} (${sub})`}
+                    >
+                      <Icon className="h-3.5 w-3.5 shrink-0" />
+                      <span>{label}</span>
+                    </button>
+                  );
+                })}
+              </div>
             </div>
 
             <div>
@@ -1163,7 +1222,7 @@ export function HotspotDesignerView() {
             <div>
               <h3 className="text-sm font-semibold">Live Preview Desain Voucher</h3>
               <p className="text-[11px] text-[#766B83]">
-                Kertas: {draft.paper_size} · Layout {draft.columns_count} kolom × {draft.rows_count} baris ({draft.vouchers_per_page} voucher/halaman)
+                Kertas: {draft.paper_size} · {currentOrientation === 'landscape' ? 'Landscape' : 'Portrait'} ({resolvedPaper.width} × {resolvedPaper.height} mm) · Layout {draft.columns_count} kolom × {draft.rows_count} baris ({draft.vouchers_per_page} voucher/halaman)
               </p>
             </div>
 

@@ -24,6 +24,7 @@ import { useAppStore } from '../../store/authStore';
 import type { CustomerPortalConfig } from '../billing/PortalEditorSettingsPanel';
 import { BillingStatusBadge } from '../billing/BillingStatus';
 import { Button, ConfirmDialog, Input, Panel } from '../ui';
+import { PWAInstallButton } from '../PWAInstallButton';
 
 interface PortalBranding {
   billing_title: string;
@@ -569,9 +570,12 @@ export function CustomerPortalView() {
             </div>
           </div>
 
-          <Button variant="secondary" size="sm" onClick={handleLogout} className="nw-topbar-btn">
-            <LogOut className="h-3.5 w-3.5" /> Keluar
-          </Button>
+          <div className="flex items-center gap-2 shrink-0">
+            <PWAInstallButton compact />
+            <Button variant="secondary" size="sm" onClick={handleLogout} className="nw-topbar-btn">
+              <LogOut className="h-3.5 w-3.5" /> Keluar
+            </Button>
+          </div>
         </div>
       </header>
 

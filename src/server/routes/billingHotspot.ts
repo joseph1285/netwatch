@@ -170,11 +170,16 @@ function sanitizePriceColorRules(input: unknown): VoucherPriceColorRule[] {
   return out.sort((a, b) => a.price - b.price);
 }
 
-function serializeTemplateRow<T extends Record<string, unknown>>(row: T | null | undefined): (T & { price_colors: VoucherPriceColorRule[] }) | null {
+function sanitizePaperOrientation(raw: unknown): 'portrait' | 'landscape' {
+  return String(raw || '').toLowerCase() === 'landscape' ? 'landscape' : 'portrait';
+}
+
+function serializeTemplateRow<T extends Record<string, unknown>>(row: T | null | undefined): (T & { price_colors: VoucherPriceColorRule[]; paper_orientation: 'portrait' | 'landscape' }) | null {
   if (!row) return null;
   const priceColors = sanitizePriceColorRules(row.price_colors_json);
   return {
     ...row,
+    paper_orientation: sanitizePaperOrientation(row.paper_orientation),
     logo_url: String(row.logo_url || ''),
     use_price_colors: row.use_price_colors === 0 ? 0 : 1,
     price_colors_json: JSON.stringify(priceColors),
@@ -1865,14 +1870,14 @@ router.post('/billing/hotspot/templates', requirePermission('hotspot:design'), a
       `INSERT INTO hotspot_voucher_templates (
         name, preset_key, is_default, business_name, logo_url, logo_data_url, voucher_title,
         primary_color, secondary_color, background_color, text_color,
-        paper_size, custom_paper_width_mm, custom_paper_height_mm,
+        paper_size, paper_orientation, custom_paper_width_mm, custom_paper_height_mm,
         voucher_width_mm, voucher_height_mm, columns_count, rows_count,
         gap_mm, vouchers_per_page, border_width, border_color, border_radius,
         font_family, font_size_px, logo_position, qr_position,
         show_username, show_password, show_profile, show_price, show_validity,
         show_contact, show_instructions, contact_text, instructions_text,
         use_price_colors, price_colors_json
-      ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28,$29,$30,$31,$32,$33,$34,$35,$36,$37,$38)`,
+      ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28,$29,$30,$31,$32,$33,$34,$35,$36,$37,$38,$39)`,
       [
         name,
         String(b.preset_key || 'modern'),
@@ -1886,6 +1891,7 @@ router.post('/billing/hotspot/templates', requirePermission('hotspot:design'), a
         sanitizeHexColor(b.background_color, '#FFFFFF'),
         sanitizeHexColor(b.text_color, '#1E1B2E'),
         String(b.paper_size || 'A4'),
+        sanitizePaperOrientation(b.paper_orientation),
         Number(b.custom_paper_width_mm || 210),
         Number(b.custom_paper_height_mm || 297),
         Number(b.voucher_width_mm || 62),
@@ -1955,15 +1961,15 @@ router.put('/billing/hotspot/templates/:id', requirePermission('hotspot:design')
       `UPDATE hotspot_voucher_templates SET
         name = $1, preset_key = $2, is_default = $3, business_name = $4, logo_url = $5, logo_data_url = $6, voucher_title = $7,
         primary_color = $8, secondary_color = $9, background_color = $10, text_color = $11,
-        paper_size = $12, custom_paper_width_mm = $13, custom_paper_height_mm = $14,
-        voucher_width_mm = $15, voucher_height_mm = $16, columns_count = $17, rows_count = $18,
-        gap_mm = $19, vouchers_per_page = $20, border_width = $21, border_color = $22, border_radius = $23,
-        font_family = $24, font_size_px = $25, logo_position = $26, qr_position = $27,
-        show_username = $28, show_password = $29, show_profile = $30, show_price = $31, show_validity = $32,
-        show_contact = $33, show_instructions = $34, contact_text = $35, instructions_text = $36,
-        use_price_colors = $37, price_colors_json = $38,
+        paper_size = $12, paper_orientation = $13, custom_paper_width_mm = $14, custom_paper_height_mm = $15,
+        voucher_width_mm = $16, voucher_height_mm = $17, columns_count = $18, rows_count = $19,
+        gap_mm = $20, vouchers_per_page = $21, border_width = $22, border_color = $23, border_radius = $24,
+        font_family = $25, font_size_px = $26, logo_position = $27, qr_position = $28,
+        show_username = $29, show_password = $30, show_profile = $31, show_price = $32, show_validity = $33,
+        show_contact = $34, show_instructions = $35, contact_text = $36, instructions_text = $37,
+        use_price_colors = $38, price_colors_json = $39,
         updated_at = CURRENT_TIMESTAMP
-       WHERE id = $39`,
+       WHERE id = $40`,
       [
         String(b.name || 'Template Voucher').trim(),
         String(b.preset_key || 'modern'),
@@ -1977,6 +1983,7 @@ router.put('/billing/hotspot/templates/:id', requirePermission('hotspot:design')
         sanitizeHexColor(b.background_color, '#FFFFFF'),
         sanitizeHexColor(b.text_color, '#1E1B2E'),
         String(b.paper_size || 'A4'),
+        sanitizePaperOrientation(b.paper_orientation),
         Number(b.custom_paper_width_mm || 210),
         Number(b.custom_paper_height_mm || 297),
         Number(b.voucher_width_mm || 62),

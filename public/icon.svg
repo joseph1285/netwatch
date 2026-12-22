@@ -1,0 +1,35 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" fill="none">
+  <defs>
+    <linearGradient id="nwBg" x1="0" y1="128" x2="128" y2="0" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#5B21B6" />
+      <stop offset="55%" stop-color="#7E22CE" />
+      <stop offset="100%" stop-color="#C026D3" />
+    </linearGradient>
+  </defs>
+  <rect width="128" height="128" rx="28" fill="url(#nwBg)" />
+  <path
+    d="M64 19L109 64L64 109L19 64L64 19Z"
+    stroke="#FFFFFF"
+    stroke-width="6"
+    stroke-linejoin="round"
+  />
+  <path
+    d="M42 54C54 42 74 42 86 54"
+    stroke="#FFFFFF"
+    stroke-width="5.5"
+    stroke-linecap="round"
+  />
+  <path
+    d="M49 62C57 54 71 54 79 62"
+    stroke="#FFFFFF"
+    stroke-width="5.5"
+    stroke-linecap="round"
+  />
+  <path
+    d="M32 76H54L60 64L66 84L72 72L76 76H96"
+    stroke="#FFFFFF"
+    stroke-width="5.5"
+    stroke-linecap="round"
+    stroke-linejoin="round"
+  />
+</svg>
