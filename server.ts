@@ -1,4 +1,5 @@
 import 'dotenv/config';
+import fs from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
 import express from 'express';
@@ -143,6 +144,55 @@ async function bootstrap(): Promise<void> {
 
   const isCloudPreview = Boolean(process.env.APP_URL?.includes('.run.app'));
 
+  const getPortalMetaForPath = (reqPath: string) => {
+    if (reqPath === '/cabang' || reqPath.startsWith('/cabang/')) {
+      return {
+        manifest: '/manifest-cabang.webmanifest',
+        title: 'NetWatch Cabang — Portal Cabang',
+        appTitle: 'NW Cabang',
+      };
+    }
+    if (reqPath === '/portal' || reqPath.startsWith('/portal/')) {
+      return {
+        manifest: '/manifest-portal.webmanifest',
+        title: 'NetWatch Portal — Portal Pelanggan',
+        appTitle: 'NW Portal',
+      };
+    }
+    return null;
+  };
+
+  const applyPortalManifestHtml = (html: string, meta: { manifest: string; title: string; appTitle: string }) => {
+    let out = html;
+    if (/rel=["']manifest["']/.test(out)) {
+      out = out.replace(/<link[^>]*rel=["']manifest["'][^>]*>/i, `<link rel="manifest" href="${meta.manifest}" />`);
+    } else {
+      out = out.replace('</head>', `  <link rel="manifest" href="${meta.manifest}" />\n  </head>`);
+    }
+    out = out.replace(/<title>[\s\S]*?<\/title>/i, `<title>${meta.title}</title>`);
+    out = out.replace(
+      /<meta[^>]*name=["']apple-mobile-web-app-title["'][^>]*>/i,
+      `<meta name="apple-mobile-web-app-title" content="${meta.appTitle}" />`
+    );
+    return out;
+  };
+
+  app.get('/manifest-cabang.webmanifest', (_req, res) => {
+    const file = path.resolve(
+      process.cwd(),
+      process.env.NODE_ENV === 'production' ? 'dist/manifest-cabang.webmanifest' : 'public/manifest-cabang.webmanifest'
+    );
+    res.type('application/manifest+json; charset=utf-8').sendFile(file);
+  });
+
+  app.get('/manifest-portal.webmanifest', (_req, res) => {
+    const file = path.resolve(
+      process.cwd(),
+      process.env.NODE_ENV === 'production' ? 'dist/manifest-portal.webmanifest' : 'public/manifest-portal.webmanifest'
+    );
+    res.type('application/manifest+json; charset=utf-8').sendFile(file);
+  });
+
   if (process.env.NODE_ENV !== 'production') {
     const { createServer: createViteServer } = await import('vite');
     const disableHmr = process.env.DISABLE_HMR === 'true' || isCloudPreview;
@@ -203,12 +253,33 @@ export class ErrorOverlay extends HTMLElement {}
 `);
       });
     }
+    app.get(['/cabang', '/cabang/*', '/portal', '/portal/*'], async (req, res, next) => {
+      const meta = getPortalMetaForPath(req.path);
+      if (!meta) {
+        next();
+        return;
+      }
+      try {
+        const rawHtml = fs.readFileSync(path.resolve(process.cwd(), 'index.html'), 'utf-8');
+        const transformed = await vite.transformIndexHtml(req.originalUrl, rawHtml);
+        res.status(200).type('text/html; charset=utf-8').send(applyPortalManifestHtml(transformed, meta));
+      } catch (err) {
+        next(err);
+      }
+    });
     app.use(vite.middlewares);
   } else {
     const distDir = path.resolve(process.cwd(), 'dist');
     app.use(express.static(distDir));
-    app.get('*', (_req, res) => {
-      res.sendFile(path.join(distDir, 'index.html'));
+    app.get('*', (req, res) => {
+      const indexFile = path.join(distDir, 'index.html');
+      const meta = getPortalMetaForPath(req.path);
+      if (meta && fs.existsSync(indexFile)) {
+        const rawHtml = fs.readFileSync(indexFile, 'utf-8');
+        res.status(200).type('text/html; charset=utf-8').send(applyPortalManifestHtml(rawHtml, meta));
+        return;
+      }
+      res.sendFile(indexFile);
     });
   }
 

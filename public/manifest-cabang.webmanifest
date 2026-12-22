@@ -1,0 +1,32 @@
+{
+  "id": "/cabang",
+  "name": "NetWatch Cabang — Portal Cabang",
+  "short_name": "NW Cabang",
+  "description": "Portal operasional cabang untuk manajemen pelanggan, PPPoE, pembayaran, dan setoran.",
+  "start_url": "/cabang",
+  "scope": "/cabang",
+  "display": "standalone",
+  "background_color": "#100C18",
+  "theme_color": "#9333EA",
+  "lang": "id",
+  "icons": [
+    {
+      "src": "/pwa-192x192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/pwa-512x512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/pwa-maskable-512x512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    }
+  ]
+}

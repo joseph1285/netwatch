@@ -27,6 +27,7 @@ import { isValidThemePreset } from '../../lib/themes';
 import { useAppStore } from '../../store/authStore';
 import { BillingStatusBadge } from '../billing/BillingStatus';
 import { Button, EmptyState, Input, Modal, Panel, SearchField, Select, StatCard, Tabs, useToast } from '../ui';
+import { PWAInstallButton } from '../PWAInstallButton';
 
 interface BranchBranding {
   billing_title: string;
@@ -647,6 +648,7 @@ export function BranchPortalView() {
             <Plus className="h-3.5 w-3.5" />
             <span className="hidden sm:inline">Input Pembayaran</span>
           </Button>
+          <PWAInstallButton compact />
           <Button
             variant="ghost"
             size="sm"

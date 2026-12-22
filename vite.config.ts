@@ -18,6 +18,8 @@ export default defineConfig(() => {
           'pwa-192x192.png',
           'pwa-512x512.png',
           'pwa-maskable-512x512.png',
+          'manifest-cabang.webmanifest',
+          'manifest-portal.webmanifest',
         ],
         manifest: {
           id: '/',
@@ -56,8 +58,23 @@ export default defineConfig(() => {
           globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2}'],
           globIgnores: ['**/assets/aistudio/**'],
           maximumFileSizeToCacheInBytes: 6 * 1024 * 1024,
-          navigateFallbackDenylist: [/^\/api\//, /^\/socket\.io\//, /^\/uploads\//],
+          navigateFallbackDenylist: [/^\/api\//, /^\/socket\.io\//, /^\/uploads\//, /^\/cabang(\/|$)/, /^\/portal(\/|$)/],
           runtimeCaching: [
+            {
+              urlPattern: /^\/(cabang|portal)(\/.*)?$/i,
+              handler: 'NetworkFirst',
+              options: {
+                cacheName: 'portal-pages-cache',
+                networkTimeoutSeconds: 4,
+                expiration: {
+                  maxEntries: 6,
+                  maxAgeSeconds: 60 * 60 * 24 * 7,
+                },
+                cacheableResponse: {
+                  statuses: [0, 200],
+                },
+              },
+            },
             {
               urlPattern: /^\/api\/.*/i,
               handler: 'NetworkOnly',
