@@ -144,54 +144,127 @@ async function bootstrap(): Promise<void> {
 
   const isCloudPreview = Boolean(process.env.APP_URL?.includes('.run.app'));
 
-  const getPortalMetaForPath = (reqPath: string) => {
+  const escapeHtmlAttr = (val: string) =>
+    val
+      .replace(/&/g, '&amp;')
+      .replace(/"/g, '&quot;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;');
+
+  const getBusinessName = async (): Promise<string> => {
+    try {
+      const row = await db.queryOne<{ isp_name?: string }>('SELECT isp_name FROM billing_settings WHERE id = 1');
+      const cleaned = String(row?.isp_name || '').trim();
+      return cleaned || 'NetWatch';
+    } catch {
+      return 'NetWatch';
+    }
+  };
+
+  const getPortalMetaForPath = async (reqPath: string) => {
+    const businessName = await getBusinessName();
     if (reqPath === '/cabang' || reqPath.startsWith('/cabang/')) {
+      const cabangName = `Cabang ${businessName}`;
       return {
         manifest: '/manifest-cabang.webmanifest',
-        title: 'NetWatch Cabang — Portal Cabang',
-        appTitle: 'NW Cabang',
+        title: cabangName,
+        appTitle: cabangName,
       };
     }
     if (reqPath === '/portal' || reqPath.startsWith('/portal/')) {
       return {
         manifest: '/manifest-portal.webmanifest',
-        title: 'NetWatch Portal — Portal Pelanggan',
-        appTitle: 'NW Portal',
+        title: businessName,
+        appTitle: businessName,
       };
     }
-    return null;
+    return {
+      manifest: '/manifest.webmanifest',
+      title: `${businessName} — ISP Management & Billing`,
+      appTitle: businessName,
+    };
+  };
+
+  const buildDynamicManifest = (target: 'main' | 'cabang' | 'portal', businessName: string) => {
+    const icons = [
+      { src: '/pwa-192x192.png', sizes: '192x192', type: 'image/png', purpose: 'any' },
+      { src: '/pwa-512x512.png', sizes: '512x512', type: 'image/png', purpose: 'any' },
+      { src: '/pwa-maskable-512x512.png', sizes: '512x512', type: 'image/png', purpose: 'maskable' },
+    ];
+    if (target === 'cabang') {
+      const cabangName = `Cabang ${businessName}`;
+      return {
+        id: '/cabang',
+        name: cabangName,
+        short_name: cabangName,
+        description: `Portal operasional cabang ${businessName} untuk manajemen pelanggan, PPPoE, pembayaran, dan setoran.`,
+        start_url: '/cabang',
+        scope: '/cabang',
+        display: 'standalone',
+        background_color: '#100C18',
+        theme_color: '#9333EA',
+        lang: 'id',
+        icons,
+      };
+    }
+    if (target === 'portal') {
+      return {
+        id: '/portal',
+        name: businessName,
+        short_name: businessName,
+        description: `Portal pelanggan ${businessName} untuk cek layanan, pengaturan WiFi, perangkat terhubung, dan restart modem.`,
+        start_url: '/portal',
+        scope: '/portal',
+        display: 'standalone',
+        background_color: '#100C18',
+        theme_color: '#9333EA',
+        lang: 'id',
+        icons,
+      };
+    }
+    return {
+      id: '/',
+      name: `${businessName} — ISP Management & Billing`,
+      short_name: businessName,
+      description: `Aplikasi monitoring jaringan MikroTik, PPPoE, IP Static, GenieACS ONT, Hotspot, dan manajemen billing ${businessName}.`,
+      start_url: '/',
+      scope: '/',
+      display: 'standalone',
+      background_color: '#100C18',
+      theme_color: '#9333EA',
+      lang: 'id',
+      icons,
+    };
   };
 
   const applyPortalManifestHtml = (html: string, meta: { manifest: string; title: string; appTitle: string }) => {
+    const safeTitle = escapeHtmlAttr(meta.title);
+    const safeAppTitle = escapeHtmlAttr(meta.appTitle);
     let out = html;
     if (/rel=["']manifest["']/.test(out)) {
       out = out.replace(/<link[^>]*rel=["']manifest["'][^>]*>/i, `<link rel="manifest" href="${meta.manifest}" />`);
     } else {
       out = out.replace('</head>', `  <link rel="manifest" href="${meta.manifest}" />\n  </head>`);
     }
-    out = out.replace(/<title>[\s\S]*?<\/title>/i, `<title>${meta.title}</title>`);
+    out = out.replace(/<title>[\s\S]*?<\/title>/i, `<title>${safeTitle}</title>`);
     out = out.replace(
       /<meta[^>]*name=["']apple-mobile-web-app-title["'][^>]*>/i,
-      `<meta name="apple-mobile-web-app-title" content="${meta.appTitle}" />`
+      `<meta name="apple-mobile-web-app-title" content="${safeAppTitle}" />`
     );
     return out;
   };
 
-  app.get('/manifest-cabang.webmanifest', (_req, res) => {
-    const file = path.resolve(
-      process.cwd(),
-      process.env.NODE_ENV === 'production' ? 'dist/manifest-cabang.webmanifest' : 'public/manifest-cabang.webmanifest'
-    );
-    res.type('application/manifest+json; charset=utf-8').sendFile(file);
-  });
+  const sendDynamicManifest = (target: 'main' | 'cabang' | 'portal'): express.RequestHandler => async (_req, res) => {
+    const businessName = await getBusinessName();
+    res
+      .setHeader('Cache-Control', 'no-cache, no-store, must-revalidate')
+      .type('application/manifest+json; charset=utf-8')
+      .send(JSON.stringify(buildDynamicManifest(target, businessName)));
+  };
 
-  app.get('/manifest-portal.webmanifest', (_req, res) => {
-    const file = path.resolve(
-      process.cwd(),
-      process.env.NODE_ENV === 'production' ? 'dist/manifest-portal.webmanifest' : 'public/manifest-portal.webmanifest'
-    );
-    res.type('application/manifest+json; charset=utf-8').sendFile(file);
-  });
+  app.get('/manifest.webmanifest', sendDynamicManifest('main'));
+  app.get('/manifest-cabang.webmanifest', sendDynamicManifest('cabang'));
+  app.get('/manifest-portal.webmanifest', sendDynamicManifest('portal'));
 
   if (process.env.NODE_ENV !== 'production') {
     const { createServer: createViteServer } = await import('vite');
@@ -253,13 +326,9 @@ export class ErrorOverlay extends HTMLElement {}
 `);
       });
     }
-    app.get(['/cabang', '/cabang/*', '/portal', '/portal/*'], async (req, res, next) => {
-      const meta = getPortalMetaForPath(req.path);
-      if (!meta) {
-        next();
-        return;
-      }
+    app.get(['/', '/cabang', '/cabang/*', '/portal', '/portal/*'], async (req, res, next) => {
       try {
+        const meta = await getPortalMetaForPath(req.path);
         const rawHtml = fs.readFileSync(path.resolve(process.cwd(), 'index.html'), 'utf-8');
         const transformed = await vite.transformIndexHtml(req.originalUrl, rawHtml);
         res.status(200).type('text/html; charset=utf-8').send(applyPortalManifestHtml(transformed, meta));
@@ -270,16 +339,20 @@ export class ErrorOverlay extends HTMLElement {}
     app.use(vite.middlewares);
   } else {
     const distDir = path.resolve(process.cwd(), 'dist');
-    app.use(express.static(distDir));
-    app.get('*', (req, res) => {
-      const indexFile = path.join(distDir, 'index.html');
-      const meta = getPortalMetaForPath(req.path);
-      if (meta && fs.existsSync(indexFile)) {
-        const rawHtml = fs.readFileSync(indexFile, 'utf-8');
-        res.status(200).type('text/html; charset=utf-8').send(applyPortalManifestHtml(rawHtml, meta));
-        return;
+    app.use(express.static(distDir, { index: false }));
+    app.get('*', async (req, res, next) => {
+      try {
+        const indexFile = path.join(distDir, 'index.html');
+        if (fs.existsSync(indexFile)) {
+          const meta = await getPortalMetaForPath(req.path);
+          const rawHtml = fs.readFileSync(indexFile, 'utf-8');
+          res.status(200).type('text/html; charset=utf-8').send(applyPortalManifestHtml(rawHtml, meta));
+          return;
+        }
+        res.sendFile(indexFile);
+      } catch (err) {
+        next(err);
       }
-      res.sendFile(indexFile);
     });
   }
 
