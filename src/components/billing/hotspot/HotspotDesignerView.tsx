@@ -524,6 +524,20 @@ export function HotspotDesignerView() {
   const currentOrientation = resolvePaperOrientation(draft);
   const resolvedPaper = resolvePaperMm(draft);
 
+  const handleOrientationChange = (value: 'portrait' | 'landscape') => {
+    if (currentOrientation === value) return;
+    const w = Number(draft.custom_paper_width_mm || 210);
+    const h = Number(draft.custom_paper_height_mm || 297);
+    const shortSide = Math.min(w, h);
+    const longSide = Math.max(w, h);
+    setDraft({
+      ...draft,
+      paper_orientation: value,
+      custom_paper_width_mm: value === 'landscape' ? longSide : shortSide,
+      custom_paper_height_mm: value === 'landscape' ? shortSide : longSide,
+    });
+  };
+
   return (
     <div className="space-y-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
@@ -780,19 +794,7 @@ export function HotspotDesignerView() {
                     <button
                       key={value}
                       type="button"
-                      onClick={() => {
-                        if (draft.paper_orientation === value) return;
-                        const w = Number(draft.custom_paper_width_mm || 210);
-                        const h = Number(draft.custom_paper_height_mm || 297);
-                        const shortSide = Math.min(w, h);
-                        const longSide = Math.max(w, h);
-                        setDraft({
-                          ...draft,
-                          paper_orientation: value,
-                          custom_paper_width_mm: value === 'landscape' ? longSide : shortSide,
-                          custom_paper_height_mm: value === 'landscape' ? shortSide : longSide,
-                        });
-                      }}
+                      onClick={() => handleOrientationChange(value)}
                       className={`h-9 px-2.5 rounded-xl border text-xs font-medium inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer ${
                         active
                           ? 'bg-[#9333EA] text-white border-[#9333EA]'
@@ -1227,6 +1229,40 @@ export function HotspotDesignerView() {
             </div>
 
             <div className="flex flex-wrap items-center gap-2 text-xs">
+              <div
+                className="inline-flex items-center rounded-xl border border-[#E9E2F0] dark:border-[#34294B] bg-[#F7F5FA] dark:bg-[#120D1D] p-0.5"
+                role="group"
+                aria-label="Posisi Kertas"
+              >
+                <button
+                  type="button"
+                  disabled={!canDesign}
+                  onClick={() => handleOrientationChange('portrait')}
+                  className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-medium transition-colors cursor-pointer disabled:opacity-60 ${
+                    currentOrientation === 'portrait'
+                      ? 'bg-[#9333EA] text-white shadow-xs'
+                      : 'text-[#766B83] dark:text-[#B5A8C9] hover:text-[#241B32] dark:hover:text-white'
+                  }`}
+                  title="Posisi Kertas Portrait (Tegak)"
+                >
+                  <RectangleVertical className="h-3.5 w-3.5 shrink-0" />
+                  <span>Portrait</span>
+                </button>
+                <button
+                  type="button"
+                  disabled={!canDesign}
+                  onClick={() => handleOrientationChange('landscape')}
+                  className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-lg text-[11px] font-medium transition-colors cursor-pointer disabled:opacity-60 ${
+                    currentOrientation === 'landscape'
+                      ? 'bg-[#9333EA] text-white shadow-xs'
+                      : 'text-[#766B83] dark:text-[#B5A8C9] hover:text-[#241B32] dark:hover:text-white'
+                  }`}
+                  title="Posisi Kertas Landscape (Mendatar)"
+                >
+                  <RectangleHorizontal className="h-3.5 w-3.5 shrink-0" />
+                  <span>Landscape</span>
+                </button>
+              </div>
               <span className="text-[11px] text-[#766B83] dark:text-[#9D8FB5]">Simulasi Harga:</span>
               <Select
                 value={previewMode}

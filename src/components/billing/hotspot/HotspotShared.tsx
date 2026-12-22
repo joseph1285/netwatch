@@ -2,7 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import QRCode from 'qrcode';
 import { jsPDF } from 'jspdf';
-import { Printer, Download, X } from 'lucide-react';
+import { Printer, Download, X, RectangleHorizontal, RectangleVertical } from 'lucide-react';
 import { apiFetch } from '../../../lib/api';
 import { useAppStore } from '../../../store/authStore';
 import { Button, Modal, Select } from '../../ui';
@@ -1083,25 +1083,69 @@ export function VoucherPrintSheetModal({
   }, [templates, selectedTplId]);
 
   const activeTemplate = templates.find((t) => t.id === selectedTplId) || templates[0];
+  const [paperOrientation, setPaperOrientation] = useState<'portrait' | 'landscape'>('portrait');
+  useEffect(() => {
+    if (activeTemplate) {
+      setPaperOrientation(resolvePaperOrientation(activeTemplate));
+    }
+  }, [activeTemplate?.id, activeTemplate?.paper_orientation]);
+
+  const effectiveTemplate: HotspotTemplateItem | undefined = activeTemplate
+    ? { ...activeTemplate, paper_orientation: paperOrientation }
+    : undefined;
   const [exporting, setExporting] = useState(false);
 
   return (
     <Modal open={open} onClose={onClose} title={title} size="xl">
       <div className="space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-[#E9E2F0] dark:border-[#2B223D]">
-          <div className="flex items-center gap-2.5 min-w-0">
+          <div className="flex flex-wrap items-center gap-2.5 min-w-0">
             <span className="text-xs font-medium text-[#766B83] dark:text-[#B5A8C9] whitespace-nowrap">Template Desain:</span>
             <Select
               value={activeTemplate?.id || ''}
               onChange={(e) => setSelectedTplId(Number(e.target.value))}
-              className="w-56 text-xs py-1.5"
+              className="w-52 text-xs py-1.5"
             >
               {templates.map((t) => (
                 <option key={t.id} value={t.id}>
-                  {t.name} ({t.paper_size} · {resolvePaperOrientation(t) === 'landscape' ? 'Landscape' : 'Portrait'})
+                  {t.name} ({t.paper_size})
                 </option>
               ))}
             </Select>
+            <div
+              className="inline-flex items-center rounded-xl border border-[#E9E2F0] dark:border-[#34294B] bg-[#F7F5FA] dark:bg-[#120D1D] p-0.5"
+              role="group"
+              aria-label="Posisi Kertas"
+            >
+              <button
+                type="button"
+                onClick={() => setPaperOrientation('portrait')}
+                className={cn(
+                  'inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-medium transition-colors cursor-pointer',
+                  paperOrientation === 'portrait'
+                    ? 'bg-[#9333EA] text-white shadow-xs'
+                    : 'text-[#766B83] dark:text-[#B5A8C9] hover:text-[#241B32] dark:hover:text-white'
+                )}
+                title="Portrait (Tegak)"
+              >
+                <RectangleVertical className="h-3.5 w-3.5 shrink-0" />
+                <span>Portrait</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setPaperOrientation('landscape')}
+                className={cn(
+                  'inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-medium transition-colors cursor-pointer',
+                  paperOrientation === 'landscape'
+                    ? 'bg-[#9333EA] text-white shadow-xs'
+                    : 'text-[#766B83] dark:text-[#B5A8C9] hover:text-[#241B32] dark:hover:text-white'
+                )}
+                title="Landscape (Mendatar)"
+              >
+                <RectangleHorizontal className="h-3.5 w-3.5 shrink-0" />
+                <span>Landscape</span>
+              </button>
+            </div>
             <span className="text-xs text-[#766B83] font-mono tabular-nums">
               {vouchers.length} voucher
             </span>
@@ -1110,12 +1154,12 @@ export function VoucherPrintSheetModal({
             <Button
               variant="secondary"
               size="sm"
-              disabled={!activeTemplate || exporting}
+              disabled={!effectiveTemplate || exporting}
               onClick={async () => {
-                if (!activeTemplate) return;
+                if (!effectiveTemplate) return;
                 setExporting(true);
                 try {
-                  await exportVouchersToPdf(vouchers, activeTemplate, settingsData?.settings);
+                  await exportVouchersToPdf(vouchers, effectiveTemplate, settingsData?.settings);
                 } finally {
                   setExporting(false);
                 }
@@ -1127,8 +1171,8 @@ export function VoucherPrintSheetModal({
             <Button
               variant="primary"
               size="sm"
-              disabled={!activeTemplate}
-              onClick={() => activeTemplate && void printVouchersViaIframe(vouchers, activeTemplate, settingsData?.settings)}
+              disabled={!effectiveTemplate}
+              onClick={() => effectiveTemplate && void printVouchersViaIframe(vouchers, effectiveTemplate, settingsData?.settings)}
             >
               <Printer className="h-3.5 w-3.5" />
               Cetak Sekarang
@@ -1136,14 +1180,14 @@ export function VoucherPrintSheetModal({
           </div>
         </div>
 
-        {activeTemplate && (
+        {effectiveTemplate && (
           <div className="max-h-[60vh] overflow-y-auto rounded-xl bg-[#F7F5FA] dark:bg-[#120D1D] p-4 border border-[#E9E2F0] dark:border-[#2B223D]">
             <div className="flex flex-wrap gap-3 justify-center">
               {vouchers.slice(0, 60).map((v) => (
                 <VoucherCardPreview
                   key={v.id}
                   voucher={v}
-                  template={activeTemplate}
+                  template={effectiveTemplate}
                   settings={settingsData?.settings}
                 />
               ))}
