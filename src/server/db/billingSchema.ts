@@ -550,6 +550,34 @@ export function initBillingSqliteTables(sqliteDb: DatabaseSync): void {
 
     CREATE INDEX IF NOT EXISTS idx_genieacs_activity_device ON genieacs_activity_logs(genieacs_device_id);
 
+    CREATE TABLE IF NOT EXISTS customer_offline_alert_settings (
+      id INTEGER PRIMARY KEY CHECK (id = 1),
+      enabled INTEGER NOT NULL DEFAULT 0,
+      channel_id INTEGER REFERENCES notification_channels(id) ON DELETE SET NULL,
+      monitor_pppoe INTEGER NOT NULL DEFAULT 1,
+      monitor_static_ip INTEGER NOT NULL DEFAULT 1,
+      notify_recovery INTEGER NOT NULL DEFAULT 1,
+      ignore_isolated INTEGER NOT NULL DEFAULT 1,
+      auto_sync_mikrotik INTEGER NOT NULL DEFAULT 1,
+      grace_period_minutes INTEGER NOT NULL DEFAULT 3,
+      cooldown_minutes INTEGER NOT NULL DEFAULT 0,
+      mass_outage_threshold INTEGER NOT NULL DEFAULT 5,
+      check_interval_seconds INTEGER NOT NULL DEFAULT 60,
+      last_check_at TEXT,
+      last_error TEXT NOT NULL DEFAULT '',
+      updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+
+    CREATE TABLE IF NOT EXISTS customer_offline_alert_state (
+      customer_id INTEGER PRIMARY KEY REFERENCES customers(id) ON DELETE CASCADE,
+      last_status TEXT NOT NULL DEFAULT 'unknown',
+      offline_since_at TEXT,
+      alerted_at TEXT,
+      updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+
+    INSERT OR IGNORE INTO customer_offline_alert_settings (id) VALUES (1);
+
     CREATE TABLE IF NOT EXISTS customer_portal_otps (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       customer_id INTEGER NOT NULL REFERENCES customers(id) ON DELETE CASCADE,

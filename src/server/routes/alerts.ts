@@ -8,6 +8,12 @@ import {
   type AuthenticatedRequest,
 } from '../middleware/auth.ts';
 import { dispatchNotification } from '../engine/notifications.ts';
+import {
+  getCustomerOfflineAlertOverview,
+  runCustomerOfflineAlertTick,
+  sendCustomerOfflineTestTelegram,
+  updateCustomerOfflineAlertSettings,
+} from '../billing/customerOfflineNotifier.ts';
 
 const router = Router();
 router.use(requireAuth);
@@ -283,5 +289,125 @@ router.get('/notifications/logs', async (_req, res) => {
     res.status(500).json({ error: 'Failed to load notification logs' });
   }
 });
+
+// Customer Offline Telegram Alerts (PPPoE + Static IP + Mass Outage)
+router.get('/alerts/customer-offline/overview', async (_req, res) => {
+  try {
+    const data = await getCustomerOfflineAlertOverview();
+    res.json(data);
+  } catch (err) {
+    console.error('Customer offline alert overview error:', err);
+    res.status(500).json({ error: 'Gagal memuat data alert pelanggan offline' });
+  }
+});
+
+router.put(
+  '/alerts/customer-offline/settings',
+  requirePermission('alerts:configure'),
+  async (req: AuthenticatedRequest, res) => {
+    try {
+      const b = req.body || {};
+      const updated = await updateCustomerOfflineAlertSettings({
+        enabled: b.enabled !== undefined ? Boolean(b.enabled) : undefined,
+        channel_id: b.channel_id !== undefined ? (b.channel_id ? Number(b.channel_id) : null) : undefined,
+        monitor_pppoe: b.monitor_pppoe !== undefined ? Boolean(b.monitor_pppoe) : undefined,
+        monitor_static_ip: b.monitor_static_ip !== undefined ? Boolean(b.monitor_static_ip) : undefined,
+        notify_recovery: b.notify_recovery !== undefined ? Boolean(b.notify_recovery) : undefined,
+        ignore_isolated: b.ignore_isolated !== undefined ? Boolean(b.ignore_isolated) : undefined,
+        auto_sync_mikrotik: b.auto_sync_mikrotik !== undefined ? Boolean(b.auto_sync_mikrotik) : undefined,
+        grace_period_minutes:
+          b.grace_period_minutes !== undefined && Number.isFinite(Number(b.grace_period_minutes))
+            ? Number(b.grace_period_minutes)
+            : undefined,
+        cooldown_minutes:
+          b.cooldown_minutes !== undefined && Number.isFinite(Number(b.cooldown_minutes))
+            ? Number(b.cooldown_minutes)
+            : undefined,
+        mass_outage_threshold:
+          b.mass_outage_threshold !== undefined && Number.isFinite(Number(b.mass_outage_threshold))
+            ? Number(b.mass_outage_threshold)
+            : undefined,
+        check_interval_seconds:
+          b.check_interval_seconds !== undefined && Number.isFinite(Number(b.check_interval_seconds))
+            ? Number(b.check_interval_seconds)
+            : undefined,
+      });
+      await writeAuditLog(
+        req,
+        'UPDATE_OFFLINE_ALERT_SETTINGS',
+        'customer_offline_alert_settings',
+        1,
+        `enabled=${updated.enabled}, pppoe=${updated.monitor_pppoe}, static=${updated.monitor_static_ip}, grace=${updated.grace_period_minutes}m, mass=${updated.mass_outage_threshold}`
+      );
+      res.json(updated);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Gagal menyimpan pengaturan alert pelanggan offline';
+      res.status(400).json({ error: msg });
+    }
+  }
+);
+
+router.post(
+  '/alerts/customer-offline/test',
+  requirePermission('alerts:configure'),
+  async (req: AuthenticatedRequest, res) => {
+    try {
+      const rawChannelId = req.body?.channel_id;
+      const channelId =
+        rawChannelId !== undefined && rawChannelId !== null && rawChannelId !== ''
+          ? Number(rawChannelId)
+          : null;
+      const result = await sendCustomerOfflineTestTelegram(
+        channelId && Number.isFinite(channelId) && channelId > 0 ? channelId : null
+      );
+      if (result.sentCount === 0) {
+        res.status(400).json({
+          error:
+            result.errors[0] ||
+            'Tidak ada channel Telegram aktif. Tambahkan channel Telegram di tab Telegram & SMTP terlebih dahulu.',
+        });
+        return;
+      }
+      await writeAuditLog(
+        req,
+        'TEST_OFFLINE_ALERT_TELEGRAM',
+        'customer_offline_alert_settings',
+        1,
+        `Sent test message to ${result.sentCount} Telegram channel(s)`
+      );
+      res.json({ ok: true, sentCount: result.sentCount, errors: result.errors });
+    } catch (err) {
+      console.error('Test offline alert telegram error:', err);
+      res.status(500).json({ error: 'Gagal mengirim pesan tes Telegram' });
+    }
+  }
+);
+
+router.post(
+  '/alerts/customer-offline/run-now',
+  requirePermission('alerts:configure'),
+  async (req: AuthenticatedRequest, res) => {
+    try {
+      const result = await runCustomerOfflineAlertTick(true);
+      await writeAuditLog(
+        req,
+        'RUN_OFFLINE_ALERT_CHECK',
+        'customer_offline_alert_settings',
+        1,
+        result
+          ? `checked=${result.checkedCount}, offlineSent=${result.offlineAlertsSent}, recoverySent=${result.recoveryAlertsSent}, mass=${result.massOutageTriggered}`
+          : 'skipped (in flight)'
+      );
+      if (!result) {
+        res.json({ ok: true, skipped: true, message: 'Pengecekan sedang berjalan, coba beberapa detik lagi.' });
+        return;
+      }
+      res.json({ ok: true, result });
+    } catch (err) {
+      console.error('Manual offline alert check error:', err);
+      res.status(500).json({ error: 'Gagal menjalankan pengecekan pelanggan offline' });
+    }
+  }
+);
 
 export default router;

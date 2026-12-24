@@ -1641,7 +1641,7 @@ function normalizeIpOnly(raw: string): string {
   return trimmed.split('/')[0].trim();
 }
 
-async function syncCustomersMikrotikStatus(options: {
+export async function syncCustomersMikrotikStatus(options: {
   branchId?: number;
   onlyServiceType?: 'pppoe' | 'hotspot' | 'static_ip';
 }): Promise<BranchMikrotikSyncResult> {

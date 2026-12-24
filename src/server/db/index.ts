@@ -264,6 +264,11 @@ class NetWatchDatabase {
         const hotspotOrientationSql = fs.readFileSync(hotspotOrientationPath, 'utf8');
         await this.pgPool.query(hotspotOrientationSql);
       }
+      const offlineAlertPath = path.resolve(process.cwd(), 'db/migrations/016_customer_offline_telegram.sql');
+      if (fs.existsSync(offlineAlertPath)) {
+        const offlineAlertSql = fs.readFileSync(offlineAlertPath, 'utf8');
+        await this.pgPool.query(offlineAlertSql);
+      }
     } else if (this.sqliteDb) {
       this.sqliteDb.exec(`
         CREATE TABLE IF NOT EXISTS users (

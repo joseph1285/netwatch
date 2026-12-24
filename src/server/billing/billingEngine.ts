@@ -14,6 +14,7 @@ import {
   renderWaTemplate,
 } from './whatsappGateway.ts';
 import { runGenieAcsAutoSyncTick } from './genieacsClient.ts';
+import { runCustomerOfflineAlertTick } from './customerOfflineNotifier.ts';
 
 let billingIo: SocketIOServer | null = null;
 let billingWorkerStarted = false;
@@ -1561,4 +1562,10 @@ export function startBillingWorkers(io: SocketIOServer): void {
       if (updated && billingIo) billingIo.emit('static_ip:updated', { at: new Date().toISOString() });
     });
   }, staticSyncSec * 1000);
+
+  // Customer offline Telegram alerts (PPPoE + IP Static + mass outage detector)
+  // Ticker runs every 15s; the function itself enforces check_interval_seconds & in-flight lock.
+  setInterval(() => {
+    void runCustomerOfflineAlertTick();
+  }, 15000);
 }

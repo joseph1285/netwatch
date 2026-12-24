@@ -17,6 +17,7 @@ import {
   Tabs,
   useToast,
 } from './ui';
+import { CustomerOfflineAlertTab } from './CustomerOfflineAlertTab';
 
 interface AlertRecord {
   id: number;
@@ -69,7 +70,7 @@ interface NotificationLogRecord {
 export function AlertsView() {
   const queryClient = useQueryClient();
   const { toast } = useToast();
-  const [tab, setTab] = useState<'alerts' | 'rules' | 'channels'>('alerts');
+  const [tab, setTab] = useState<'alerts' | 'rules' | 'channels' | 'offline'>('alerts');
   const [statusFilter, setStatusFilter] = useState('all');
   const [severityFilter, setSeverityFilter] = useState('all');
   const [search, setSearch] = useState('');
@@ -229,11 +230,12 @@ export function AlertsView() {
         </div>
         <Tabs
           value={tab}
-          onChange={(v) => setTab(v as 'alerts' | 'rules' | 'channels')}
+          onChange={(v) => setTab(v as 'alerts' | 'rules' | 'channels' | 'offline')}
           items={[
             { id: 'alerts', label: 'Alerts & Riwayat', count: activeCount },
             { id: 'rules', label: 'Aturan Threshold', count: rules.length },
             { id: 'channels', label: 'Telegram & SMTP', count: channels.length },
+            { id: 'offline', label: 'Pelanggan Offline' },
           ]}
         />
       </div>
@@ -482,6 +484,13 @@ export function AlertsView() {
             )}
           </Panel>
         </div>
+      )}
+
+      {tab === 'offline' && (
+        <CustomerOfflineAlertTab
+          channels={channels}
+          onOpenChannelsTab={() => setTab('channels')}
+        />
       )}
 
       <Modal
