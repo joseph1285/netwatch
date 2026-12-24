@@ -71,6 +71,7 @@ import { BillingSettingsSuiteView } from './components/billing/BillingSettingsSu
 import { FiberInfraView } from './components/billing/FiberInfraView';
 import { FiberMapView } from './components/billing/FiberMapView';
 import { GenieAcsView } from './components/billing/GenieAcsView';
+import { OltHisfocusView } from './components/billing/OltHisfocusView';
 import { HotspotDashboardView } from './components/billing/hotspot/HotspotDashboardView';
 import { HotspotProfilesView } from './components/billing/hotspot/HotspotProfilesView';
 import { HotspotUsersView } from './components/billing/hotspot/HotspotUsersView';
@@ -136,6 +137,7 @@ const KHALIFA_BILLING_MENUS: BillingMenuItem[] = [
       { id: 'billing-fiber-odc', label: 'ODC & ODP Fiber', icon: Network },
       { id: 'billing-fiber-map', label: 'Peta Jaringan Satelit', icon: MapPin },
       { id: 'billing-genieacs', label: 'GenieACS / ONT', icon: Wifi },
+      { id: 'billing-olt', label: 'OLT HiSFocus', icon: Radio },
     ],
   },
   {
@@ -231,6 +233,7 @@ const NAV_BREADCRUMBS: Record<NavSection, { group: string; label: string }> = {
   'billing-fiber-odc': { group: 'Pelanggan & Paket', label: 'ODC & ODP Fiber' },
   'billing-fiber-map': { group: 'Pelanggan & Paket', label: 'Peta Jaringan Satelit' },
   'billing-genieacs': { group: 'Pelanggan & Paket', label: 'GenieACS / ONT' },
+  'billing-olt': { group: 'Pelanggan & Paket', label: 'OLT HiSFocus' },
   'billing-invoices': { group: 'Billing & ISP', label: 'Invoice' },
   'billing-payments': { group: 'Pembayaran & Keuangan', label: 'Pembayaran' },
   'billing-finance': { group: 'Pembayaran & Keuangan', label: 'Keuangan & Laporan' },
@@ -885,6 +888,7 @@ function NetWatchWorkspace() {
             {activeNav === 'billing-fiber-odc' && <FiberInfraView />}
             {activeNav === 'billing-fiber-map' && <FiberMapView />}
             {activeNav === 'billing-genieacs' && <GenieAcsView />}
+            {activeNav === 'billing-olt' && <OltHisfocusView />}
             {activeNav === 'billing-invoices' && <InvoicesView />}
             {activeNav === 'billing-payments' && <PaymentsFinanceView mode="payments" />}
             {activeNav === 'billing-finance' && <PaymentsFinanceView mode="finance" />}

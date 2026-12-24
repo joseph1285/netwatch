@@ -78,6 +78,7 @@ interface OverviewResponse {
     totalUsers: number;
     onlineUsers: number;
     offlineUsers: number;
+    lastSyncedAt?: string | null;
     customers: Array<{
       id: number;
       customer_code: string;
@@ -300,7 +301,7 @@ export function DashboardView() {
   } = useQuery({
     queryKey: ['overview', timeRange],
     queryFn: () => apiFetch<OverviewResponse>(`/api/monitoring/overview?range=${timeRange}`),
-    refetchInterval: 15000,
+    refetchInterval: 10000,
   });
 
   const { data: billingSummary } = useQuery({
@@ -480,8 +481,16 @@ export function DashboardView() {
                     {offlineStatic} Offline · Total {totalStatic}
                   </span>
                 </div>
-                <p className="text-xs text-[#766B83] dark:text-[#9D8FB5] mt-0.5">
-                  Status koneksi pelanggan IP Static berdasarkan ARP, DHCP lease, dan ping router MikroTik
+                <p className="text-xs text-[#766B83] dark:text-[#9D8FB5] mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                  <span>Status koneksi pelanggan IP Static berdasarkan ARP, DHCP lease, dan ping router MikroTik</span>
+                  <span aria-hidden="true">·</span>
+                  <span className="inline-flex items-center gap-1 font-mono text-[11px] text-[#7E22CE] dark:text-[#C084FC]">
+                    <Clock className="h-3 w-3" />
+                    Auto-sinkron aktif
+                    {sip?.lastSyncedAt
+                      ? ` (${new Date(sip.lastSyncedAt).toLocaleTimeString('id-ID', { hour12: false })})`
+                      : ''}
+                  </span>
                 </p>
               </div>
 

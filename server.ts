@@ -25,6 +25,7 @@ import billingAdminRoutes from './src/server/routes/billingAdmin.ts';
 import systemUpdateRoutes from './src/server/routes/systemUpdate.ts';
 import fiberRoutes, { fiberTileProxyRouter } from './src/server/routes/fiber.ts';
 import genieacsRoutes from './src/server/routes/genieacs.ts';
+import oltHisfocusRoutes from './src/server/routes/oltHisfocus.ts';
 import portalRoutes from './src/server/routes/portal.ts';
 import branchPortalRoutes from './src/server/routes/branchPortal.ts';
 import billingBranchesRoutes from './src/server/routes/billingBranches.ts';
@@ -121,6 +122,7 @@ async function bootstrap(): Promise<void> {
   app.use('/api', wrapRouterAsync(systemUpdateRoutes));
   app.use('/api', wrapRouterAsync(fiberRoutes));
   app.use('/api', wrapRouterAsync(genieacsRoutes));
+  app.use('/api', wrapRouterAsync(oltHisfocusRoutes));
   app.use('/api', wrapRouterAsync(billingHotspotRoutes));
   app.use('/api', wrapRouterAsync(dashboardWidgetsRoutes));
   app.use(wrapRouterAsync(hotspotPublicRouter));

@@ -8,7 +8,10 @@ import {
   listMikrotikMonitorRouters,
   type TrafficWindowKey,
 } from '../collectors/mikrotikInterfaceMonitor.ts';
-import { syncStaticIpCustomersMikrotikStatus } from '../billing/mikrotikBillingAdapter.ts';
+import {
+  getLastStaticIpSyncAt,
+  syncStaticIpCustomersMikrotikStatus,
+} from '../billing/mikrotikBillingAdapter.ts';
 
 const router = Router();
 router.use(requireAuth);
@@ -220,6 +223,7 @@ router.get('/monitoring/overview', async (req, res) => {
       totalUsers: number;
       onlineUsers: number;
       offlineUsers: number;
+      lastSyncedAt: string | null;
       customers: Array<{
         id: number;
         customer_code: string;
@@ -231,7 +235,7 @@ router.get('/monitoring/overview', async (req, res) => {
         last_online_at: string | null;
         router_name: string;
       }>;
-    } = { totalUsers: 0, onlineUsers: 0, offlineUsers: 0, customers: [] };
+    } = { totalUsers: 0, onlineUsers: 0, offlineUsers: 0, lastSyncedAt: getLastStaticIpSyncAt(), customers: [] };
 
     try {
       const staticRows = await db.query<{
@@ -265,6 +269,7 @@ router.get('/monitoring/overview', async (req, res) => {
         totalUsers: staticRows.length,
         onlineUsers: staticRows.filter((r) => r.connection_status === 'online').length,
         offlineUsers: staticRows.filter((r) => r.connection_status !== 'online').length,
+        lastSyncedAt: getLastStaticIpSyncAt(),
         customers: staticRows,
       };
     } catch {

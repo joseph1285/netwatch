@@ -1891,7 +1891,38 @@ export async function syncBranchCustomersMikrotikStatus(branchId: number): Promi
   return syncCustomersMikrotikStatus({ branchId });
 }
 
-export async function syncStaticIpCustomersMikrotikStatus(): Promise<BranchMikrotikSyncResult> {
-  return syncCustomersMikrotikStatus({ onlyServiceType: 'static_ip' });
+let lastStaticIpSyncAt: string | null = null;
+let staticIpAutoSyncInFlight = false;
+
+export function getLastStaticIpSyncAt(): string | null {
+  return lastStaticIpSyncAt;
 }
 
+export async function syncStaticIpCustomersMikrotikStatus(): Promise<BranchMikrotikSyncResult> {
+  const res = await syncCustomersMikrotikStatus({ onlyServiceType: 'static_ip' });
+  lastStaticIpSyncAt = res.syncedAt;
+  return res;
+}
+
+export async function runStaticIpAutoSyncTick(): Promise<boolean> {
+  if (staticIpAutoSyncInFlight) return false;
+  staticIpAutoSyncInFlight = true;
+  try {
+    const countRow = await db.queryOne<{ cnt: number }>(
+      `SELECT COUNT(*) as cnt
+       FROM customers c
+       JOIN customer_services cs ON cs.customer_id = c.id AND cs.is_active = 1
+       WHERE c.is_deleted = 0 AND cs.service_type = 'static_ip'`
+    );
+    if (!countRow || Number(countRow.cnt || 0) === 0) {
+      return false;
+    }
+    await syncStaticIpCustomersMikrotikStatus();
+    return true;
+  } catch (err) {
+    console.error('[Static IP Auto-Sync] Error:', err instanceof Error ? err.message : err);
+    return false;
+  } finally {
+    staticIpAutoSyncInFlight = false;
+  }
+}

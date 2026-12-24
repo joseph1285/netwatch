@@ -264,6 +264,11 @@ class NetWatchDatabase {
         const hotspotOrientationSql = fs.readFileSync(hotspotOrientationPath, 'utf8');
         await this.pgPool.query(hotspotOrientationSql);
       }
+      const oltHisfocusPath = path.resolve(process.cwd(), 'db/migrations/016_olt_hisfocus.sql');
+      if (fs.existsSync(oltHisfocusPath)) {
+        const oltHisfocusSql = fs.readFileSync(oltHisfocusPath, 'utf8');
+        await this.pgPool.query(oltHisfocusSql);
+      }
     } else if (this.sqliteDb) {
       this.sqliteDb.exec(`
         CREATE TABLE IF NOT EXISTS users (

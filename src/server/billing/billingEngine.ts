@@ -1,6 +1,10 @@
 import type { Server as SocketIOServer } from 'socket.io';
 import { db } from '../db/index.ts';
-import { executeMikrotikIsolation, getDefaultActiveRouter } from './mikrotikBillingAdapter.ts';
+import {
+  executeMikrotikIsolation,
+  getDefaultActiveRouter,
+  runStaticIpAutoSyncTick,
+} from './mikrotikBillingAdapter.ts';
 import { syncCustomerToRadius } from './radiusAdapter.ts';
 import {
   dispatchViaAdapter,
@@ -10,6 +14,7 @@ import {
   renderWaTemplate,
 } from './whatsappGateway.ts';
 import { runGenieAcsAutoSyncTick } from './genieacsClient.ts';
+import { runOltAutoSyncTick } from './oltHisfocusClient.ts';
 
 let billingIo: SocketIOServer | null = null;
 let billingWorkerStarted = false;
@@ -1525,6 +1530,9 @@ async function runScheduledBillingAndIsolirTick(): Promise<void> {
 
     // 3. Scheduled GenieACS Auto-Sync (respects auto_sync_enabled & sync_interval_minutes)
     void runGenieAcsAutoSyncTick();
+
+    // 4. Scheduled OLT HiSFocus Auto-Sync (respects auto_sync_enabled & sync_interval_minutes)
+    void runOltAutoSyncTick();
   } catch (err) {
     console.error('[Billing Scheduler] Error:', err);
   }
@@ -1544,4 +1552,17 @@ export function startBillingWorkers(io: SocketIOServer): void {
   setInterval(() => {
     void runScheduledBillingAndIsolirTick();
   }, 60000);
+
+  // Static IP MikroTik status auto-sync (default every 20s, min 10s)
+  const staticSyncSec = Math.max(10, Number(process.env.STATIC_IP_SYNC_INTERVAL_SEC || 20));
+  setTimeout(() => {
+    void runStaticIpAutoSyncTick().then((updated) => {
+      if (updated && billingIo) billingIo.emit('static_ip:updated', { at: new Date().toISOString() });
+    });
+  }, 5000);
+  setInterval(() => {
+    void runStaticIpAutoSyncTick().then((updated) => {
+      if (updated && billingIo) billingIo.emit('static_ip:updated', { at: new Date().toISOString() });
+    });
+  }, staticSyncSec * 1000);
 }
