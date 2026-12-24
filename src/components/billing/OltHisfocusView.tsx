@@ -6,8 +6,12 @@ import {
   Cable,
   CheckCircle2,
   ClipboardPaste,
+  ExternalLink,
+  Globe,
   History,
   Link2,
+  Maximize2,
+  Minimize2,
   Plus,
   Radio,
   RefreshCw,
@@ -211,6 +215,22 @@ function getRxQualityStyle(q: OltOnu['rx_quality']): { label: string; badgeClass
   }
 }
 
+function getSafeHttpUrl(raw: string, base?: string): string | null {
+  const trimmed = String(raw || '').trim();
+  if (!trimmed) return null;
+  try {
+    const parsed = /^https?:\/\//i.test(trimmed)
+      ? new URL(trimmed)
+      : base
+        ? new URL(trimmed, base.endsWith('/') ? base : `${base}/`)
+        : new URL(trimmed);
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
+    return parsed.toString();
+  } catch {
+    return null;
+  }
+}
+
 export function OltHisfocusView() {
   const { toast } = useToast();
   const queryClient = useQueryClient();
@@ -237,6 +257,11 @@ export function OltHisfocusView() {
   const [importHtml, setImportHtml] = useState('');
 
   const [showLogsModal, setShowLogsModal] = useState(false);
+
+  const [activeTab, setActiveTab] = useState<'data' | 'webview'>('data');
+  const [webViewTarget, setWebViewTarget] = useState<string>('base');
+  const [webViewKey, setWebViewKey] = useState(0);
+  const [webViewExpanded, setWebViewExpanded] = useState(false);
 
   const [matchTarget, setMatchTarget] = useState<OltOnu | null>(null);
   const [customerSearch, setCustomerSearch] = useState('');
@@ -497,6 +522,36 @@ export function OltHisfocusView() {
   const ponPorts = onusData?.ponPorts || [];
   const items = onusData?.items || [];
 
+  const webViewOptions = useMemo(() => {
+    if (!activeOlt) return [] as Array<{ value: string; label: string; url: string }>;
+    const opts: Array<{ value: string; label: string; url: string }> = [];
+    const baseSafe = getSafeHttpUrl(activeOlt.base_url);
+    if (baseSafe) {
+      opts.push({ value: 'base', label: `Halaman Utama (${baseSafe})`, url: baseSafe });
+    }
+    const extraLines = String(activeOlt.pon_list_url || '')
+      .split(/[\n,]+/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+    extraLines.forEach((line, idx) => {
+      const resolved = getSafeHttpUrl(line, activeOlt.base_url);
+      if (resolved && !opts.some((o) => o.url === resolved)) {
+        opts.push({ value: `pon-${idx}`, label: `PON / List #${idx + 1} (${line})`, url: resolved });
+      }
+    });
+    return opts;
+  }, [activeOlt]);
+
+  const activeWebViewUrl = useMemo(() => {
+    const found = webViewOptions.find((o) => o.value === webViewTarget);
+    return found?.url || webViewOptions[0]?.url || null;
+  }, [webViewOptions, webViewTarget]);
+
+  const isMixedContentBlocked =
+    typeof window !== 'undefined' &&
+    window.location.protocol === 'https:' &&
+    Boolean(activeWebViewUrl?.startsWith('http://'));
+
   return (
     <div className="space-y-5">
       {/* Header Toolbar */}
@@ -588,11 +643,21 @@ export function OltHisfocusView() {
         </div>
 
         {activeOlt?.last_error && (
-          <div className="mt-3 rounded-xl border border-rose-200 dark:border-rose-900/50 bg-rose-50 dark:bg-rose-950/30 px-3.5 py-2.5 text-xs text-rose-700 dark:text-rose-300 flex items-start gap-2">
-            <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5" />
-            <div className="min-w-0 break-words">
-              <span className="font-semibold">Error sinkronisasi terakhir:</span> {activeOlt.last_error}
+          <div className="mt-3 rounded-xl border border-rose-200 dark:border-rose-900/50 bg-rose-50 dark:bg-rose-950/30 px-3.5 py-2.5 text-xs text-rose-700 dark:text-rose-300 flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-start gap-2 min-w-0 flex-1">
+              <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5" />
+              <div className="min-w-0 break-words">
+                <span className="font-semibold">Error sinkronisasi terakhir:</span> {activeOlt.last_error}
+              </div>
             </div>
+            <Button
+              variant="secondary"
+              size="sm"
+              onClick={() => setActiveTab('webview')}
+            >
+              <Globe className="h-3.5 w-3.5" />
+              Buka Web Remote
+            </Button>
           </div>
         )}
       </Panel>
@@ -617,6 +682,146 @@ export function OltHisfocusView() {
         </Panel>
       ) : (
         <>
+          {/* Hybrid Mode Switcher */}
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="inline-flex items-center gap-1 rounded-xl border border-[#E9E2F0] dark:border-[#2B223D] bg-white dark:bg-[#181226] p-1">
+              <button
+                type="button"
+                onClick={() => setActiveTab('data')}
+                className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold rounded-lg transition-all cursor-pointer ${
+                  activeTab === 'data'
+                    ? 'bg-[#9333EA] text-white shadow-sm'
+                    : 'text-[#766B83] dark:text-[#9D8FB5] hover:text-[#241B32] dark:hover:text-white'
+                }`}
+              >
+                <Radio className="h-3.5 w-3.5" />
+                Data ONU &amp; Redaman
+              </button>
+              <button
+                type="button"
+                onClick={() => setActiveTab('webview')}
+                className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold rounded-lg transition-all cursor-pointer ${
+                  activeTab === 'webview'
+                    ? 'bg-[#9333EA] text-white shadow-sm'
+                    : 'text-[#766B83] dark:text-[#9D8FB5] hover:text-[#241B32] dark:hover:text-white'
+                }`}
+              >
+                <Globe className="h-3.5 w-3.5" />
+                Web Remote (WebView)
+              </button>
+            </div>
+            {activeWebViewUrl && (
+              <a
+                href={activeWebViewUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1.5 text-xs font-medium text-[#7E22CE] dark:text-[#C084FC] hover:underline"
+              >
+                <ExternalLink className="h-3.5 w-3.5" />
+                Buka {activeOlt.base_url} di Tab Baru
+              </a>
+            )}
+          </div>
+
+          {activeTab === 'webview' ? (
+            <Panel className="overflow-hidden">
+              <div className="px-4 py-3 border-b border-[#E9E2F0] dark:border-[#2B223D] bg-[#FAF8FC] dark:bg-[#140F20] flex flex-wrap items-center justify-between gap-2.5">
+                <div className="flex flex-wrap items-center gap-2 min-w-0 flex-1">
+                  <Select
+                    value={webViewOptions.some((o) => o.value === webViewTarget) ? webViewTarget : 'base'}
+                    onChange={(e) => {
+                      setWebViewTarget(e.target.value);
+                      setWebViewKey((k) => k + 1);
+                    }}
+                    className="w-auto max-w-full min-w-[220px] py-1.5 text-xs font-mono"
+                  >
+                    {webViewOptions.map((opt) => (
+                      <option key={opt.value} value={opt.value}>
+                        {opt.label}
+                      </option>
+                    ))}
+                  </Select>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-2">
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    onClick={() => setWebViewKey((k) => k + 1)}
+                    disabled={!activeWebViewUrl}
+                  >
+                    <RefreshCw className="h-3.5 w-3.5" />
+                    Muat Ulang
+                  </Button>
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    onClick={() => setWebViewExpanded((prev) => !prev)}
+                  >
+                    {webViewExpanded ? (
+                      <>
+                        <Minimize2 className="h-3.5 w-3.5" />
+                        Tinggi Normal
+                      </>
+                    ) : (
+                      <>
+                        <Maximize2 className="h-3.5 w-3.5" />
+                        Perluas Layar
+                      </>
+                    )}
+                  </Button>
+                  {activeWebViewUrl && (
+                    <a
+                      href={activeWebViewUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center justify-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-xl bg-[#9333EA] text-white hover:bg-[#7E22CE] transition-colors whitespace-nowrap"
+                    >
+                      <ExternalLink className="h-3.5 w-3.5" />
+                      Tab Baru
+                    </a>
+                  )}
+                </div>
+              </div>
+
+              {isMixedContentBlocked && (
+                <div className="px-4 py-2.5 border-b border-amber-200 dark:border-amber-900/50 bg-amber-50 dark:bg-amber-950/30 text-xs text-amber-800 dark:text-amber-300 flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-start gap-2 min-w-0 flex-1">
+                    <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5" />
+                    <span>
+                      Browser memblokir tampilan <strong>HTTP</strong> di dalam halaman <strong>HTTPS</strong>. Gunakan
+                      NetWatch lewat alamat HTTP jaringan lokal (mis. <code>http://192.168.x.x:2999</code>) atau klik{' '}
+                      <strong>Tab Baru</strong>.
+                    </span>
+                  </div>
+                </div>
+              )}
+
+              <div className="px-4 py-2 border-b border-[#E9E2F0] dark:border-[#2B223D] bg-white dark:bg-[#181226] text-[11px] text-[#766B83] dark:text-[#9D8FB5]">
+                Mode Web Remote langsung terhubung dari browser Anda ke jaringan lokal OLT. Jika tampilan kosong atau
+                login ditolak oleh firmware OLT (<code>X-Frame-Options</code>), klik <strong>Tab Baru</strong> di kanan
+                atas.
+              </div>
+
+              {activeWebViewUrl ? (
+                <iframe
+                  key={`${activeOlt.id}-${webViewKey}-${activeWebViewUrl}`}
+                  src={activeWebViewUrl}
+                  title={`Web Remote ${activeOlt.name}`}
+                  referrerPolicy="no-referrer"
+                  sandbox="allow-forms allow-scripts allow-same-origin allow-popups"
+                  className={`w-full bg-white border-0 transition-all ${
+                    webViewExpanded ? 'h-[85vh] min-h-[720px]' : 'h-[68vh] min-h-[540px]'
+                  }`}
+                />
+              ) : (
+                <div className="p-8 text-center text-xs text-[#766B83]">
+                  URL web remote OLT tidak valid. Periksa kembali di menu <strong>Konfigurasi</strong>.
+                </div>
+              )}
+            </Panel>
+          ) : (
+          <>
           {/* KPI Summary */}
           <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
             <StatCard
@@ -762,11 +967,19 @@ export function OltHisfocusView() {
                       : 'Coba ubah filter PON, status, atau kata kunci pencarian.'
                   }
                   action={
-                    summary.total === 0 && canManage ? (
-                      <Button variant="secondary" size="sm" onClick={() => setShowImportModal(true)}>
-                        <ClipboardPaste className="h-3.5 w-3.5" />
-                        Import Tabel HTML HiSFocus
-                      </Button>
+                    summary.total === 0 ? (
+                      <div className="flex flex-wrap items-center justify-center gap-2">
+                        <Button variant="primary" size="sm" onClick={() => setActiveTab('webview')}>
+                          <Globe className="h-3.5 w-3.5" />
+                          Buka Web Remote (WebView)
+                        </Button>
+                        {canManage && (
+                          <Button variant="secondary" size="sm" onClick={() => setShowImportModal(true)}>
+                            <ClipboardPaste className="h-3.5 w-3.5" />
+                            Import Tabel HTML HiSFocus
+                          </Button>
+                        )}
+                      </div>
                     ) : undefined
                   }
                 />
@@ -919,6 +1132,8 @@ export function OltHisfocusView() {
               </>
             )}
           </Panel>
+          </>
+          )}
         </>
       )}
 
