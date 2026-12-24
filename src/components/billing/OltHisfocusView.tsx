@@ -258,7 +258,7 @@ export function OltHisfocusView() {
 
   const [showLogsModal, setShowLogsModal] = useState(false);
 
-  const [activeTab, setActiveTab] = useState<'data' | 'webview'>('data');
+  const [activeTab, setActiveTab] = useState<'data' | 'webview'>('webview');
   const [webViewTarget, setWebViewTarget] = useState<string>('base');
   const [webViewKey, setWebViewKey] = useState(0);
   const [webViewExpanded, setWebViewExpanded] = useState(false);
@@ -288,6 +288,11 @@ export function OltHisfocusView() {
     () => olts.find((o) => o.id === selectedOltId) || null,
     [olts, selectedOltId]
   );
+
+  useEffect(() => {
+    if (!activeOlt) return;
+    setActiveTab(activeOlt.total_onus > 0 ? 'data' : 'webview');
+  }, [activeOlt?.id]);
 
   const { data: onusData, isLoading: loadingOnus, refetch: refetchOnus, isFetching: fetchingOnus } = useQuery({
     queryKey: ['billing-olt-onus', selectedOltId, ponFilter, statusFilter, qualityFilter, matchFilter, search],
@@ -808,8 +813,8 @@ export function OltHisfocusView() {
                   key={`${activeOlt.id}-${webViewKey}-${activeWebViewUrl}`}
                   src={activeWebViewUrl}
                   title={`Web Remote ${activeOlt.name}`}
-                  referrerPolicy="no-referrer"
-                  sandbox="allow-forms allow-scripts allow-same-origin allow-popups"
+                  referrerPolicy="strict-origin-when-cross-origin"
+                  sandbox="allow-forms allow-scripts allow-same-origin allow-popups allow-modals allow-downloads"
                   className={`w-full bg-white border-0 transition-all ${
                     webViewExpanded ? 'h-[85vh] min-h-[720px]' : 'h-[68vh] min-h-[540px]'
                   }`}
