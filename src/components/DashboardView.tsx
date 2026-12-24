@@ -147,16 +147,17 @@ const DEFAULT_NETWORK_WIDGETS: DashboardWidgetConfigItem[] = [
   { id: 'kpiCustomers', title: 'KPI: Total Pelanggan', group: 'KPI Utama', visible: true, order: 0, size: 'sm', allowedSizes: ['sm', 'md'] },
   { id: 'kpiPppoeActive', title: 'KPI: PPPoE Aktif', group: 'KPI Utama', visible: true, order: 1, size: 'sm', allowedSizes: ['sm', 'md'] },
   { id: 'kpiPppoeOffline', title: 'KPI: PPPoE Offline', group: 'KPI Utama', visible: true, order: 2, size: 'sm', allowedSizes: ['sm', 'md'] },
-  { id: 'kpiMikrotikTotal', title: 'KPI: Total MikroTik', group: 'KPI Utama', visible: true, order: 3, size: 'sm', allowedSizes: ['sm', 'md'] },
-  { id: 'kpiStaticIpOnline', title: 'KPI: IP Static Online', group: 'KPI Utama', visible: false, order: 4, size: 'sm', allowedSizes: ['sm', 'md'] },
-  { id: 'staticIpOverview', title: 'Ringkasan Pelanggan IP Static (MikroTik)', group: 'Perangkat & Latensi', visible: true, order: 5, size: 'full', allowedSizes: ['md', 'lg', 'full'] },
-  { id: 'hotspotActiveOverview', title: 'User Hotspot Aktif (MikroTik)', group: 'Perangkat & Latensi', visible: true, order: 6, size: 'full', allowedSizes: ['md', 'lg', 'full'] },
-  { id: 'mikrotikInterfaceTraffic', title: 'Monitor Trafik Interface MikroTik (ether1–ether10)', group: 'Grafik Jaringan', visible: true, order: 7, size: 'full', allowedSizes: ['md', 'lg', 'full'] },
-  { id: 'networkHealthOverview', title: 'Status Perangkat Jaringan', group: 'Perangkat & Latensi', visible: true, order: 8, size: 'full', allowedSizes: ['md', 'lg', 'full'] },
-  { id: 'externalLatency', title: 'Latensi DNS & Platform Populer', group: 'Perangkat & Latensi', visible: true, order: 9, size: 'full', allowedSizes: ['md', 'lg', 'full'] },
-  { id: 'serverPerformance', title: 'Performa Server Linux', group: 'Ringkasan Sistem', visible: true, order: 10, size: 'md', allowedSizes: ['md', 'full'] },
-  { id: 'alertSummary', title: 'Ringkasan Alert Aktif', group: 'Ringkasan Sistem', visible: true, order: 11, size: 'md', allowedSizes: ['md', 'full'] },
-  { id: 'quickAccess', title: 'Akses Cepat Operasional', group: 'Panel Operasional', visible: false, order: 12, size: 'full', allowedSizes: ['md', 'lg', 'full'] },
+  { id: 'kpiHotspotActive', title: 'KPI: Hotspot Aktif', group: 'KPI Utama', visible: true, order: 3, size: 'sm', allowedSizes: ['sm', 'md'] },
+  { id: 'kpiMikrotikTotal', title: 'KPI: Total MikroTik', group: 'KPI Utama', visible: true, order: 4, size: 'sm', allowedSizes: ['sm', 'md'] },
+  { id: 'kpiStaticIpOnline', title: 'KPI: IP Static Online', group: 'KPI Utama', visible: false, order: 5, size: 'sm', allowedSizes: ['sm', 'md'] },
+  { id: 'staticIpOverview', title: 'Ringkasan Pelanggan IP Static (MikroTik)', group: 'Perangkat & Latensi', visible: true, order: 6, size: 'full', allowedSizes: ['md', 'lg', 'full'] },
+  { id: 'hotspotActiveOverview', title: 'User Hotspot Aktif (MikroTik)', group: 'Perangkat & Latensi', visible: true, order: 7, size: 'full', allowedSizes: ['md', 'lg', 'full'] },
+  { id: 'mikrotikInterfaceTraffic', title: 'Monitor Trafik Interface MikroTik (ether1–ether10)', group: 'Grafik Jaringan', visible: true, order: 8, size: 'full', allowedSizes: ['md', 'lg', 'full'] },
+  { id: 'networkHealthOverview', title: 'Status Perangkat Jaringan', group: 'Perangkat & Latensi', visible: true, order: 9, size: 'full', allowedSizes: ['md', 'lg', 'full'] },
+  { id: 'externalLatency', title: 'Latensi DNS & Platform Populer', group: 'Perangkat & Latensi', visible: true, order: 10, size: 'full', allowedSizes: ['md', 'lg', 'full'] },
+  { id: 'serverPerformance', title: 'Performa Server Linux', group: 'Ringkasan Sistem', visible: true, order: 11, size: 'md', allowedSizes: ['md', 'full'] },
+  { id: 'alertSummary', title: 'Ringkasan Alert Aktif', group: 'Ringkasan Sistem', visible: true, order: 12, size: 'md', allowedSizes: ['md', 'full'] },
+  { id: 'quickAccess', title: 'Akses Cepat Operasional', group: 'Panel Operasional', visible: false, order: 13, size: 'full', allowedSizes: ['md', 'lg', 'full'] },
 ];
 
 const TIME_RANGES: Array<{ value: TimeRange; label: string }> = [
@@ -219,6 +220,8 @@ export function DashboardView() {
 
   const canReadBilling =
     user?.roles.includes('super_admin') || user?.permissions.includes('billing:read');
+  const canReadHotspot =
+    user?.roles.includes('super_admin') || user?.permissions.includes('hotspot:read');
 
   const { data: widgetData } = useQuery({
     queryKey: ['dashboard-widgets', 'network_overview'],
@@ -323,6 +326,36 @@ export function DashboardView() {
   });
 
   const externalLatencyEnabled = isWidgetVisible('externalLatency');
+  const kpiHotspotEnabled = isWidgetVisible('kpiHotspotActive');
+
+  const { data: hotspotRouters = [] } = useQuery({
+    queryKey: ['billing', 'routers'],
+    queryFn: () =>
+      apiFetch<Array<{ id: number; name: string; is_default: number | boolean }>>('/api/billing/routers'),
+    enabled: Boolean(canReadHotspot && kpiHotspotEnabled),
+  });
+
+  const kpiHotspotRouterId = useMemo(() => {
+    if (hotspotRouters.length === 0) return 0;
+    const savedId = (widgetData?.preferences?.hotspotActiveOverview as HotspotActiveWidgetPreference | undefined)
+      ?.routerId;
+    if (savedId && hotspotRouters.some((r) => r.id === savedId)) return savedId;
+    const def = hotspotRouters.find((r) => r.is_default) || hotspotRouters[0];
+    return def.id;
+  }, [hotspotRouters, widgetData?.preferences?.hotspotActiveOverview]);
+
+  const { data: hotspotActiveData } = useQuery({
+    queryKey: ['overview-hotspot-active', kpiHotspotRouterId],
+    queryFn: () =>
+      apiFetch<{
+        routerId: number;
+        routerName: string;
+        sessions: Array<unknown>;
+      }>(`/api/billing/hotspot/active?routerId=${kpiHotspotRouterId}`),
+    enabled: Boolean(canReadHotspot && kpiHotspotEnabled && kpiHotspotRouterId),
+    refetchInterval: 10000,
+    retry: 1,
+  });
 
   const {
     data: latencyData,
@@ -444,6 +477,21 @@ export function DashboardView() {
             icon={<WifiOff className="h-5 w-5" />}
             tone={(pp?.inactiveUsers ?? 0) > 0 ? 'warning' : 'neutral'}
             onClick={() => setActiveNav('pppoe')}
+          />
+        );
+      case 'kpiHotspotActive':
+        return (
+          <StatCard
+            title="Hotspot Aktif"
+            value={hotspotActiveData?.sessions?.length ?? 0}
+            subtitle={
+              hotspotActiveData?.routerName
+                ? `Router: ${hotspotActiveData.routerName}`
+                : 'Sesi user Hotspot online'
+            }
+            icon={<Activity className="h-5 w-5" />}
+            tone={(hotspotActiveData?.sessions?.length ?? 0) > 0 ? 'info' : 'neutral'}
+            onClick={() => setActiveNav('billing-hotspot-active')}
           />
         );
       case 'kpiMikrotikTotal':
