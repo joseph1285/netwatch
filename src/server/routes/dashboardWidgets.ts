@@ -22,12 +22,13 @@ const NETWORK_OVERVIEW_DEFAULTS: DashboardWidgetConfigItem[] = [
   { id: 'kpiMikrotikTotal', title: 'KPI: Total MikroTik', group: 'KPI Utama', visible: true, order: 3, size: 'sm', allowedSizes: ['sm', 'md'] },
   { id: 'kpiStaticIpOnline', title: 'KPI: IP Static Online', group: 'KPI Utama', visible: false, order: 4, size: 'sm', allowedSizes: ['sm', 'md'] },
   { id: 'staticIpOverview', title: 'Ringkasan Pelanggan IP Static (MikroTik)', group: 'Perangkat & Latensi', visible: true, order: 5, size: 'full', allowedSizes: ['md', 'lg', 'full'] },
-  { id: 'mikrotikInterfaceTraffic', title: 'Monitor Trafik Interface MikroTik (ether1–ether10)', group: 'Grafik Jaringan', visible: true, order: 6, size: 'full', allowedSizes: ['md', 'lg', 'full'] },
-  { id: 'networkHealthOverview', title: 'Status Perangkat Jaringan', group: 'Perangkat & Latensi', visible: true, order: 7, size: 'full', allowedSizes: ['md', 'lg', 'full'] },
-  { id: 'externalLatency', title: 'Latensi DNS & Platform Populer', group: 'Perangkat & Latensi', visible: true, order: 8, size: 'full', allowedSizes: ['md', 'lg', 'full'] },
-  { id: 'serverPerformance', title: 'Performa Server Linux', group: 'Ringkasan Sistem', visible: true, order: 9, size: 'md', allowedSizes: ['md', 'full'] },
-  { id: 'alertSummary', title: 'Ringkasan Alert Aktif', group: 'Ringkasan Sistem', visible: true, order: 10, size: 'md', allowedSizes: ['md', 'full'] },
-  { id: 'quickAccess', title: 'Akses Cepat Operasional', group: 'Panel Operasional', visible: false, order: 11, size: 'full', allowedSizes: ['md', 'lg', 'full'] },
+  { id: 'hotspotActiveOverview', title: 'User Hotspot Aktif (MikroTik)', group: 'Perangkat & Latensi', visible: true, order: 6, size: 'full', allowedSizes: ['md', 'lg', 'full'] },
+  { id: 'mikrotikInterfaceTraffic', title: 'Monitor Trafik Interface MikroTik (ether1–ether10)', group: 'Grafik Jaringan', visible: true, order: 7, size: 'full', allowedSizes: ['md', 'lg', 'full'] },
+  { id: 'networkHealthOverview', title: 'Status Perangkat Jaringan', group: 'Perangkat & Latensi', visible: true, order: 8, size: 'full', allowedSizes: ['md', 'lg', 'full'] },
+  { id: 'externalLatency', title: 'Latensi DNS & Platform Populer', group: 'Perangkat & Latensi', visible: true, order: 9, size: 'full', allowedSizes: ['md', 'lg', 'full'] },
+  { id: 'serverPerformance', title: 'Performa Server Linux', group: 'Ringkasan Sistem', visible: true, order: 10, size: 'md', allowedSizes: ['md', 'full'] },
+  { id: 'alertSummary', title: 'Ringkasan Alert Aktif', group: 'Ringkasan Sistem', visible: true, order: 11, size: 'md', allowedSizes: ['md', 'full'] },
+  { id: 'quickAccess', title: 'Akses Cepat Operasional', group: 'Panel Operasional', visible: false, order: 12, size: 'full', allowedSizes: ['md', 'lg', 'full'] },
 ];
 
 const BILLING_OVERVIEW_DEFAULTS: DashboardWidgetConfigItem[] = [
@@ -225,6 +226,9 @@ router.put('/dashboard/widgets/:dashboardKey/preferences', async (req: Authentic
   if (typeof patch.interfaceName === 'string') sanitizedPatch.interfaceName = patch.interfaceName.slice(0, 64);
   if (typeof patch.timeWindow === 'string' && ['1m', '5m', '15m', '1h'].includes(patch.timeWindow)) {
     sanitizedPatch.timeWindow = patch.timeWindow;
+  }
+  if (typeof patch.routerId === 'number' && Number.isFinite(patch.routerId) && patch.routerId > 0) {
+    sanitizedPatch.routerId = Math.floor(patch.routerId);
   }
 
   const nextPrefs = {
