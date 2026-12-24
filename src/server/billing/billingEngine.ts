@@ -14,7 +14,6 @@ import {
   renderWaTemplate,
 } from './whatsappGateway.ts';
 import { runGenieAcsAutoSyncTick } from './genieacsClient.ts';
-import { runOltAutoSyncTick } from './oltHisfocusClient.ts';
 
 let billingIo: SocketIOServer | null = null;
 let billingWorkerStarted = false;
@@ -1530,9 +1529,6 @@ async function runScheduledBillingAndIsolirTick(): Promise<void> {
 
     // 3. Scheduled GenieACS Auto-Sync (respects auto_sync_enabled & sync_interval_minutes)
     void runGenieAcsAutoSyncTick();
-
-    // 4. Scheduled OLT HiSFocus Auto-Sync (respects auto_sync_enabled & sync_interval_minutes)
-    void runOltAutoSyncTick();
   } catch (err) {
     console.error('[Billing Scheduler] Error:', err);
   }
