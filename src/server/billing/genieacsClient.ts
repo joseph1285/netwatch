@@ -72,7 +72,9 @@ export interface DeviceSummaryPayload {
   wifiSsid: string;
   rxPowerRaw: string;
   rxPowerDbm: number | null;
+  rxPowerPath?: string;
   txPowerDbm: number | null;
+  txPowerPath?: string;
   lastInform: string;
   treeRoot: 'InternetGatewayDevice' | 'Device';
   wifiInterfaces: WifiInterfaceSummary[];
@@ -240,12 +242,58 @@ function firstTr069Value(doc: Record<string, unknown>, paths: string[]): { value
 
 export function parseOpticalPowerDbm(rawValue: string): number | null {
   if (!rawValue) return null;
-  const cleaned = rawValue.replace(/dbm/gi, '').trim();
-  if (!cleaned || /^(n\/a|na|null|undefined|-+|--)$/i.test(cleaned)) return null;
-  const num = Number(cleaned);
+  const trimmed = String(rawValue).trim();
+  if (!trimmed || /^(n\/a|na|null|undefined|los|offline|disabled|unknown|-+|--)$/i.test(trimmed)) {
+    return null;
+  }
+
+  // Handle explicit linear units first (e.g. "12.5 uW", "0.012 mW")
+  const unitMatch = trimmed.match(/([-+]?\d+(?:[.,]\d+)?)\s*(µw|uw|mw|dbm|db)\b/i);
+  let numStr = '';
+  let explicitUnit = '';
+  if (unitMatch) {
+    numStr = unitMatch[1];
+    explicitUnit = unitMatch[2].toLowerCase();
+  } else {
+    const anyNum = trimmed.match(/([-+]?\d+(?:[.,]\d+)?)/);
+    if (!anyNum) return null;
+    // Reject strings that look like dates/MACs/IPs/ratios when no optical unit is present
+    if (/^\d{1,3}\.\d{1,3}\.\d{1,3}/.test(trimmed) || trimmed.includes(':') || trimmed.includes('/')) {
+      return null;
+    }
+    numStr = anyNum[1];
+  }
+
+  // Support Indonesian comma decimal separator (e.g. "-21,45 dBm")
+  const normalizedNumStr =
+    numStr.includes(',') && !numStr.includes('.') ? numStr.replace(',', '.') : numStr.replace(/,/g, '');
+  const num = Number(normalizedNumStr);
   if (!Number.isFinite(num)) return null;
-  // Ignore common sentinel/placeholder values (0, -99, -999, -9999, < -4500, int32 max)
-  if (num === 0 || num === -99 || num === -999 || num === -9999 || num < -4500 || num >= 2000000000) {
+
+  if (explicitUnit === 'uw' || explicitUnit === 'µw') {
+    if (num <= 0) return null;
+    const dbm = 10 * Math.log10(num / 1000);
+    return Number.isFinite(dbm) && dbm >= -45 && dbm <= 10 ? Number(dbm.toFixed(2)) : null;
+  }
+  if (explicitUnit === 'mw') {
+    if (num <= 0) return null;
+    const dbm = 10 * Math.log10(num);
+    return Number.isFinite(dbm) && dbm >= -45 && dbm <= 10 ? Number(dbm.toFixed(2)) : null;
+  }
+
+  // Ignore common sentinel/placeholder values (0, -99, -999, -9999, -32768, -65535, 65535, int32 max)
+  if (
+    num === 0 ||
+    num === -99 ||
+    num === -999 ||
+    num === -9999 ||
+    num === -32768 ||
+    num === -65535 ||
+    num === 65535 ||
+    num === -40000 ||
+    num < -45000 ||
+    num >= 2000000000
+  ) {
     return null;
   }
 
@@ -253,14 +301,19 @@ export function parseOpticalPowerDbm(rawValue: string): number | null {
   if (num >= -45 && num <= 10) {
     return Number(num.toFixed(2));
   }
-  // Common ZTE/Huawei/FiberHome 0.01 dBm scale (e.g. -2145 -> -21.45 dBm)
-  if (num <= -500 && num >= -4500) {
-    const dbm = num / 100;
-    return dbm >= -45 && dbm <= 10 ? Number(dbm.toFixed(2)) : null;
-  }
   // Common 0.1 dBm scale (e.g. -214 -> -21.4 dBm)
   if (num < -45 && num >= -450) {
     const dbm = num / 10;
+    return dbm >= -45 && dbm <= 10 ? Number(dbm.toFixed(2)) : null;
+  }
+  // Common ZTE/Huawei/FiberHome 0.01 dBm scale (e.g. -2145 -> -21.45 dBm)
+  if (num < -450 && num >= -4500) {
+    const dbm = num / 100;
+    return dbm >= -45 && dbm <= 10 ? Number(dbm.toFixed(2)) : null;
+  }
+  // TR-181 OpticalSignalLevel & Nokia/ALU/ZTE/FiberHome 0.001 dBm (millidBm) scale (e.g. -21450 -> -21.45 dBm)
+  if (num < -4500 && num >= -45000) {
+    const dbm = num / 1000;
     return dbm >= -45 && dbm <= 10 ? Number(dbm.toFixed(2)) : null;
   }
   // TR-098 / vendor 0.1 uW linear optical power (e.g. 716 -> 0.0716 mW -> -11.45 dBm)
@@ -272,6 +325,166 @@ export function parseOpticalPowerDbm(rawValue: string): number | null {
     }
   }
   return null;
+}
+
+const OPTICAL_SCAN_SKIP_KEYS = new Set([
+  'LANDevice',
+  'WLANConfiguration',
+  'WiFi',
+  'Hosts',
+  'AssociatedDevice',
+  'Ethernet',
+  'USB',
+  'DHCP',
+  'DHCPv4',
+  'DHCPv6',
+  'DNS',
+  'Routing',
+  'Firewall',
+  'NAT',
+  'Services',
+  'Time',
+  'UserInterface',
+  'ManagementServer',
+  'Layer3Forwarding',
+  'Capabilities',
+  'CaptivePortal',
+  'Neighbors',
+  'Neighbor',
+  'X_HW_Neighbor',
+  'DownloadDiagnostics',
+  'UploadDiagnostics',
+  'IPPingDiagnostics',
+  'TraceRouteDiagnostics',
+]);
+
+function readGenieLeafValue(node: unknown): string {
+  if (node && typeof node === 'object' && '_value' in (node as Record<string, unknown>)) {
+    const v = (node as { _value?: unknown })._value;
+    return v === undefined || v === null ? '' : String(v).trim();
+  }
+  if (typeof node === 'string' || typeof node === 'number' || typeof node === 'boolean') {
+    return String(node).trim();
+  }
+  return '';
+}
+
+function isMatchingOpticalKey(key: string, fullPath: string, kind: 'rx' | 'tx', inVirtualParams: boolean): boolean {
+  const k = key.toLowerCase();
+  const p = fullPath.toLowerCase();
+  if (/rssi|wifi|wlan|radio|signalstrength|noise|snr|temp|temperature|volt|bias|current|min|max|high|low|thresh|alarm|warn/.test(k)) {
+    return false;
+  }
+  if (!inVirtualParams && /(wifi|wlan|associated|neighbor|host|ethernet|rssi)/.test(p)) {
+    return false;
+  }
+
+  if (kind === 'rx') {
+    if (/(txpower|tx_power|txoptical|transmit)/.test(k)) return false;
+    if (
+      /^(rxpower|rx_power|rxopticalpower|rx_optical_power|opticalrxpower|optical_rx_power|opticalsignallevel|optical_signal_level|ponrxpower|pon_rx_power|rxdbm|rx_dbm|redaman|receivepower|receive_power|inputpower|input_power|gponrxpower|eponrxpower|xponrxpower|rxlevel|rx_level)$/.test(
+        k
+      )
+    ) {
+      return true;
+    }
+    if (inVirtualParams && /(redaman|rx.*power|power.*rx|rx.*opti|opti.*rx|rx.*dbm|pon.*rx)/.test(k)) {
+      return true;
+    }
+    return false;
+  }
+
+  if (/(rxpower|rx_power|rxoptical|receive)/.test(k)) return false;
+  if (
+    /^(txpower|tx_power|txopticalpower|tx_optical_power|opticaltxpower|optical_tx_power|pontxpower|pon_tx_power|txdbm|tx_dbm|transmitpower|transmit_power|outputpower|output_power|gpontxpower|epontxpower|xpontxpower|txlevel|tx_level)$/.test(
+      k
+    )
+  ) {
+    return true;
+  }
+  if (inVirtualParams && /(tx.*power|power.*tx|tx.*opti|opti.*tx|tx.*dbm|pon.*tx)/.test(k)) {
+    return true;
+  }
+  return false;
+}
+
+function scanOpticalPowerRecursive(
+  node: unknown,
+  prefix: string,
+  kind: 'rx' | 'tx',
+  inVirtualParams: boolean,
+  depth = 0
+): { value: string; dbm: number; matchedPath: string } | null {
+  if (!node || typeof node !== 'object' || depth > 8) return null;
+  const obj = node as Record<string, unknown>;
+  for (const [k, v] of Object.entries(obj)) {
+    if (!k || k.startsWith('_')) continue;
+    if (!inVirtualParams && OPTICAL_SCAN_SKIP_KEYS.has(k)) continue;
+    const nextPath = prefix ? `${prefix}.${k}` : k;
+    if (!v || typeof v !== 'object') {
+      if (isMatchingOpticalKey(k, nextPath, kind, inVirtualParams)) {
+        const str = readGenieLeafValue(v);
+        const dbm = parseOpticalPowerDbm(str);
+        if (dbm !== null && (kind === 'tx' || dbm <= 5)) {
+          return { value: str, dbm, matchedPath: nextPath };
+        }
+      }
+      continue;
+    }
+    const vObj = v as Record<string, unknown>;
+    if ('_value' in vObj) {
+      if (isMatchingOpticalKey(k, nextPath, kind, inVirtualParams)) {
+        const str = readGenieLeafValue(vObj);
+        const dbm = parseOpticalPowerDbm(str);
+        if (dbm !== null && (kind === 'tx' || dbm <= 5)) {
+          return { value: str, dbm, matchedPath: nextPath };
+        }
+      }
+    } else {
+      const found = scanOpticalPowerRecursive(vObj, nextPath, kind, inVirtualParams, depth + 1);
+      if (found) return found;
+    }
+  }
+  return null;
+}
+
+function findOpticalPowerInDoc(
+  doc: Record<string, unknown>,
+  kind: 'rx' | 'tx',
+  explicitPaths: string[]
+): { value: string; dbm: number | null; matchedPath: string } {
+  let firstRaw: { value: string; matchedPath: string } | null = null;
+
+  // 1. Check explicit known paths (VirtualParameters + TR-069/TR-181 vendor paths)
+  for (const p of explicitPaths) {
+    if (!p) continue;
+    const raw = resolveTr069Path(doc, p).trim();
+    if (!raw) continue;
+    const dbm = parseOpticalPowerDbm(raw);
+    if (dbm !== null && (kind === 'tx' || dbm <= 5)) {
+      return { value: raw, dbm, matchedPath: p };
+    }
+    if (!firstRaw && !/^(0|n\/a|na|null|undefined|-+|--|-99|-999|-9999)$/i.test(raw)) {
+      firstRaw = { value: raw, matchedPath: p };
+    }
+  }
+
+  // 2. Fallback: smart scan inside VirtualParameters first (most common in GenieACS)
+  if (doc.VirtualParameters && typeof doc.VirtualParameters === 'object') {
+    const vpFound = scanOpticalPowerRecursive(doc.VirtualParameters, 'VirtualParameters', kind, true, 0);
+    if (vpFound) return vpFound;
+  }
+
+  // 3. Fallback: smart scan inside InternetGatewayDevice / Device tree
+  for (const root of ['InternetGatewayDevice', 'Device']) {
+    const rootNode = doc[root];
+    if (rootNode && typeof rootNode === 'object') {
+      const found = scanOpticalPowerRecursive(rootNode, root, kind, false, 0);
+      if (found) return found;
+    }
+  }
+
+  return firstRaw ? { value: firstRaw.value, dbm: null, matchedPath: firstRaw.matchedPath } : { value: '', dbm: null, matchedPath: '' };
 }
 
 export function evaluateRxQuality(
@@ -539,34 +752,122 @@ export function extractTelemetryFromGenieDoc(
     'Device.PPP.Interface.1.Status',
   ]).value;
 
-  const rxRes = firstTr069Value(doc, [
+  const rxRes = findOpticalPowerInDoc(doc, 'rx', [
+    // GenieACS VirtualParameters (most common in ISP deployments)
+    'VirtualParameters.RXPower',
+    'VirtualParameters.RxPower',
+    'VirtualParameters.rxpower',
+    'VirtualParameters.rx_power',
+    'VirtualParameters.RX_Power',
+    'VirtualParameters.OpticalRXPower',
+    'VirtualParameters.OpticalRxPower',
+    'VirtualParameters.PonRxPower',
+    'VirtualParameters.redaman',
+    'VirtualParameters.Redaman',
+    // Huawei (GPON / EPON / XPON / Debug)
     'InternetGatewayDevice.WANDevice.1.X_HW_GponInterfaceConfig.RXPower',
+    'InternetGatewayDevice.WANDevice.1.X_HW_GponInterfaceConfig.RxPower',
     'InternetGatewayDevice.WANDevice.1.X_HW_EponInterfaceConfig.RXPower',
-    'InternetGatewayDevice.WANDevice.1.X_ZTE-COM_WANPONInterfaceConfig.RxPower',
+    'InternetGatewayDevice.WANDevice.1.X_HW_EponInterfaceConfig.RxPower',
+    'InternetGatewayDevice.WANDevice.1.X_HW_PonInterfaceConfig.RXPower',
+    'InternetGatewayDevice.WANDevice.1.X_HW_PonInterfaceConfig.RxPower',
+    'InternetGatewayDevice.WANDevice.1.X_HW_DEBUG.AMP.Optic.RxPower',
+    'InternetGatewayDevice.WANDevice.1.X_HW_Debug.AMP.Optic.RxPower',
+    'InternetGatewayDevice.X_HW_DEBUG.AMP.Optic.RxPower',
+    'InternetGatewayDevice.X_HW_Debug.AMP.Optic.RxPower',
+    // ZTE (F609 / F660 / F670 / F680 / ZXH)
     'InternetGatewayDevice.WANDevice.1.X_ZTE-COM_WANPONInterfaceConfig.RXPower',
+    'InternetGatewayDevice.WANDevice.1.X_ZTE-COM_WANPONInterfaceConfig.RxPower',
     'InternetGatewayDevice.WANDevice.1.X_ZTE-COM_WANPONInterfaceConfig.OpticalSignalLevel',
-    'InternetGatewayDevice.WANDevice.1.X_ZTE_COM_WANPONInterfaceConfig.RxPower',
     'InternetGatewayDevice.WANDevice.1.X_ZTE_COM_WANPONInterfaceConfig.RXPower',
+    'InternetGatewayDevice.WANDevice.1.X_ZTE_COM_WANPONInterfaceConfig.RxPower',
+    'InternetGatewayDevice.WANDevice.1.X_ZTE_COM_WANPONInterfaceConfig.OpticalSignalLevel',
+    'InternetGatewayDevice.WANDevice.1.X_ZTE-COM_GponInterfaceConfig.RXPower',
+    'InternetGatewayDevice.WANDevice.1.X_ZTE-COM_GponInterfaceConfig.RxPower',
+    'InternetGatewayDevice.WANDevice.1.X_ZTE-COM_EponInterfaceConfig.RXPower',
+    'InternetGatewayDevice.WANDevice.1.X_ZTE-COM_EponInterfaceConfig.RxPower',
+    // FiberHome
     'InternetGatewayDevice.WANDevice.1.X_FH_GponInterfaceConfig.RXPower',
+    'InternetGatewayDevice.WANDevice.1.X_FH_GponInterfaceConfig.RxPower',
+    'InternetGatewayDevice.WANDevice.1.X_FH_EponInterfaceConfig.RXPower',
+    'InternetGatewayDevice.WANDevice.1.X_FH_EponInterfaceConfig.RxPower',
+    'InternetGatewayDevice.WANDevice.1.X_FH_PonInterfaceConfig.RXPower',
+    'InternetGatewayDevice.WANDevice.1.X_FH_PonInterfaceConfig.RxPower',
+    'InternetGatewayDevice.WANDevice.1.X_FIB_WANPONInterfaceConfig.RxPower',
+    'InternetGatewayDevice.WANDevice.1.X_FIB_WANPONInterfaceConfig.RXPower',
+    'InternetGatewayDevice.X_FH_OpticalInfo.RxPower',
+    'InternetGatewayDevice.X_FH_OpticalInfo.RXPower',
+    // CT-COM / CMCC / CU (common on XPON/EPON/GPON ONTs)
     'InternetGatewayDevice.WANDevice.1.X_CT-COM_GponInterfaceConfig.RXPower',
+    'InternetGatewayDevice.WANDevice.1.X_CT-COM_GponInterfaceConfig.RxPower',
+    'InternetGatewayDevice.WANDevice.1.X_CT-COM_EponInterfaceConfig.RXPower',
+    'InternetGatewayDevice.WANDevice.1.X_CT-COM_EponInterfaceConfig.RxPower',
+    'InternetGatewayDevice.WANDevice.1.X_CMCC_GponInterfaceConfig.RXPower',
+    'InternetGatewayDevice.WANDevice.1.X_CMCC_GponInterfaceConfig.RxPower',
+    'InternetGatewayDevice.WANDevice.1.X_CMCC_EponInterfaceConfig.RXPower',
+    'InternetGatewayDevice.WANDevice.1.X_CMCC_EponInterfaceConfig.RxPower',
     'InternetGatewayDevice.WANDevice.1.X_CU_GponInterfaceConfig.RXPower',
+    'InternetGatewayDevice.WANDevice.1.X_CU_GponInterfaceConfig.RxPower',
+    'InternetGatewayDevice.WANDevice.1.X_CU_EponInterfaceConfig.RXPower',
+    'InternetGatewayDevice.WANDevice.1.X_CU_EponInterfaceConfig.RxPower',
+    'InternetGatewayDevice.X_CT-COM_GponInterfaceConfig.RXPower',
+    'InternetGatewayDevice.X_CT-COM_EponInterfaceConfig.RXPower',
+    'InternetGatewayDevice.X_CMCC_GponInterfaceConfig.RXPower',
+    // Nokia / Alcatel-Lucent
     'InternetGatewayDevice.X_ALU_OntOpticalInfo.RxPower',
+    'InternetGatewayDevice.X_ALU_OntOpticalInfo.RXPower',
+    'InternetGatewayDevice.WANDevice.1.X_ALU_OntOpticalInfo.RxPower',
+    // Generic / VSOL / Broadcom / BDCOM / TP-Link / TR-181
     'InternetGatewayDevice.WANDevice.1.WANPONInterfaceConfig.RXPower',
+    'InternetGatewayDevice.WANDevice.1.WANPONInterfaceConfig.RxPower',
+    'InternetGatewayDevice.WANDevice.1.WANPONInterfaceConfig.OpticalSignalLevel',
+    'InternetGatewayDevice.WANDevice.1.WANPONInterfaceConfig.RxOpticalPower',
+    'InternetGatewayDevice.WANDevice.1.X_GPONInterfaceConfig.RXPower',
+    'InternetGatewayDevice.WANDevice.1.X_GPONInterfaceConfig.RxPower',
+    'InternetGatewayDevice.WANDevice.1.X_EPONInterfaceConfig.RXPower',
+    'InternetGatewayDevice.WANDevice.1.X_EPONInterfaceConfig.RxPower',
+    'InternetGatewayDevice.WANDevice.1.X_PON_InterfaceConfig.RXPower',
+    'InternetGatewayDevice.WANDevice.1.X_PON_InterfaceConfig.RxPower',
+    'InternetGatewayDevice.WANDevice.1.X_VSOL_GponInterfaceConfig.RXPower',
+    'InternetGatewayDevice.WANDevice.1.X_VSOL_GponInterfaceConfig.RxPower',
+    'InternetGatewayDevice.WANDevice.1.X_BROADCOM_COM_GPONInterfaceConfig.RxPower',
+    'InternetGatewayDevice.WANDevice.1.X_BDCOM_GponInterfaceConfig.RXPower',
+    'InternetGatewayDevice.WANDevice.1.X_TP_GPON_InterfaceConfig.RXPower',
+    'Device.Optical.Interface.1.OpticalSignalLevel',
     'Device.Optical.Interface.1.RxPower',
+    'Device.Optical.Interface.1.RXPower',
   ]);
-  const txRes = firstTr069Value(doc, [
+  const txRes = findOpticalPowerInDoc(doc, 'tx', [
+    'VirtualParameters.TXPower',
+    'VirtualParameters.TxPower',
+    'VirtualParameters.txpower',
+    'VirtualParameters.tx_power',
     'InternetGatewayDevice.WANDevice.1.X_HW_GponInterfaceConfig.TXPower',
+    'InternetGatewayDevice.WANDevice.1.X_HW_GponInterfaceConfig.TxPower',
     'InternetGatewayDevice.WANDevice.1.X_HW_EponInterfaceConfig.TXPower',
-    'InternetGatewayDevice.WANDevice.1.X_ZTE-COM_WANPONInterfaceConfig.TxPower',
+    'InternetGatewayDevice.WANDevice.1.X_HW_EponInterfaceConfig.TxPower',
     'InternetGatewayDevice.WANDevice.1.X_ZTE-COM_WANPONInterfaceConfig.TXPower',
+    'InternetGatewayDevice.WANDevice.1.X_ZTE-COM_WANPONInterfaceConfig.TxPower',
+    'InternetGatewayDevice.WANDevice.1.X_ZTE_COM_WANPONInterfaceConfig.TXPower',
+    'InternetGatewayDevice.WANDevice.1.X_ZTE_COM_WANPONInterfaceConfig.TxPower',
     'InternetGatewayDevice.WANDevice.1.X_FH_GponInterfaceConfig.TXPower',
+    'InternetGatewayDevice.WANDevice.1.X_FH_GponInterfaceConfig.TxPower',
+    'InternetGatewayDevice.WANDevice.1.X_FH_EponInterfaceConfig.TXPower',
+    'InternetGatewayDevice.WANDevice.1.X_FH_EponInterfaceConfig.TxPower',
     'InternetGatewayDevice.WANDevice.1.X_CT-COM_GponInterfaceConfig.TXPower',
+    'InternetGatewayDevice.WANDevice.1.X_CT-COM_EponInterfaceConfig.TXPower',
+    'InternetGatewayDevice.WANDevice.1.X_CMCC_GponInterfaceConfig.TXPower',
+    'InternetGatewayDevice.WANDevice.1.X_CU_GponInterfaceConfig.TXPower',
     'InternetGatewayDevice.X_ALU_OntOpticalInfo.TxPower',
+    'InternetGatewayDevice.X_ALU_OntOpticalInfo.TXPower',
+    'InternetGatewayDevice.WANDevice.1.WANPONInterfaceConfig.TXPower',
+    'InternetGatewayDevice.WANDevice.1.WANPONInterfaceConfig.TxPower',
     'Device.Optical.Interface.1.TxPower',
+    'Device.Optical.Interface.1.TXPower',
   ]);
 
-  const rxPowerDbm = parseOpticalPowerDbm(rxRes.value);
-  const txPowerDbm = parseOpticalPowerDbm(txRes.value);
+  const rxPowerDbm = rxRes.dbm;
+  const txPowerDbm = txRes.dbm;
   const rxPowerRaw = rxPowerDbm !== null ? `${rxPowerDbm.toFixed(2)} dBm` : rxRes.value;
 
   // Multi-interface WiFi scanning (TR-069 WLANConfiguration.1..8 & TR-181 WiFi.SSID.1..8)
@@ -797,7 +1098,9 @@ export function extractTelemetryFromGenieDoc(
     wifiSsid: primaryWifiSsid,
     rxPowerRaw,
     rxPowerDbm,
+    rxPowerPath: rxRes.matchedPath,
     txPowerDbm,
+    txPowerPath: txRes.matchedPath,
     lastInform: doc._lastInform ? String(doc._lastInform) : '',
     treeRoot,
     wifiInterfaces,
@@ -1110,9 +1413,9 @@ export async function syncGenieAcsDevices(actor = 'system'): Promise<{
               wifi_band = $17,
               wifi_enabled = $18,
               wifi_clients_count = $19,
-              rx_power = $20,
-              rx_power_dbm = $21,
-              tx_power_dbm = $22,
+              rx_power = COALESCE(NULLIF($20, ''), rx_power),
+              rx_power_dbm = COALESCE($21, rx_power_dbm),
+              tx_power_dbm = COALESCE($22, tx_power_dbm),
               rx_power_updated_at = COALESCE($23, rx_power_updated_at),
               status = $24,
               last_inform_at = $25,

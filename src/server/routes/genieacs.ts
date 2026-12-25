@@ -39,7 +39,16 @@ function flattenSafeGenieParameters(
     });
     return out;
   }
-  for (const [k, v] of Object.entries(obj)) {
+  // Prioritize VirtualParameters and optical power parameters first so they never get truncated
+  const entries = Object.entries(obj);
+  if (!prefix) {
+    entries.sort(([a], [b]) => {
+      const rank = (k: string) =>
+        k === 'VirtualParameters' ? 0 : k === 'InternetGatewayDevice' || k === 'Device' ? 1 : 2;
+      return rank(a) - rank(b);
+    });
+  }
+  for (const [k, v] of entries) {
     if (out.length >= limit) break;
     if (k.startsWith('_')) continue;
     const nextPath = prefix ? `${prefix}.${k}` : k;
@@ -487,7 +496,36 @@ router.get('/billing/genieacs/devices/:id/detail', requirePermission('customers:
     if (live.ok && live.doc) {
       liveFetched = true;
       telemetry = extractTelemetryFromGenieDoc(live.doc, cfg);
-      liveParameters = flattenSafeGenieParameters(live.doc);
+      liveParameters = flattenSafeGenieParameters(live.doc, '', [], 400);
+      if (telemetry.rxPowerDbm !== null || telemetry.rxPowerRaw || telemetry.txPowerDbm !== null) {
+        const rxUpdatedAt = telemetry.lastInform || new Date().toISOString();
+        await db.run(
+          `UPDATE genieacs_devices SET
+             rx_power = COALESCE(NULLIF($1, ''), rx_power),
+             rx_power_dbm = COALESCE($2, rx_power_dbm),
+             tx_power_dbm = COALESCE($3, tx_power_dbm),
+             rx_power_updated_at = COALESCE($4, rx_power_updated_at),
+             raw_summary_json = $5,
+             updated_at = CURRENT_TIMESTAMP
+           WHERE id = $6`,
+          [
+            telemetry.rxPowerRaw || '',
+            telemetry.rxPowerDbm ?? null,
+            telemetry.txPowerDbm ?? null,
+            rxUpdatedAt,
+            JSON.stringify(telemetry),
+            row.id,
+          ]
+        );
+        if (telemetry.rxPowerRaw) row.rx_power = telemetry.rxPowerRaw;
+        if (telemetry.rxPowerDbm !== null && telemetry.rxPowerDbm !== undefined) {
+          row.rx_power_dbm = telemetry.rxPowerDbm;
+          row.rx_power_updated_at = rxUpdatedAt;
+        }
+        if (telemetry.txPowerDbm !== null && telemetry.txPowerDbm !== undefined) {
+          row.tx_power_dbm = telemetry.txPowerDbm;
+        }
+      }
     } else {
       liveError = live.error || 'Gagal menarik parameter live dari GenieACS';
     }
@@ -501,7 +539,7 @@ router.get('/billing/genieacs/devices/:id/detail', requirePermission('customers:
       { path: cfg.param_pppoe_username, value: String(row.pppoe_username || '-'), type: 'xsd:string' },
       { path: cfg.param_ssid, value: String(row.wifi_ssid || '-'), type: 'xsd:string' },
       { path: 'WAN.ExternalIPAddress', value: String(row.ip_address || '-'), type: 'xsd:string' },
-      { path: 'Optical.RXPower', value: String(row.rx_power || '-'), type: 'xsd:string' },
+      { path: telemetry.rxPowerPath || 'Optical.RXPower', value: String(row.rx_power || '-'), type: 'xsd:string' },
     ];
     liveParameters = fallbackParams;
   }
