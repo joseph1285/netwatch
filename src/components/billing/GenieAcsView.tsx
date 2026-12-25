@@ -993,7 +993,6 @@ export function GenieAcsView() {
               <table className="w-full text-xs whitespace-nowrap">
                 <thead>
                   <tr className="border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900/50 text-slate-500">
-                    <th className="px-3 py-3 text-left font-medium">No</th>
                     <th className="px-3 py-3 text-left font-medium">
                       <button type="button" onClick={() => handleSort('status')} className="inline-flex items-center gap-1 cursor-pointer hover:text-slate-900 dark:hover:text-white">
                         Status <ArrowUpDown className="h-3 w-3" />
@@ -1009,15 +1008,15 @@ export function GenieAcsView() {
                         Nama Pelanggan <ArrowUpDown className="h-3 w-3" />
                       </button>
                     </th>
-                    <th className="px-3 py-3 text-left font-medium">No. Pelanggan</th>
+                    <th className="px-3 py-3 text-left font-medium">IP Address</th>
                     <th className="px-3 py-3 text-left font-medium">
-                      <button type="button" onClick={() => handleSort('serial_number')} className="inline-flex items-center gap-1 cursor-pointer hover:text-slate-900 dark:hover:text-white">
-                        Serial Number <ArrowUpDown className="h-3 w-3" />
+                      <button type="button" onClick={() => handleSort('wifi_ssid')} className="inline-flex items-center gap-1 cursor-pointer hover:text-slate-900 dark:hover:text-white">
+                        SSID WiFi <ArrowUpDown className="h-3 w-3" />
                       </button>
                     </th>
-                    <th className="px-3 py-3 text-left font-medium">
-                      <button type="button" onClick={() => handleSort('manufacturer')} className="inline-flex items-center gap-1 cursor-pointer hover:text-slate-900 dark:hover:text-white">
-                        Vendor <ArrowUpDown className="h-3 w-3" />
+                    <th className="px-3 py-3 text-right font-medium">
+                      <button type="button" onClick={() => handleSort('rx_power_dbm')} className="inline-flex items-center gap-1 cursor-pointer hover:text-slate-900 dark:hover:text-white">
+                        RX Power <ArrowUpDown className="h-3 w-3" />
                       </button>
                     </th>
                     <th className="px-3 py-3 text-left font-medium">
@@ -1025,46 +1024,25 @@ export function GenieAcsView() {
                         Model ONT <ArrowUpDown className="h-3 w-3" />
                       </button>
                     </th>
-                    <th className="px-3 py-3 text-left font-medium">Firmware</th>
-                    <th className="px-3 py-3 text-left font-medium">
-                      <button type="button" onClick={() => handleSort('wifi_ssid')} className="inline-flex items-center gap-1 cursor-pointer hover:text-slate-900 dark:hover:text-white">
-                        SSID WiFi <ArrowUpDown className="h-3 w-3" />
-                      </button>
-                    </th>
                     <th className="px-3 py-3 text-right font-medium">
                       <button type="button" onClick={() => handleSort('wifi_clients_count')} className="inline-flex items-center gap-1 cursor-pointer hover:text-slate-900 dark:hover:text-white">
                         User Konek <ArrowUpDown className="h-3 w-3" />
                       </button>
                     </th>
-                    <th className="px-3 py-3 text-left font-medium">IP Address</th>
-                    <th className="px-3 py-3 text-right font-medium">
-                      <button type="button" onClick={() => handleSort('rx_power_dbm')} className="inline-flex items-center gap-1 cursor-pointer hover:text-slate-900 dark:hover:text-white">
-                        RX Power <ArrowUpDown className="h-3 w-3" />
-                      </button>
-                    </th>
-                    <th className="px-3 py-3 text-left font-medium">
-                      <button type="button" onClick={() => handleSort('last_inform_at')} className="inline-flex items-center gap-1 cursor-pointer hover:text-slate-900 dark:hover:text-white">
-                        Last Inform <ArrowUpDown className="h-3 w-3" />
-                      </button>
-                    </th>
-                    <th className="px-3 py-3 text-left font-medium">ODP</th>
                     <th className="px-3 py-3 text-right font-medium sticky right-0 bg-slate-50 dark:bg-slate-900/95">Aksi</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100 dark:divide-slate-800/70">
                   {devicesLoading && (
                     <tr>
-                      <td colSpan={16} className="px-4 py-10 text-center text-slate-500">
+                      <td colSpan={9} className="px-4 py-10 text-center text-slate-500">
                         Memuat daftar perangkat GenieACS...
                       </td>
                     </tr>
                   )}
                   {!devicesLoading &&
-                    (devicesData?.items || []).map((d, idx) => (
+                    (devicesData?.items || []).map((d) => (
                       <tr key={d.id} className="hover:bg-slate-50/70 dark:hover:bg-slate-800/30">
-                        <td className="px-3 py-2.5 font-mono tabular-nums text-slate-400">
-                          {(page - 1) * limit + idx + 1}
-                        </td>
                         <td className="px-3 py-2.5">
                           <div className="flex items-center gap-1.5">
                             <BillingStatusBadge status={d.status} />
@@ -1086,35 +1064,14 @@ export function GenieAcsView() {
                             <div className="text-[10px] font-mono text-slate-500">Tag: {d.device_tag}</div>
                           )}
                         </td>
-                        <td className="px-3 py-2.5 font-mono">{d.customer_code || '-'}</td>
-                        <td className="px-3 py-2.5 font-mono">{d.serial_number || d.device_id}</td>
-                        <td className="px-3 py-2.5">{d.manufacturer || '-'}</td>
-                        <td className="px-3 py-2.5 font-mono">{d.model_name || '-'}</td>
-                        <td className="px-3 py-2.5 font-mono text-slate-500 max-w-[140px] truncate" title={d.firmware_version || d.software_version}>
-                          {d.firmware_version || d.software_version || '-'}
-                        </td>
+                        <td className="px-3 py-2.5 font-mono">{d.ip_address || '-'}</td>
                         <td className="px-3 py-2.5 font-mono">{d.wifi_ssid || '-'}</td>
+                        <td className="px-3 py-2.5 text-right">{formatRxDisplay(d)}</td>
+                        <td className="px-3 py-2.5 font-mono">{d.model_name || '-'}</td>
                         <td className="px-3 py-2.5 text-right font-mono tabular-nums">
                           {d.wifi_clients_count !== null && d.wifi_clients_count !== undefined
                             ? d.wifi_clients_count
                             : <span className="text-slate-400">-</span>}
-                        </td>
-                        <td className="px-3 py-2.5 font-mono">{d.ip_address || '-'}</td>
-                        <td className="px-3 py-2.5 text-right">{formatRxDisplay(d)}</td>
-                        <td className="px-3 py-2.5 font-mono text-[11px] text-slate-500">
-                          {d.last_inform_at ? formatDateTimeShort(d.last_inform_at) : '-'}
-                        </td>
-                        <td className="px-3 py-2.5 font-mono text-[11px]">
-                          {d.resolved_odp_code ? (
-                            <>
-                              <div>{d.resolved_odp_code}</div>
-                              <div className="text-slate-400">
-                                {d.resolved_odp_port ? `Port ${d.resolved_odp_port}` : d.resolved_odc_code || '-'}
-                              </div>
-                            </>
-                          ) : (
-                            '-'
-                          )}
                         </td>
                         <td className="px-3 py-2.5 text-right sticky right-0 bg-white dark:bg-[#0F172A]">
                           <div className="inline-flex items-center gap-0.5">
