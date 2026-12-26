@@ -670,11 +670,15 @@ export function WhatsappBulkView() {
                   </td>
                   <td className="px-4 py-2.5"><BillingStatusBadge status={m.status} /></td>
                   <td className="px-4 py-2.5 text-right">
-                    {m.status === 'failed' && (
+                    {m.status === 'failed' ? (
                       <Button variant="secondary" size="sm" onClick={() => retryMsgMutation.mutate(m.id)}>
                         Kirim Ulang
                       </Button>
-                    )}
+                    ) : m.status === 'queued' || m.status === 'sending' ? (
+                      <Button variant="secondary" size="sm" onClick={() => retryMsgMutation.mutate(m.id)}>
+                        Kirim Sekarang
+                      </Button>
+                    ) : null}
                   </td>
                 </tr>
               ))}

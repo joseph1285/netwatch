@@ -8,7 +8,7 @@ import {
   verifyPassword,
   type CustomerPortalPayload,
 } from '../crypto.ts';
-import { getBillingSettings } from '../billing/billingEngine.ts';
+import { getBillingSettings, triggerWhatsAppQueueNow } from '../billing/billingEngine.ts';
 import { enqueueWhatsAppMessage, normalizeWhatsappPhone } from '../billing/whatsappGateway.ts';
 import {
   changeGenieAcsWifiCredentials,
@@ -1328,6 +1328,9 @@ router.put('/billing/issue-reports/:id', requireAuth, requirePermission('custome
           queued: false,
           skippedReason: err instanceof Error ? err.message.slice(0, 200) : 'Gagal mengantrekan WhatsApp',
         };
+      }
+      if (whatsappResult.queued) {
+        triggerWhatsAppQueueNow();
       }
     }
 

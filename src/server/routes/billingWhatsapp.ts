@@ -13,7 +13,13 @@ import {
   renderWaTemplate,
   startWhatsAppQrPairing,
 } from '../billing/whatsappGateway.ts';
-import { formatPeriodeLabel, formatRupiahServer, formatTanggalIndonesiaServer } from '../billing/billingEngine.ts';
+import {
+  formatPeriodeLabel,
+  formatRupiahServer,
+  formatTanggalIndonesiaServer,
+  recoverStuckWhatsAppQueueJobs,
+  triggerWhatsAppQueueNow,
+} from '../billing/billingEngine.ts';
 
 const router = Router();
 router.use(requireAuth);
@@ -204,8 +210,18 @@ router.post('/billing/whatsapp/queue/pause', requirePermission('whatsapp:send'),
 
 router.post('/billing/whatsapp/queue/resume', requirePermission('whatsapp:send'), async (req: AuthenticatedRequest, res) => {
   await db.run('UPDATE whatsapp_rate_config SET queue_paused = 0, updated_at = CURRENT_TIMESTAMP WHERE id = 1');
-  await writeAuditLog(req, 'RESUME_WA_QUEUE', 'whatsapp', 'queue', 'Melanjutkan antrean pengiriman WhatsApp');
-  res.json({ paused: false });
+  const recovered = await recoverStuckWhatsAppQueueJobs();
+  triggerWhatsAppQueueNow();
+  await writeAuditLog(
+    req,
+    'RESUME_WA_QUEUE',
+    'whatsapp',
+    'queue',
+    recovered > 0
+      ? `Melanjutkan antrean pengiriman WhatsApp (memulihkan ${recovered} job macet)`
+      : 'Melanjutkan antrean pengiriman WhatsApp'
+  );
+  res.json({ paused: false, recovered });
 });
 
 // --- TEMPLATES ---
@@ -566,9 +582,11 @@ router.post('/billing/whatsapp/send-single', requirePermission('whatsapp:send'),
 
 router.post('/billing/whatsapp/queue/stop', requirePermission('whatsapp:send'), async (req: AuthenticatedRequest, res) => {
   const stoppedQueue = await db.run(
-    `UPDATE notification_queue SET status = 'stopped', updated_at = CURRENT_TIMESTAMP WHERE status = 'pending'`
+    `UPDATE notification_queue SET status = 'stopped', updated_at = CURRENT_TIMESTAMP WHERE status IN ('pending', 'processing')`
   );
-  await db.run(`UPDATE whatsapp_messages SET status = 'cancelled', cancelled_at = CURRENT_TIMESTAMP WHERE status = 'queued'`);
+  await db.run(
+    `UPDATE whatsapp_messages SET status = 'cancelled', cancelled_at = CURRENT_TIMESTAMP WHERE status IN ('queued', 'sending')`
+  );
   await writeAuditLog(req, 'STOP_WA_QUEUE', 'whatsapp', 'queue', `Menghentikan ${stoppedQueue.changes} antrean WA`);
   res.json({ stopped: stoppedQueue.changes });
 });
@@ -590,13 +608,34 @@ router.post('/billing/whatsapp/messages/:id/retry', requirePermission('whatsapp:
     });
     return;
   }
-  await db.run(`UPDATE whatsapp_messages SET status = 'queued', error_message = '', next_retry_at = NULL WHERE id = $1`, [id]);
+  // Cancel any stale/waiting queue entries for this messageId to prevent duplicate sends
+  const activeJobs = await db.query<{ id: number; payload_json: string }>(
+    `SELECT id, payload_json FROM notification_queue WHERE status IN ('pending', 'processing')`
+  );
+  for (const job of activeJobs) {
+    try {
+      const parsed = JSON.parse(job.payload_json) as { messageId?: number };
+      if (Number(parsed.messageId) === id) {
+        await db.run(
+          `UPDATE notification_queue SET status = 'stopped', updated_at = CURRENT_TIMESTAMP WHERE id = $1`,
+          [job.id]
+        );
+      }
+    } catch {
+      // Ignore malformed legacy payload rows
+    }
+  }
   await db.run(
-    `INSERT INTO notification_queue (job_type, payload_json, status, delay_ms)
-     VALUES ('whatsapp_send', $1, 'pending', 1500)`,
+    `UPDATE whatsapp_messages SET status = 'queued', error_message = '', next_retry_at = NULL WHERE id = $1`,
+    [id]
+  );
+  await db.run(
+    `INSERT INTO notification_queue (job_type, payload_json, status, delay_ms, scheduled_at)
+     VALUES ('whatsapp_send', $1, 'pending', 500, NULL)`,
     [JSON.stringify({ messageId: id })]
   );
-  await writeAuditLog(req, 'RETRY_WA_MESSAGE', 'whatsapp_message', id, 'Kirim ulang pesan WA gagal');
+  triggerWhatsAppQueueNow();
+  await writeAuditLog(req, 'RETRY_WA_MESSAGE', 'whatsapp_message', id, 'Kirim ulang / dorong pengiriman pesan WA');
   res.json({ ok: true });
 });
 

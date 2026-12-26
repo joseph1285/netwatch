@@ -561,6 +561,7 @@ export async function dispatchViaAdapter(params: {
           'Content-Type': 'application/json',
         },
         body: JSON.stringify(payloadBody),
+        signal: AbortSignal.timeout(20000),
       });
       const json = (await resp.json().catch(() => ({}))) as {
         messages?: Array<{ id?: string }>;
@@ -583,16 +584,26 @@ export async function dispatchViaAdapter(params: {
 
   // 2. Active in-process Baileys socket
   if (activeBaileysSock && session.status === 'connected') {
+    let timer: NodeJS.Timeout | undefined;
     try {
-      const sent = await activeBaileysSock.sendMessage(`${phone}@s.whatsapp.net`, {
+      const sendPromise = activeBaileysSock.sendMessage(`${phone}@s.whatsapp.net`, {
         text: params.message,
       });
+      const timeoutPromise = new Promise<never>((_, reject) => {
+        timer = setTimeout(
+          () => reject(new Error('Timeout mengirim via Baileys socket (25 detik). Periksa koneksi WhatsApp.')),
+          25000
+        );
+      });
+      const sent = await Promise.race([sendPromise, timeoutPromise]);
       return { ok: true, externalId: sent?.key?.id || `baileys-${Date.now()}` };
     } catch (err) {
       return {
         ok: false,
         error: err instanceof Error ? err.message : 'Gagal mengirim via Baileys socket',
       };
+    } finally {
+      if (timer) clearTimeout(timer);
     }
   }
 
@@ -611,6 +622,7 @@ export async function dispatchViaAdapter(params: {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ phone, message: params.message, session: session.session_name }),
+        signal: AbortSignal.timeout(20000),
       });
       if (!resp.ok) {
         return { ok: false, error: `Baileys Bridge HTTP ${resp.status}` };

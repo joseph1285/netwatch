@@ -1323,6 +1323,32 @@ function isWithinSendWindow(hhmmNow: string, startHour: string, endHour: string)
   return hhmmNow >= s || hhmmNow <= e;
 }
 
+export async function recoverStuckWhatsAppQueueJobs(): Promise<number> {
+  if (queueProcessing) return 0;
+  try {
+    const stuckJobs = await db.run(
+      `UPDATE notification_queue
+       SET status = 'pending', scheduled_at = NULL, updated_at = CURRENT_TIMESTAMP
+       WHERE status = 'processing'`
+    );
+    await db.run(
+      `UPDATE whatsapp_messages
+       SET status = 'queued'
+       WHERE status = 'sending'`
+    );
+    return stuckJobs.changes || 0;
+  } catch (err) {
+    console.warn('[WA Queue Worker] Stuck-job recovery skipped:', err);
+    return 0;
+  }
+}
+
+export function triggerWhatsAppQueueNow(): void {
+  setTimeout(() => {
+    void processWhatsAppQueueTick();
+  }, 50);
+}
+
 async function processWhatsAppQueueTick(): Promise<void> {
   if (queueProcessing) return;
   queueProcessing = true;
@@ -1421,6 +1447,13 @@ async function processWhatsAppQueueTick(): Promise<void> {
       if (!candidateMsg || candidateMsg.status === 'cancelled') {
         await db.run(
           `UPDATE notification_queue SET status = 'stopped', updated_at = CURRENT_TIMESTAMP WHERE id = $1`,
+          [candidateJob.id]
+        );
+        continue;
+      }
+      if (candidateMsg.status === 'sent') {
+        await db.run(
+          `UPDATE notification_queue SET status = 'done', updated_at = CURRENT_TIMESTAMP WHERE id = $1`,
           [candidateJob.id]
         );
         continue;
@@ -1613,6 +1646,13 @@ export function startBillingWorkers(io: SocketIOServer): void {
   billingIo = io;
   if (billingWorkerStarted) return;
   billingWorkerStarted = true;
+
+  // Recover any WhatsApp queue jobs left stuck in 'processing'/'sending' from a previous restart
+  void recoverStuckWhatsAppQueueJobs().then((count) => {
+    if (count > 0) {
+      console.log(`[WA Queue Worker] Recovered ${count} stuck processing job(s) back to pending.`);
+    }
+  });
 
   // WhatsApp queue worker every 2 seconds
   setInterval(() => {
