@@ -9,6 +9,10 @@ import {
 } from '../middleware/auth.ts';
 import { dispatchNotification } from '../engine/notifications.ts';
 import {
+  getTrafficAnomalyConfig,
+  saveTrafficAnomalyConfig,
+} from '../engine/alerts.ts';
+import {
   getCustomerOfflineAlertOverview,
   runCustomerOfflineAlertTick,
   sendCustomerOfflineTestTelegram,
@@ -406,6 +410,121 @@ router.post(
     } catch (err) {
       console.error('Manual offline alert check error:', err);
       res.status(500).json({ error: 'Gagal menjalankan pengecekan pelanggan offline' });
+    }
+  }
+);
+
+// Traffic Anomaly Detection Settings
+router.get('/alerts/traffic-anomaly/settings', async (_req, res) => {
+  try {
+    const config = await getTrafficAnomalyConfig(true);
+    const stats = await db.queryOne<{
+      active_count: number;
+      resolved_count: number;
+      total_count: number;
+    }>(
+      `SELECT
+         SUM(CASE WHEN status IN ('ACTIVE', 'ACKNOWLEDGED') THEN 1 ELSE 0 END) as active_count,
+         SUM(CASE WHEN status = 'RESOLVED' THEN 1 ELSE 0 END) as resolved_count,
+         COUNT(*) as total_count
+       FROM alerts
+       WHERE alert_type = 'traffic_anomaly'`
+    );
+    res.json({
+      config,
+      stats: {
+        activeCount: Number(stats?.active_count || 0),
+        resolvedCount: Number(stats?.resolved_count || 0),
+        totalCount: Number(stats?.total_count || 0),
+      },
+    });
+  } catch (err) {
+    console.error('Get traffic anomaly settings error:', err);
+    res.status(500).json({ error: 'Gagal memuat pengaturan Traffic Anomaly' });
+  }
+});
+
+router.put(
+  '/alerts/traffic-anomaly/settings',
+  requirePermission('alerts:configure'),
+  async (req: AuthenticatedRequest, res) => {
+    try {
+      const b = req.body || {};
+      const config = await saveTrafficAnomalyConfig({
+        enabled: b.enabled !== undefined ? Boolean(b.enabled) : undefined,
+        multiplier: b.multiplier !== undefined ? Number(b.multiplier) : undefined,
+        recoveryMultiplier: b.recoveryMultiplier !== undefined ? Number(b.recoveryMultiplier) : undefined,
+        minBaselineMbps: b.minBaselineMbps !== undefined ? Number(b.minBaselineMbps) : undefined,
+        windowMinutes: b.windowMinutes !== undefined ? Number(b.windowMinutes) : undefined,
+        consecutiveBreaches: b.consecutiveBreaches !== undefined ? Number(b.consecutiveBreaches) : undefined,
+        cooldownSeconds: b.cooldownSeconds !== undefined ? Number(b.cooldownSeconds) : undefined,
+        escalationMinutes: b.escalationMinutes !== undefined ? Number(b.escalationMinutes) : undefined,
+        ignoreLocalServer: b.ignoreLocalServer !== undefined ? Boolean(b.ignoreLocalServer) : undefined,
+        includeMikrotik: b.includeMikrotik !== undefined ? Boolean(b.includeMikrotik) : undefined,
+      });
+
+      // Immediately resolve stale active alerts when excluded/disabled
+      if (!config.enabled) {
+        await db.run(
+          `UPDATE alerts
+           SET status = 'RESOLVED', resolved_at = NOW(), updated_at = NOW()
+           WHERE alert_type = 'traffic_anomaly' AND status IN ('ACTIVE', 'ACKNOWLEDGED')`
+        );
+      } else {
+        if (config.ignoreLocalServer) {
+          await db.run(
+            `UPDATE alerts
+             SET status = 'RESOLVED', resolved_at = NOW(), updated_at = NOW()
+             WHERE alert_type = 'traffic_anomaly'
+               AND status IN ('ACTIVE', 'ACKNOWLEDGED')
+               AND device_id IN (SELECT id FROM devices WHERE management_ip IN ('127.0.0.1', 'localhost', '::1'))`
+          );
+        }
+        if (!config.includeMikrotik) {
+          await db.run(
+            `UPDATE alerts
+             SET status = 'RESOLVED', resolved_at = NOW(), updated_at = NOW()
+             WHERE alert_type = 'traffic_anomaly'
+               AND status IN ('ACTIVE', 'ACKNOWLEDGED')
+               AND device_id IN (SELECT id FROM devices WHERE device_type IN ('mikrotik_router', 'mikrotik_switch'))`
+          );
+        }
+      }
+
+      await writeAuditLog(
+        req,
+        'UPDATE_TRAFFIC_ANOMALY_CONFIG',
+        'system_settings',
+        'traffic_anomaly_config',
+        `enabled=${config.enabled}, mult=${config.multiplier}x, minBaseline=${config.minBaselineMbps}Mbps, window=${config.windowMinutes}m, ignoreLocal=${config.ignoreLocalServer}, mikrotik=${config.includeMikrotik}`
+      );
+      res.json({ ok: true, config });
+    } catch (err) {
+      console.error('Update traffic anomaly settings error:', err);
+      res.status(500).json({ error: 'Gagal menyimpan pengaturan Traffic Anomaly' });
+    }
+  }
+);
+
+router.post(
+  '/alerts/traffic-anomaly/clear-resolved',
+  requirePermission('alerts:configure'),
+  async (req: AuthenticatedRequest, res) => {
+    try {
+      const del = await db.run(
+        `DELETE FROM alerts WHERE alert_type = 'traffic_anomaly' AND status = 'RESOLVED'`
+      );
+      await writeAuditLog(
+        req,
+        'CLEAR_TRAFFIC_ANOMALY_ALERTS',
+        'alerts',
+        'traffic_anomaly',
+        `Deleted ${del.changes || 0} resolved traffic_anomaly alerts`
+      );
+      res.json({ ok: true, deleted: Number(del.changes || 0) });
+    } catch (err) {
+      console.error('Clear resolved traffic anomaly alerts error:', err);
+      res.status(500).json({ error: 'Gagal membersihkan riwayat alert Traffic Anomaly' });
     }
   }
 );

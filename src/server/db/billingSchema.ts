@@ -1533,4 +1533,81 @@ Terima kasih atas pembayaran Anda.`;
       );
     }
   }
+
+  // 8. Ensure Mikhmon Klasik (MKS) preset template exists (safe for existing databases)
+  const mksExists = await db.queryOne<{ id: number }>(
+    "SELECT id FROM hotspot_voucher_templates WHERE preset_key = 'mikhmon_mks' LIMIT 1"
+  );
+  if (!mksExists) {
+    const defaultTpl = await db.queryOne<{ logo_url: string; business_name: string }>(
+      'SELECT logo_url, business_name FROM hotspot_voucher_templates ORDER BY is_default DESC, id ASC LIMIT 1'
+    );
+    const mksPriceColors = [
+      { price: 1000, label: '1rb', primary_color: '#FF1493', secondary_color: '#DCDCDC', background_color: '#FFFFFF', border_color: '#000000', text_color: '#000000' },
+      { price: 2000, label: '2rb', primary_color: '#8B008B', secondary_color: '#DCDCDC', background_color: '#FFFFFF', border_color: '#000000', text_color: '#000000' },
+      { price: 3000, label: '3rb', primary_color: '#666666', secondary_color: '#DCDCDC', background_color: '#FFFFFF', border_color: '#000000', text_color: '#000000' },
+      { price: 5000, label: '5rb', primary_color: '#FF4500', secondary_color: '#DCDCDC', background_color: '#FFFFFF', border_color: '#000000', text_color: '#000000' },
+      { price: 10000, label: '10rb', primary_color: '#E65100', secondary_color: '#DCDCDC', background_color: '#FFFFFF', border_color: '#000000', text_color: '#000000' },
+      { price: 15000, label: '15rb', primary_color: '#228B22', secondary_color: '#DCDCDC', background_color: '#FFFFFF', border_color: '#000000', text_color: '#000000' },
+      { price: 20000, label: '20rb', primary_color: '#008000', secondary_color: '#DCDCDC', background_color: '#FFFFFF', border_color: '#000000', text_color: '#000000' },
+      { price: 30000, label: '30rb', primary_color: '#FF00FF', secondary_color: '#DCDCDC', background_color: '#FFFFFF', border_color: '#000000', text_color: '#000000' },
+      { price: 60000, label: '60rb', primary_color: '#E60C00', secondary_color: '#DCDCDC', background_color: '#FFFFFF', border_color: '#000000', text_color: '#000000' },
+      { price: 70000, label: '70rb', primary_color: '#FF0000', secondary_color: '#DCDCDC', background_color: '#FFFFFF', border_color: '#000000', text_color: '#000000' },
+    ];
+    await db.run(
+      `INSERT INTO hotspot_voucher_templates (
+        name, preset_key, is_default, business_name, logo_url, voucher_title,
+        primary_color, secondary_color, background_color, text_color,
+        paper_size, paper_orientation, custom_paper_width_mm, custom_paper_height_mm,
+        voucher_width_mm, voucher_height_mm, columns_count, rows_count,
+        gap_mm, vouchers_per_page, border_width, border_color, border_radius,
+        font_family, font_size_px, logo_position, qr_position,
+        show_username, show_password, show_profile, show_price, show_validity,
+        show_contact, show_instructions, contact_text, instructions_text,
+        use_price_colors, price_colors_json
+      ) VALUES (
+        $1,$2,$3,$4,$5,$6,
+        $7,$8,$9,$10,
+        $11,$12,$13,$14,
+        $15,$16,$17,$18,
+        $19,$20,$21,$22,$23,
+        $24,$25,$26,$27,
+        1,1,1,1,1,
+        1,1,$28,$29,
+        1,$30
+      )`,
+      [
+        'Mikhmon Klasik (MKS)',
+        'mikhmon_mks',
+        0,
+        defaultTpl?.business_name || 'Khalifa Network',
+        defaultTpl?.logo_url || '',
+        'VOUCHER',
+        '#BA68C8',
+        '#DCDCDC',
+        '#FFFFFF',
+        '#000000',
+        'A4',
+        'landscape',
+        297,
+        210,
+        54,
+        35,
+        5,
+        5,
+        2.5,
+        25,
+        1,
+        '#000000',
+        0,
+        'Tahoma',
+        10,
+        'left',
+        'right',
+        'CS: 0822 4072 4572',
+        'Hubungkan ke WiFi lalu buka browser',
+        JSON.stringify(mksPriceColors),
+      ]
+    );
+  }
 }

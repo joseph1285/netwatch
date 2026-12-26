@@ -523,6 +523,50 @@ export function VoucherQrCanvas({
   );
 }
 
+export function isMikhmonMksPreset(template?: Partial<HotspotTemplateItem> | null): boolean {
+  return String(template?.preset_key || '').trim().toLowerCase() === 'mikhmon_mks';
+}
+
+export function splitRpParts(price: number): { currency: string; amount: string } {
+  const n = Math.max(0, Math.round(Number(price || 0)));
+  return {
+    currency: 'Rp',
+    amount: n.toLocaleString('id-ID'),
+  };
+}
+
+export function formatMikhmonValidity(raw?: string | null): string {
+  const s = String(raw || '').trim();
+  if (!s) return '';
+  if (/^\d+d$/i.test(s)) return `MASA AKTIF : ${s.slice(0, -1)} HARI`;
+  if (/^\d+h$/i.test(s)) return `MASA AKTIF : ${s.slice(0, -1)} Jam`;
+  if (/^\d+w$/i.test(s)) return `MASA AKTIF : ${Number(s.slice(0, -1)) * 7} HARI`;
+  if (/^\d+m$/i.test(s)) return `MASA AKTIF : ${s.slice(0, -1)} Menit`;
+  return `MASA AKTIF : ${s}`;
+}
+
+export function formatMikhmonDuration(raw?: string | null): string {
+  const s = String(raw || '').trim();
+  if (!s) return '';
+  const wdMatch = s.match(/^(\d+)w(\d+)d$/i);
+  if (wdMatch) return `Durasi: ${Number(wdMatch[1]) * 7 + Number(wdMatch[2])} HARI`;
+  if (/^\d+d$/i.test(s)) return `Durasi: ${s.slice(0, -1)} HARI`;
+  if (/^\d+h$/i.test(s)) return `Durasi: ${s.slice(0, -1)} Jam`;
+  if (/^\d+w$/i.test(s)) return `Durasi: ${Number(s.slice(0, -1)) * 7} HARI`;
+  return `Durasi: ${s}`;
+}
+
+export function formatMikhmonDataLimit(bytes?: number | null): string {
+  const b = Number(bytes || 0);
+  if (!Number.isFinite(b) || b <= 0) return '';
+  if (b >= 1024 * 1024 * 1024) {
+    const gb = b / (1024 * 1024 * 1024);
+    return `Kuota: ${Number.isInteger(gb) ? gb : gb.toFixed(1)} GB`;
+  }
+  const mb = b / (1024 * 1024);
+  return `Kuota: ${mb >= 10 ? Math.round(mb) : mb.toFixed(1)} MB`;
+}
+
 export function VoucherCardPreview({
   voucher,
   template,
@@ -553,6 +597,182 @@ export function VoucherCardPreview({
   }, [logoSrc]);
 
   const colors = resolveVoucherColors(voucher, template);
+  const isMks = isMikhmonMksPreset(template);
+
+  if (isMks) {
+    const wPx = Math.round(template.voucher_width_mm * 3.78 * scale);
+    const hPx = Math.round(template.voucher_height_mm * 3.78 * scale);
+    const showQr = template.qr_position !== 'hidden';
+    const showLogo = template.logo_position !== 'hidden' && Boolean(logoSrc) && !logoFailed;
+    const priceParts = splitRpParts(voucher.selling_price ?? 3000);
+    const validityLabel = formatMikhmonValidity(voucher.validity_text || voucher.session_timeout);
+    const durationLabel = formatMikhmonDuration(voucher.limit_uptime);
+    const dataLabel = formatMikhmonDataLimit(voucher.limit_bytes_total);
+    const dnsHost = settings?.hotspot_dns_name || 'hotspot.local';
+    const qrSize = Math.max(40, Math.round(hPx * 0.44));
+    const accent = colors.primary_color || '#BA68C8';
+    const codeLen = resolvedCode.length;
+    const codeFontPx = Math.max(9.5, Math.round((codeLen > 12 ? 10.5 : codeLen > 9 ? 12 : 14) * scale * 10) / 10);
+
+    return (
+      <div
+        style={{
+          width: `${wPx}px`,
+          height: `${hPx}px`,
+          background: `linear-gradient(122deg, ${colors.background_color || '#FFFFFF'} 0%, ${colors.background_color || '#FFFFFF'} 35%, ${template.secondary_color || '#DCDCDC'} 35.4%, ${template.secondary_color || '#DCDCDC'} 100%)`,
+          border: `${Math.max(1, template.border_width ?? 1)}px solid ${colors.border_color || '#000000'}`,
+          borderRadius: `${template.border_radius ?? 0}px`,
+          fontFamily: `${template.font_family || 'Tahoma'}, Tahoma, sans-serif`,
+          color: '#000000',
+        }}
+        className="overflow-hidden flex flex-col justify-between select-none box-border"
+      >
+        {/* Top Row: Logo + Big Price */}
+        <div
+          className="flex items-start justify-between shrink-0"
+          style={{ padding: `${Math.max(2, Math.round(4 * scale))}px ${Math.max(3, Math.round(5 * scale))}px 0` }}
+        >
+          <div className="min-w-0 flex items-center" style={{ height: `${Math.max(14, Math.round(20 * scale))}px` }}>
+            {showLogo ? (
+              <img
+                src={logoSrc}
+                alt={template.business_name || 'Logo'}
+                onError={() => setLogoFailed(true)}
+                style={{
+                  maxHeight: `${Math.max(13, Math.round(18 * scale))}px`,
+                  maxWidth: `${Math.max(48, Math.round(74 * scale))}px`,
+                }}
+                className="object-contain"
+              />
+            ) : (
+              <span
+                className="font-bold truncate leading-none"
+                style={{ fontSize: `${Math.max(7.5, Math.round(10 * scale))}px`, color: '#111111' }}
+              >
+                {template.business_name || 'Hotspot'}
+              </span>
+            )}
+          </div>
+          {Boolean(template.show_price) && (
+            <div
+              className="font-bold leading-none whitespace-nowrap shrink-0 flex items-start"
+              style={{ color: accent }}
+            >
+              <span style={{ fontSize: `${Math.max(6.5, Math.round(9 * scale))}px`, marginRight: '1px', marginTop: '1px' }}>
+                {priceParts.currency}
+              </span>
+              <span style={{ fontSize: `${Math.max(11, Math.round(18.5 * scale))}px`, letterSpacing: '-0.02em' }}>
+                {priceParts.amount}
+              </span>
+            </div>
+          )}
+        </div>
+
+        {/* Middle Row: Left Code + Instructions | Right Validity + QR */}
+        <div
+          className="flex-1 min-h-0 flex items-stretch justify-between"
+          style={{
+            padding: `${Math.max(1, Math.round(2 * scale))}px ${Math.max(3, Math.round(5 * scale))}px ${Math.max(1, Math.round(2 * scale))}px`,
+            gap: `${Math.max(3, Math.round(5 * scale))}px`,
+          }}
+        >
+          <div className="flex-1 min-w-0 flex flex-col justify-between text-center">
+            <div className="min-w-0">
+              {isSingle ? (
+                <>
+                  <div
+                    className="font-bold uppercase leading-tight"
+                    style={{
+                      fontSize: `${Math.max(6.5, Math.round(9.5 * scale))}px`,
+                      color: '#333333',
+                      borderBottom: `1px solid ${accent}`,
+                      paddingBottom: '1px',
+                    }}
+                  >
+                    {template.voucher_title || 'VOUCHER'}
+                  </div>
+                  {Boolean(template.show_username) && (
+                    <div
+                      className="font-bold leading-tight whitespace-nowrap overflow-hidden text-ellipsis"
+                      style={{
+                        fontSize: `${codeFontPx}px`,
+                        color: '#000000',
+                        borderBottom: `1px solid ${accent}`,
+                        padding: '1px 0',
+                        fontFamily: "'Courier New', Courier, monospace",
+                      }}
+                    >
+                      {resolvedCode}
+                    </div>
+                  )}
+                </>
+              ) : (
+                <div style={{ borderBottom: `1px solid ${accent}`, paddingBottom: '2px' }}>
+                  {Boolean(template.show_username) && (
+                    <div
+                      className="font-bold truncate leading-tight text-left"
+                      style={{ fontSize: `${Math.max(7.5, Math.round(9.5 * scale))}px`, color: '#000000' }}
+                    >
+                      <span className="font-normal opacity-75">User: </span>
+                      {resolvedCode}
+                    </div>
+                  )}
+                  {Boolean(template.show_password) && !voucher.no_password && (
+                    <div
+                      className="font-bold truncate leading-tight text-left"
+                      style={{ fontSize: `${Math.max(7.5, Math.round(9.5 * scale))}px`, color: '#000000' }}
+                    >
+                      <span className="font-normal opacity-75">Pass: </span>
+                      {voucher.password || '7319'}
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+            {Boolean(template.show_instructions) && (
+              <div
+                className="font-bold leading-[1.15] text-center line-clamp-3"
+                style={{ fontSize: `${Math.max(5.5, Math.round(6.8 * scale))}px`, color: '#111111' }}
+              >
+                {template.instructions_text || 'Hubungkan ke WiFi'}
+                <br />
+                ketik: {dnsHost}
+              </div>
+            )}
+          </div>
+
+          <div className="shrink-0 flex flex-col items-end justify-between">
+            {Boolean(template.show_validity) && (
+              <div
+                className="text-right font-bold leading-[1.15]"
+                style={{ fontSize: `${Math.max(5, Math.round(6.6 * scale))}px`, color: '#000000' }}
+              >
+                {validityLabel && <div>{validityLabel}</div>}
+                {durationLabel && <div>{durationLabel}</div>}
+                {dataLabel && <div>{dataLabel}</div>}
+              </div>
+            )}
+            {showQr && <VoucherQrCanvas text={qrUrl} size={qrSize} className="rounded-none p-0.5" />}
+          </div>
+        </div>
+
+        {/* Bottom Solid Accent CS Bar */}
+        {Boolean(template.show_contact) && (
+          <div
+            className="font-bold text-white truncate shrink-0"
+            style={{
+              backgroundColor: accent,
+              fontSize: `${Math.max(6.5, Math.round(8.5 * scale))}px`,
+              lineHeight: 1.25,
+              padding: `${Math.max(1.5, Math.round(2.5 * scale))}px ${Math.max(3, Math.round(5 * scale))}px`,
+            }}
+          >
+            {template.contact_text || 'CS: 0822 4072 4572'}
+          </div>
+        )}
+      </div>
+    );
+  }
   const isCompact = template.voucher_width_mm <= 58 || template.voucher_height_mm <= 37;
   const wPx = Math.round(template.voucher_width_mm * 3.78 * scale);
   const hPx = Math.round(template.voucher_height_mm * 3.78 * scale);
@@ -972,6 +1192,9 @@ export async function printVouchersViaIframe(
     pages.push(vouchers.slice(i, i + perPage).map((v, idx) => ({ v, qr: qrImages[i + idx] || '' })));
   }
 
+  const isMks = isMikhmonMksPreset(template);
+  const dnsHost = settings?.hotspot_dns_name || 'hotspot.local';
+
   const cardHtml = ({ v, qr }: { v: HotspotVoucherItem; qr: string }) => {
     const showQr = template.qr_position !== 'hidden' && qr;
     const showLogo = template.logo_position !== 'hidden' && Boolean(logoSrcForHtml);
@@ -979,6 +1202,55 @@ export async function printVouchersViaIframe(
     const durationLabel = v.validity_text || v.limit_uptime || v.session_timeout || '';
     const colors = resolveVoucherColors(v, template);
     const codeLen = String(v.username || '').length;
+
+    if (isMks) {
+      const accent = colors.primary_color || '#BA68C8';
+      const priceParts = splitRpParts(v.selling_price);
+      const mksValidity = formatMikhmonValidity(v.validity_text || v.session_timeout);
+      const mksDuration = formatMikhmonDuration(v.limit_uptime);
+      const mksData = formatMikhmonDataLimit(v.limit_bytes_total);
+      const mksQrMm = Math.min(16.5, Math.max(12, grid.cardH - 17));
+      const mksCodePx = codeLen > 12 ? 10.5 : codeLen > 9 ? 12 : 14;
+      return `
+        <div class="v-card mks-card" style="
+          width:${grid.cardW}mm;
+          height:${grid.cardH}mm;
+          background:linear-gradient(122deg, ${escapeHtmlSafe(colors.background_color || '#FFFFFF')} 0%, ${escapeHtmlSafe(colors.background_color || '#FFFFFF')} 35%, ${escapeHtmlSafe(template.secondary_color || '#DCDCDC')} 35.4%, ${escapeHtmlSafe(template.secondary_color || '#DCDCDC')} 100%);
+          border:${Math.max(1, Number(template.border_width ?? 1))}px solid ${escapeHtmlSafe(colors.border_color || '#000000')};
+          border-radius:${Number(template.border_radius ?? 0)}px;
+          font-family:${escapeHtmlSafe(template.font_family || 'Tahoma')}, Tahoma, sans-serif;
+        ">
+          <div class="mks-top">
+            <div class="mks-logo-wrap">
+              ${showLogo ? `<img src="${escapeHtmlSafe(logoSrcForHtml)}" class="mks-logo" />` : `<span class="mks-brand">${escapeHtmlSafe(template.business_name || 'Hotspot')}</span>`}
+            </div>
+            ${template.show_price ? `<div class="mks-price" style="color:${escapeHtmlSafe(accent)};"><small>${escapeHtmlSafe(priceParts.currency)}</small>${escapeHtmlSafe(priceParts.amount)}</div>` : ''}
+          </div>
+          <div class="mks-mid">
+            <div class="mks-left">
+              <div>
+                ${
+                  isSingle
+                    ? `<div class="mks-lbl" style="border-bottom-color:${escapeHtmlSafe(accent)};">${escapeHtmlSafe(template.voucher_title || 'VOUCHER')}</div>
+                       ${template.show_username ? `<div class="mks-code" style="border-bottom-color:${escapeHtmlSafe(accent)};font-size:${mksCodePx}px;">${escapeHtmlSafe(v.username)}</div>` : ''}`
+                    : `<div class="mks-dual" style="border-bottom-color:${escapeHtmlSafe(accent)};">
+                         ${template.show_username ? `<div><span>User:</span> <strong>${escapeHtmlSafe(v.username)}</strong></div>` : ''}
+                         ${template.show_password && !v.no_password ? `<div><span>Pass:</span> <strong>${escapeHtmlSafe(v.password)}</strong></div>` : ''}
+                       </div>`
+                }
+              </div>
+              ${template.show_instructions ? `<div class="mks-inst">${escapeHtmlSafe(template.instructions_text || 'Hubungkan ke WiFi')}<br/>ketik: ${escapeHtmlSafe(dnsHost)}</div>` : ''}
+            </div>
+            <div class="mks-right">
+              ${template.show_validity ? `<div class="mks-meta">${mksValidity ? `<div>${escapeHtmlSafe(mksValidity)}</div>` : ''}${mksDuration ? `<div>${escapeHtmlSafe(mksDuration)}</div>` : ''}${mksData ? `<div>${escapeHtmlSafe(mksData)}</div>` : ''}</div>` : ''}
+              ${showQr ? `<img src="${qr}" style="width:${mksQrMm}mm;height:${mksQrMm}mm;" class="mks-qr" />` : ''}
+            </div>
+          </div>
+          ${template.show_contact ? `<div class="mks-foot" style="background:${escapeHtmlSafe(accent)};">${escapeHtmlSafe(template.contact_text || 'CS: 0822 4072 4572')}</div>` : ''}
+        </div>
+      `;
+    }
+
     const codeFontPx = isCompact
       ? codeLen > 12
         ? 10.5
@@ -1073,6 +1345,24 @@ export async function printVouchersViaIframe(
     .v-cred span { font-family: sans-serif; font-size: 0.72em; font-weight: 600; opacity: 0.8; }
     .v-inst { font-size: ${isCompact ? '6.8px' : '7.8px'}; line-height: 1.2; color: #1E293B; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
     .v-foot { padding: ${isCompact ? '2px 6px' : '3px 6px'}; font-size: ${isCompact ? '7px' : '8px'}; font-weight: 600; line-height: 1.15; color: #1E293B; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; flex-shrink: 0; }
+    .mks-card { color: #000; }
+    .mks-top { display: flex; align-items: flex-start; justify-content: space-between; padding: 3px 5px 0; flex-shrink: 0; }
+    .mks-logo-wrap { height: 20px; display: flex; align-items: center; min-width: 0; }
+    .mks-logo { max-height: 18px; max-width: 76px; object-fit: contain; }
+    .mks-brand { font-size: 9.5px; font-weight: 800; color: #111; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .mks-price { font-weight: 800; font-size: 18.5px; line-height: 1; letter-spacing: -0.02em; white-space: nowrap; display: flex; align-items: flex-start; }
+    .mks-price small { font-size: 9px; margin-right: 1px; margin-top: 1px; font-weight: 700; }
+    .mks-mid { flex: 1; min-height: 0; display: flex; align-items: stretch; justify-content: space-between; gap: 4px; padding: 2px 5px; }
+    .mks-left { flex: 1; min-width: 0; display: flex; flex-direction: column; justify-content: space-between; text-align: center; }
+    .mks-lbl { font-size: 9px; font-weight: 700; text-transform: uppercase; color: #333; border-bottom: 1px solid #BA68C8; padding-bottom: 1px; line-height: 1.1; }
+    .mks-code { font-family: 'Courier New', Courier, monospace; font-weight: 800; color: #000; border-bottom: 1px solid #BA68C8; padding: 1.5px 0; line-height: 1.12; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .mks-dual { border-bottom: 1px solid #BA68C8; text-align: left; font-size: 9.5px; font-weight: 700; color: #000; line-height: 1.2; padding-bottom: 2px; }
+    .mks-dual span { font-weight: 400; opacity: 0.75; }
+    .mks-inst { font-size: 6.8px; font-weight: 700; line-height: 1.18; color: #111; text-align: center; }
+    .mks-right { flex-shrink: 0; display: flex; flex-direction: column; align-items: flex-end; justify-content: space-between; }
+    .mks-meta { text-align: right; font-size: 6.6px; font-weight: 700; line-height: 1.15; color: #000; }
+    .mks-qr { background: #fff; padding: 1px; image-rendering: pixelated; image-rendering: crisp-edges; }
+    .mks-foot { color: #fff; font-size: 8.5px; font-weight: 700; line-height: 1.25; padding: 2px 5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; flex-shrink: 0; }
   </style>
 </head>
 <body>
@@ -1164,6 +1454,129 @@ export async function exportVouchersToPdf(
     const isSingle = isSingleCodeVoucher(v);
     const durationLabel = v.validity_text || v.limit_uptime || v.session_timeout || '';
     const colors = resolveVoucherColors(v, template);
+
+    if (isMikhmonMksPreset(template)) {
+      const accent = colors.primary_color || '#BA68C8';
+      const priceParts = splitRpParts(v.selling_price);
+      const footH = template.show_contact ? 4.2 : 0;
+
+      // White card + MKS diagonal #DCDCDC triangle + crisp black border
+      doc.setFillColor(colors.background_color || '#FFFFFF');
+      doc.rect(x, y, cardW, cardH, 'F');
+      doc.setFillColor(template.secondary_color || '#DCDCDC');
+      doc.triangle(x + cardW * 0.34, y + cardH, x + cardW, y, x + cardW, y + cardH, 'F');
+      doc.setDrawColor(colors.border_color || '#000000');
+      doc.setLineWidth(0.35);
+      doc.rect(x, y, cardW, cardH, 'S');
+
+      // Logo / brand top-left
+      if (hasLogo) {
+        try {
+          doc.addImage(logoDataUrl, 'PNG', x + 1.5, y + 1.2, 14, 5.2);
+        } catch {
+          // ignore
+        }
+      } else {
+        doc.setFont('helvetica', 'bold');
+        doc.setFontSize(7.5);
+        doc.setTextColor('#111111');
+        doc.text((template.business_name || 'Hotspot').slice(0, 16), x + 1.5, y + 4.8);
+      }
+
+      // Big colored price top-right
+      if (template.show_price) {
+        doc.setTextColor(accent);
+        doc.setFont('helvetica', 'bold');
+        doc.setFontSize(13);
+        const amtW = doc.getTextWidth(priceParts.amount);
+        doc.text(priceParts.amount, x + cardW - 1.6, y + 5.8, { align: 'right' });
+        doc.setFontSize(6.5);
+        doc.text(priceParts.currency, x + cardW - 1.6 - amtW - 0.6, y + 3.8, { align: 'right' });
+      }
+
+      const leftW = cardW * 0.52;
+      const qr = qrImages[i];
+      const hasQr = Boolean(qr && template.qr_position !== 'hidden');
+      const qrMm = hasQr ? Math.min(16, cardH - footH - 13) : 0;
+
+      // Left column: VOUCHER + bold code + underline + instructions
+      if (isSingle) {
+        doc.setFont('helvetica', 'bold');
+        doc.setFontSize(6.8);
+        doc.setTextColor('#333333');
+        doc.text((template.voucher_title || 'VOUCHER').slice(0, 16), x + 1.5 + leftW / 2, y + 10.6, { align: 'center' });
+        doc.setDrawColor(accent);
+        doc.setLineWidth(0.35);
+        doc.line(x + 1.5, y + 11.4, x + 1.5 + leftW, y + 11.4);
+
+        if (template.show_username) {
+          doc.setFont('courier', 'bold');
+          const cStr = String(v.username || '');
+          doc.setFontSize(cStr.length > 10 ? 9.5 : 11.5);
+          doc.setTextColor('#000000');
+          doc.text(cStr.slice(0, 16), x + 1.5 + leftW / 2, y + 16.2, { align: 'center' });
+          doc.line(x + 1.5, y + 17.4, x + 1.5 + leftW, y + 17.4);
+        }
+      } else {
+        doc.setFont('courier', 'bold');
+        doc.setFontSize(8);
+        doc.setTextColor('#000000');
+        let dy = y + 11.4;
+        if (template.show_username) {
+          doc.text(`U: ${v.username}`.slice(0, 16), x + 1.5, dy);
+          dy += 4;
+        }
+        if (template.show_password && !v.no_password) {
+          doc.text(`P: ${v.password}`.slice(0, 16), x + 1.5, dy);
+          dy += 2;
+        }
+        doc.setDrawColor(accent);
+        doc.setLineWidth(0.35);
+        doc.line(x + 1.5, dy, x + 1.5 + leftW, dy);
+      }
+
+      if (template.show_instructions) {
+        doc.setFont('helvetica', 'bold');
+        doc.setFontSize(5.2);
+        doc.setTextColor('#111111');
+        const instText = `${template.instructions_text || 'Hubungkan ke WiFi'}\nketik: ${settings?.hotspot_dns_name || 'hotspot.local'}`;
+        const lines = doc.splitTextToSize(instText, leftW) as string[];
+        doc.text(lines.slice(0, 3), x + 1.5 + leftW / 2, y + cardH - footH - 6.2, { align: 'center' });
+      }
+
+      // Right column: validity/duration/data + QR
+      if (template.show_validity) {
+        doc.setFont('helvetica', 'bold');
+        doc.setFontSize(5);
+        doc.setTextColor('#000000');
+        const metaLines = [
+          formatMikhmonValidity(v.validity_text || v.session_timeout),
+          formatMikhmonDuration(v.limit_uptime),
+          formatMikhmonDataLimit(v.limit_bytes_total),
+        ].filter(Boolean);
+        let my = y + 9.2;
+        for (const ml of metaLines.slice(0, 3)) {
+          doc.text(ml, x + cardW - 1.5, my, { align: 'right' });
+          my += 2.3;
+        }
+      }
+
+      if (hasQr) {
+        doc.addImage(qr, 'PNG', x + cardW - qrMm - 1.5, y + cardH - footH - qrMm - 0.8, qrMm, qrMm);
+      }
+
+      // Solid CS footer strip
+      if (template.show_contact) {
+        doc.setFillColor(accent);
+        doc.rect(x, y + cardH - footH, cardW, footH, 'F');
+        doc.setFont('helvetica', 'bold');
+        doc.setFontSize(6.2);
+        doc.setTextColor('#FFFFFF');
+        doc.text((template.contact_text || 'CS: 0822 4072 4572').slice(0, 32), x + 1.6, y + cardH - 1.3);
+      }
+      continue;
+    }
+
     const codeBoxBg = mixHexColors(colors.primary_color, colors.background_color, 0.12);
     const codeBoxBorder = mixHexColors(colors.primary_color, colors.background_color, 0.55);
 

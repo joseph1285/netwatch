@@ -6,7 +6,7 @@ import { runIcmpPing } from '../collectors/icmp.ts';
 import { collectMikroTikMetrics, type CollectedInterface, type CollectedPppoeUser } from '../collectors/mikrotik.ts';
 import { collectLinuxMetrics } from '../collectors/linux.ts';
 import { calculateCounterDeltaBps } from '../collectors/bandwidth.ts';
-import { alertEngine } from './alerts.ts';
+import { alertEngine, getTrafficAnomalyConfig, isLocalDeviceIp } from './alerts.ts';
 
 interface DeviceRow {
   id: number;
@@ -698,15 +698,32 @@ export class MonitoringScheduler {
       );
 
       // 5. Evaluate Traffic Anomaly & Alert Rules
+      const anomalyCfg = await getTrafficAnomalyConfig();
       let trafficAnomalyRatio: number | null = null;
-      const baseline = await db.queryOne<{ avg_bw: number | null }>(
-        `SELECT AVG(rx_bps + tx_bps) as avg_bw FROM device_metrics
-         WHERE device_id = $1 AND id < (SELECT COALESCE(MAX(id), 0) FROM device_metrics WHERE device_id = $1)
-         LIMIT 30`,
-        [deviceId]
-      );
-      if (baseline?.avg_bw && baseline.avg_bw > 100_000) {
-        trafficAnomalyRatio = (totalRxBps + totalTxBps) / baseline.avg_bw;
+      const skipAnomaly =
+        !anomalyCfg.enabled ||
+        (anomalyCfg.ignoreLocalServer && isLocalDeviceIp(dev.management_ip)) ||
+        (!anomalyCfg.includeMikrotik && dev.device_type.startsWith('mikrotik'));
+
+      if (!skipAnomaly) {
+        const cutoffIso = new Date(Date.now() - anomalyCfg.windowMinutes * 60_000).toISOString();
+        const baseline = await db.queryOne<{ avg_bw: number | null; cnt: number }>(
+          `SELECT AVG(rx_bps + tx_bps) as avg_bw, COUNT(*) as cnt
+           FROM (
+             SELECT rx_bps, tx_bps
+             FROM device_metrics
+             WHERE device_id = $1
+               AND time >= $2
+               AND id < (SELECT COALESCE(MAX(id), 0) FROM device_metrics WHERE device_id = $1)
+             ORDER BY id DESC
+             LIMIT 120
+           ) t`,
+          [deviceId, cutoffIso]
+        );
+        const minBaselineBps = anomalyCfg.minBaselineMbps * 1_000_000;
+        if (baseline && Number(baseline.cnt || 0) >= 3 && baseline.avg_bw && baseline.avg_bw >= minBaselineBps) {
+          trafficAnomalyRatio = (totalRxBps + totalTxBps) / baseline.avg_bw;
+        }
       }
 
       await alertEngine.evaluateDevice({

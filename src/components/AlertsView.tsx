@@ -18,6 +18,7 @@ import {
   useToast,
 } from './ui';
 import { CustomerOfflineAlertTab } from './CustomerOfflineAlertTab';
+import { TrafficAnomalySettingsPanel } from './TrafficAnomalySettingsPanel';
 
 interface AlertRecord {
   id: number;
@@ -373,27 +374,30 @@ export function AlertsView() {
       )}
 
       {tab === 'rules' && (
-        <Panel className="overflow-hidden">
-          <div className="overflow-x-auto">
-            <table className="w-full text-left text-xs">
-              <thead>
-                <tr className="border-b border-[#E9E2F0] dark:border-[#2C2240] bg-[#FAF8FD] dark:bg-[#1E1730] text-[#766B83] dark:text-slate-400">
-                  <th className="py-3 px-4 font-semibold">Nama Aturan</th>
-                  <th className="py-3 px-3 font-semibold">Metrik</th>
-                  <th className="py-3 px-3 font-semibold">Warning</th>
-                  <th className="py-3 px-3 font-semibold">Critical</th>
-                  <th className="py-3 px-3 font-semibold text-right">Breaches / Cooldown</th>
-                  <th className="py-3 px-4 font-semibold text-right">Aktif</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-[#F1ECF7] dark:divide-[#2C2240]/70">
-                {rules.map((r) => (
-                  <RuleRow key={r.id} rule={r} onSave={(u) => updateRule.mutate(u)} />
-                ))}
-              </tbody>
-            </table>
-          </div>
-        </Panel>
+        <div className="space-y-4">
+          <TrafficAnomalySettingsPanel />
+          <Panel className="overflow-hidden">
+            <div className="overflow-x-auto">
+              <table className="w-full text-left text-xs">
+                <thead>
+                  <tr className="border-b border-[#E9E2F0] dark:border-[#2C2240] bg-[#FAF8FD] dark:bg-[#1E1730] text-[#766B83] dark:text-slate-400">
+                    <th className="py-3 px-4 font-semibold">Nama Aturan</th>
+                    <th className="py-3 px-3 font-semibold">Metrik</th>
+                    <th className="py-3 px-3 font-semibold">Warning</th>
+                    <th className="py-3 px-3 font-semibold">Critical</th>
+                    <th className="py-3 px-3 font-semibold text-right">Breaches / Cooldown</th>
+                    <th className="py-3 px-4 font-semibold text-right">Aktif</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[#F1ECF7] dark:divide-[#2C2240]/70">
+                  {rules.map((r) => (
+                    <RuleRow key={r.id} rule={r} onSave={(u) => updateRule.mutate(u)} />
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          </Panel>
+        </div>
       )}
 
       {tab === 'channels' && (

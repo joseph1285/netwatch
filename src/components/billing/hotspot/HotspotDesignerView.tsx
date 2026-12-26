@@ -880,6 +880,7 @@ export function HotspotDesignerView() {
                   <option value="DM Sans">DM Sans</option>
                   <option value="Outfit">Outfit</option>
                   <option value="JetBrains Mono">JetBrains Mono</option>
+                  <option value="Tahoma">Tahoma</option>
                 </Select>
                 <Input
                   type="number"

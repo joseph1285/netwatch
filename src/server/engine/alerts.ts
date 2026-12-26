@@ -44,6 +44,138 @@ export interface AlertEvalContext {
   trafficAnomalyRatio: number | null;
 }
 
+export interface TrafficAnomalyConfig {
+  enabled: boolean;
+  multiplier: number;
+  recoveryMultiplier: number;
+  minBaselineMbps: number;
+  windowMinutes: number;
+  consecutiveBreaches: number;
+  cooldownSeconds: number;
+  escalationMinutes: number;
+  ignoreLocalServer: boolean;
+  includeMikrotik: boolean;
+}
+
+export const TRAFFIC_ANOMALY_SETTING_KEY = 'traffic_anomaly_config';
+
+export const DEFAULT_TRAFFIC_ANOMALY_CONFIG: TrafficAnomalyConfig = {
+  enabled: true,
+  multiplier: 4.0,
+  recoveryMultiplier: 2.0,
+  minBaselineMbps: 5,
+  windowMinutes: 15,
+  consecutiveBreaches: 3,
+  cooldownSeconds: 1800,
+  escalationMinutes: 30,
+  ignoreLocalServer: true,
+  includeMikrotik: true,
+};
+
+export function isLocalDeviceIp(ip: string): boolean {
+  const norm = String(ip || '').trim().toLowerCase();
+  return norm === '127.0.0.1' || norm === 'localhost' || norm === '::1';
+}
+
+export function normalizeTrafficAnomalyConfig(
+  raw?: Partial<TrafficAnomalyConfig> | null
+): TrafficAnomalyConfig {
+  const d = DEFAULT_TRAFFIC_ANOMALY_CONFIG;
+  const num = (v: unknown, fallback: number, min: number, max: number) => {
+    const n = Number(v);
+    if (!Number.isFinite(n)) return fallback;
+    return Math.min(max, Math.max(min, n));
+  };
+  const multiplier = Math.round(num(raw?.multiplier, d.multiplier, 1.5, 50) * 10) / 10;
+  const rawRecovery = Math.round(num(raw?.recoveryMultiplier, d.recoveryMultiplier, 1.0, 49) * 10) / 10;
+  const recoveryMultiplier = Math.min(rawRecovery, Math.max(1.0, Math.round((multiplier - 0.3) * 10) / 10));
+  return {
+    enabled: raw?.enabled !== undefined ? Boolean(raw.enabled) : d.enabled,
+    multiplier,
+    recoveryMultiplier,
+    minBaselineMbps: Math.round(num(raw?.minBaselineMbps, d.minBaselineMbps, 0.1, 10000) * 10) / 10,
+    windowMinutes: Math.round(num(raw?.windowMinutes, d.windowMinutes, 5, 180)),
+    consecutiveBreaches: Math.round(num(raw?.consecutiveBreaches, d.consecutiveBreaches, 1, 20)),
+    cooldownSeconds: Math.round(num(raw?.cooldownSeconds, d.cooldownSeconds, 60, 86400)),
+    escalationMinutes: Math.round(num(raw?.escalationMinutes, d.escalationMinutes, 0, 1440)),
+    ignoreLocalServer: raw?.ignoreLocalServer !== undefined ? Boolean(raw.ignoreLocalServer) : d.ignoreLocalServer,
+    includeMikrotik: raw?.includeMikrotik !== undefined ? Boolean(raw.includeMikrotik) : d.includeMikrotik,
+  };
+}
+
+let cachedAnomalyConfig: { value: TrafficAnomalyConfig; expiresAt: number } | null = null;
+
+export function invalidateTrafficAnomalyConfigCache(): void {
+  cachedAnomalyConfig = null;
+}
+
+export async function getTrafficAnomalyConfig(forceFresh = false): Promise<TrafficAnomalyConfig> {
+  if (!forceFresh && cachedAnomalyConfig && cachedAnomalyConfig.expiresAt > Date.now()) {
+    return cachedAnomalyConfig.value;
+  }
+  try {
+    const row = await db.queryOne<{ value: string }>(
+      'SELECT value FROM system_settings WHERE key = $1',
+      [TRAFFIC_ANOMALY_SETTING_KEY]
+    );
+    let value: TrafficAnomalyConfig;
+    if (row?.value) {
+      const parsed = JSON.parse(row.value) as Partial<TrafficAnomalyConfig>;
+      value = normalizeTrafficAnomalyConfig(parsed);
+    } else {
+      const legacy = await db.queryOne<{ value: string }>(
+        "SELECT value FROM system_settings WHERE key = 'traffic_anomaly_multiplier'"
+      );
+      const legacyMult = legacy?.value ? Number(legacy.value) : NaN;
+      value = normalizeTrafficAnomalyConfig(
+        Number.isFinite(legacyMult) && legacyMult >= 1.5 ? { multiplier: legacyMult } : undefined
+      );
+    }
+    cachedAnomalyConfig = { value, expiresAt: Date.now() + 15_000 };
+    return value;
+  } catch {
+    return DEFAULT_TRAFFIC_ANOMALY_CONFIG;
+  }
+}
+
+export async function saveTrafficAnomalyConfig(
+  patch: Partial<TrafficAnomalyConfig>
+): Promise<TrafficAnomalyConfig> {
+  const current = await getTrafficAnomalyConfig(true);
+  const next = normalizeTrafficAnomalyConfig({ ...current, ...patch });
+  const payload = JSON.stringify(next);
+  const existing = await db.queryOne<{ key: string }>(
+    'SELECT key FROM system_settings WHERE key = $1',
+    [TRAFFIC_ANOMALY_SETTING_KEY]
+  );
+  if (existing) {
+    await db.run(
+      'UPDATE system_settings SET value = $1, updated_at = CURRENT_TIMESTAMP WHERE key = $2',
+      [payload, TRAFFIC_ANOMALY_SETTING_KEY]
+    );
+  } else {
+    await db.run(
+      'INSERT INTO system_settings (key, value, description) VALUES ($1, $2, $3)',
+      [
+        TRAFFIC_ANOMALY_SETTING_KEY,
+        payload,
+        'Configurable Traffic Anomaly detection settings (thresholds, window, cooldown, exclusions)',
+      ]
+    );
+  }
+  const legacyExists = await db.queryOne<{ key: string }>(
+    "SELECT key FROM system_settings WHERE key = 'traffic_anomaly_multiplier'"
+  );
+  if (legacyExists) {
+    await db.run(
+      "UPDATE system_settings SET value = $1, updated_at = CURRENT_TIMESTAMP WHERE key = 'traffic_anomaly_multiplier'",
+      [String(next.multiplier)]
+    );
+  }
+  invalidateTrafficAnomalyConfigCache();
+  return next;
+}
+
 // Track consecutive rule breaches in memory per dedupKey
 const breachCounters = new Map<string, number>();
 
@@ -275,31 +407,54 @@ export class AlertEngine {
       }
     }
 
-    // Traffic anomaly evaluation (3x trailing baseline)
-    if (ctx.trafficAnomalyRatio !== null && ctx.trafficAnomalyRatio >= 3.0) {
-      await this.triggerOrUpdateAlert({
-        deviceId: ctx.deviceId,
+    // Traffic anomaly evaluation (configurable)
+    const anomalyCfg = await getTrafficAnomalyConfig();
+    const anomalyDedupKey = `${ctx.deviceId}:traffic_anomaly`;
+    const isExcluded =
+      !anomalyCfg.enabled ||
+      (anomalyCfg.ignoreLocalServer && isLocalDeviceIp(ctx.deviceIp)) ||
+      (!anomalyCfg.includeMikrotik && ctx.deviceType.startsWith('mikrotik'));
+
+    if (isExcluded) {
+      breachCounters.delete(anomalyDedupKey);
+      await this.resolveAlertIfActive({
+        dedupKey: anomalyDedupKey,
         deviceName: ctx.deviceName,
         deviceIp: ctx.deviceIp,
-        ruleId: null,
-        dedupKey: `${ctx.deviceId}:traffic_anomaly`,
-        alertType: 'traffic_anomaly',
-        severity: 'HIGH',
-        title: `Traffic Anomaly on ${ctx.deviceName}`,
-        message: `Current bandwidth is ${ctx.trafficAnomalyRatio.toFixed(1)}x above trailing 15m baseline`,
-        metricValue: ctx.trafficAnomalyRatio,
-        thresholdValue: 3.0,
-        cooldownSeconds: 300,
-        escalationMinutes: 15,
+        notifyRecovery: false,
+        recoveryMessage: 'Deteksi Traffic Anomaly dinonaktifkan atau perangkat dikecualikan.',
       });
-    } else if (ctx.trafficAnomalyRatio !== null && ctx.trafficAnomalyRatio < 2.0) {
+    } else if (ctx.trafficAnomalyRatio !== null && ctx.trafficAnomalyRatio >= anomalyCfg.multiplier) {
+      const nextCount = (breachCounters.get(anomalyDedupKey) || 0) + 1;
+      breachCounters.set(anomalyDedupKey, nextCount);
+      if (nextCount >= anomalyCfg.consecutiveBreaches) {
+        await this.triggerOrUpdateAlert({
+          deviceId: ctx.deviceId,
+          deviceName: ctx.deviceName,
+          deviceIp: ctx.deviceIp,
+          ruleId: null,
+          dedupKey: anomalyDedupKey,
+          alertType: 'traffic_anomaly',
+          severity: 'HIGH',
+          title: `Traffic Anomaly on ${ctx.deviceName}`,
+          message: `Current bandwidth is ${ctx.trafficAnomalyRatio.toFixed(1)}x above trailing ${anomalyCfg.windowMinutes}m baseline (threshold ${anomalyCfg.multiplier.toFixed(1)}x)`,
+          metricValue: ctx.trafficAnomalyRatio,
+          thresholdValue: anomalyCfg.multiplier,
+          cooldownSeconds: anomalyCfg.cooldownSeconds,
+          escalationMinutes: anomalyCfg.escalationMinutes,
+        });
+      }
+    } else if (ctx.trafficAnomalyRatio !== null && ctx.trafficAnomalyRatio < anomalyCfg.recoveryMultiplier) {
+      breachCounters.delete(anomalyDedupKey);
       await this.resolveAlertIfActive({
-        dedupKey: `${ctx.deviceId}:traffic_anomaly`,
+        dedupKey: anomalyDedupKey,
         deviceName: ctx.deviceName,
         deviceIp: ctx.deviceIp,
         notifyRecovery: true,
-        recoveryMessage: 'Traffic bandwidth returned within normal baseline bounds.',
+        recoveryMessage: `Traffic bandwidth kembali normal (< ${anomalyCfg.recoveryMultiplier.toFixed(1)}x baseline ${anomalyCfg.windowMinutes}m).`,
       });
+    } else if (ctx.trafficAnomalyRatio === null) {
+      breachCounters.delete(anomalyDedupKey);
     }
   }
 }
