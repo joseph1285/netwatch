@@ -36,6 +36,7 @@ import {
   printVouchersViaIframe,
   resolvePaperMm,
   resolvePaperOrientation,
+  resolvePrintGrid,
   resolveTemplateLogoSrc,
   useHasPermission,
   VoucherCardPreview,
@@ -530,11 +531,18 @@ export function HotspotDesignerView() {
     const h = Number(draft.custom_paper_height_mm || 297);
     const shortSide = Math.min(w, h);
     const longSide = Math.max(w, h);
-    setDraft({
+    const nextBase: HotspotTemplateItem = {
       ...draft,
       paper_orientation: value,
       custom_paper_width_mm: value === 'landscape' ? longSide : shortSide,
       custom_paper_height_mm: value === 'landscape' ? shortSide : longSide,
+    };
+    const grid = resolvePrintGrid(nextBase, { autoFit: true });
+    setDraft({
+      ...nextBase,
+      columns_count: grid.cols,
+      rows_count: grid.rows,
+      vouchers_per_page: grid.perPage,
     });
   };
 

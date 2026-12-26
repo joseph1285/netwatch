@@ -741,10 +741,82 @@ export function resolvePaperMm(template: HotspotTemplateItem): { width: number; 
     : { width: shortSide, height: longSide };
 }
 
+export function resolvePrintGrid(
+  template: HotspotTemplateItem,
+  options?: { autoFit?: boolean; overrideCols?: number }
+): {
+  cols: number;
+  rows: number;
+  perPage: number;
+  cardW: number;
+  cardH: number;
+  gap: number;
+  paper: { width: number; height: number };
+  fitCols: number;
+  fitRows: number;
+} {
+  const paper = resolvePaperMm(template);
+  const gap = Math.max(0, Number(template.gap_mm ?? 3));
+  const isThermal = template.paper_size === 'thermal_58' || template.paper_size === 'thermal_80';
+  const cardW = Math.min(Math.max(20, paper.width - 6), Math.max(20, Number(template.voucher_width_mm || 62)));
+  const cardH = Math.min(Math.max(15, paper.height - 6), Math.max(15, Number(template.voucher_height_mm || 36)));
+
+  if (isThermal) {
+    const usableH = Math.max(cardH, paper.height - 8);
+    const fitRows = Math.max(1, Math.floor((usableH + gap) / (cardH + gap)));
+    return {
+      cols: 1,
+      rows: Math.max(1, Number(template.rows_count || fitRows)),
+      perPage: Math.max(1, Number(template.rows_count || fitRows)),
+      cardW,
+      cardH,
+      gap,
+      paper,
+      fitCols: 1,
+      fitRows,
+    };
+  }
+
+  // Reserve 5mm print margin per side (10mm total)
+  const usableW = Math.max(cardW, paper.width - 10);
+  const usableH = Math.max(cardH, paper.height - 10);
+  const fitCols = Math.max(1, Math.floor((usableW + gap) / (cardW + gap)));
+  const fitRows = Math.max(1, Math.floor((usableH + gap) / (cardH + gap)));
+
+  const savedCols = Math.max(1, Number(template.columns_count || 3));
+  const savedRows = Math.max(1, Number(template.rows_count || 7));
+
+  let cols: number;
+  let rows: number;
+  if (options?.overrideCols && options.overrideCols > 0) {
+    cols = Math.min(Math.max(1, options.overrideCols), Math.max(1, fitCols));
+    rows = fitRows;
+  } else if (options?.autoFit) {
+    cols = fitCols;
+    rows = fitRows;
+  } else {
+    cols = Math.min(savedCols, fitCols);
+    rows = Math.min(savedRows, fitRows);
+  }
+
+  return {
+    cols,
+    rows,
+    perPage: Math.max(1, cols * rows),
+    cardW,
+    cardH,
+    gap,
+    paper,
+    fitCols,
+    fitRows,
+  };
+}
+
 export async function printVouchersViaIframe(
   vouchers: HotspotVoucherItem[],
   template: HotspotTemplateItem,
-  settings?: Partial<HotspotSettingsItem> | null
+  settings?: Partial<HotspotSettingsItem> | null,
+  gridOptions?: { autoFit?: boolean; overrideCols?: number }
 ): Promise<void> {
   if (vouchers.length === 0) return;
 
@@ -771,12 +843,13 @@ export async function printVouchersViaIframe(
         : '');
 
   const orientation = resolvePaperOrientation(template);
-  const paper = resolvePaperMm(template);
+  const grid = resolvePrintGrid(template, gridOptions);
+  const paper = grid.paper;
   const pageSizeCss =
     template.paper_size === 'A4' || template.paper_size === 'A5'
       ? `${template.paper_size} ${orientation}`
       : `${paper.width}mm ${paper.height}mm`;
-  const perPage = Math.max(1, Number(template.vouchers_per_page || template.columns_count * template.rows_count || 21));
+  const perPage = grid.perPage;
   const pages: Array<Array<{ v: HotspotVoucherItem; qr: string }>> = [];
   for (let i = 0; i < vouchers.length; i += perPage) {
     pages.push(vouchers.slice(i, i + perPage).map((v, idx) => ({ v, qr: qrImages[i + idx] || '' })));
@@ -851,13 +924,14 @@ export async function printVouchersViaIframe(
   <meta charset="utf-8" />
   <title>Cetak Voucher Hotspot</title>
   <style>
-    @page { size: ${pageSizeCss}; margin: 5mm; }
+    @page { size: ${pageSizeCss}; margin: 4mm; }
     * { box-sizing: border-box; -webkit-print-color-adjust: exact !important; print-color-adjust: exact !important; }
     body { margin: 0; padding: 0; background: #fff; }
     .page {
       display: grid;
-      grid-template-columns: repeat(${Math.max(1, Number(template.columns_count || 3))}, ${template.voucher_width_mm}mm);
-      gap: ${Number(template.gap_mm ?? 3)}mm;
+      grid-template-columns: repeat(${grid.cols}, ${grid.cardW}mm);
+      gap: ${grid.gap}mm;
+      justify-content: center;
       align-content: start;
       page-break-after: always;
     }
@@ -908,25 +982,22 @@ export async function exportVouchersToPdf(
   vouchers: HotspotVoucherItem[],
   template: HotspotTemplateItem,
   settings?: Partial<HotspotSettingsItem> | null,
-  fileName = 'voucher-hotspot.pdf'
+  fileName = 'voucher-hotspot.pdf',
+  gridOptions?: { autoFit?: boolean; overrideCols?: number }
 ): Promise<void> {
   if (vouchers.length === 0) return;
   const orientation = resolvePaperOrientation(template);
-  const paper = resolvePaperMm(template);
+  const grid = resolvePrintGrid(template, gridOptions);
+  const paper = grid.paper;
   const doc = new jsPDF({
     orientation,
     unit: 'mm',
     format: [paper.width, paper.height],
   });
 
-  const cols = Math.max(1, Number(template.columns_count || 3));
-  const rows = Math.max(1, Number(template.rows_count || 7));
-  const perPage = Math.max(1, Number(template.vouchers_per_page || cols * rows));
-  const gap = Math.max(1, Number(template.gap_mm ?? 3));
-  const cardW = Math.min(paper.width - 8, Number(template.voucher_width_mm || 62));
-  const cardH = Math.min(paper.height - 8, Number(template.voucher_height_mm || 36));
+  const { cols, rows, perPage, gap, cardW, cardH } = grid;
   const marginX = Math.max(3, (paper.width - (cols * cardW + (cols - 1) * gap)) / 2);
-  const marginY = 5;
+  const marginY = Math.max(4, (paper.height - (rows * cardH + (rows - 1) * gap)) / 2);
 
   const rawLogoSrc = resolveTemplateLogoSrc(template);
   const [qrImages, logoDataUrl] = await Promise.all([
@@ -1084,15 +1155,34 @@ export function VoucherPrintSheetModal({
 
   const activeTemplate = templates.find((t) => t.id === selectedTplId) || templates[0];
   const [paperOrientation, setPaperOrientation] = useState<'portrait' | 'landscape'>('portrait');
+  const [overrideCols, setOverrideCols] = useState<number>(0);
   useEffect(() => {
     if (activeTemplate) {
       setPaperOrientation(resolvePaperOrientation(activeTemplate));
+      setOverrideCols(0);
     }
   }, [activeTemplate?.id, activeTemplate?.paper_orientation]);
+
+  const savedOrientation = resolvePaperOrientation(activeTemplate);
+  const shouldAutoFit = paperOrientation !== savedOrientation;
+  const gridOptions = {
+    autoFit: shouldAutoFit,
+    overrideCols: overrideCols > 0 ? overrideCols : undefined,
+  };
 
   const effectiveTemplate: HotspotTemplateItem | undefined = activeTemplate
     ? { ...activeTemplate, paper_orientation: paperOrientation }
     : undefined;
+  const activeGrid = effectiveTemplate ? resolvePrintGrid(effectiveTemplate, gridOptions) : null;
+  const effectiveTemplateWithGrid: HotspotTemplateItem | undefined =
+    effectiveTemplate && activeGrid
+      ? {
+          ...effectiveTemplate,
+          columns_count: activeGrid.cols,
+          rows_count: activeGrid.rows,
+          vouchers_per_page: activeGrid.perPage,
+        }
+      : effectiveTemplate;
   const [exporting, setExporting] = useState(false);
 
   return (
@@ -1100,11 +1190,11 @@ export function VoucherPrintSheetModal({
       <div className="space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-[#E9E2F0] dark:border-[#2B223D]">
           <div className="flex flex-wrap items-center gap-2.5 min-w-0">
-            <span className="text-xs font-medium text-[#766B83] dark:text-[#B5A8C9] whitespace-nowrap">Template Desain:</span>
+            <span className="text-xs font-medium text-[#766B83] dark:text-[#B5A8C9] whitespace-nowrap">Template:</span>
             <Select
               value={activeTemplate?.id || ''}
               onChange={(e) => setSelectedTplId(Number(e.target.value))}
-              className="w-52 text-xs py-1.5"
+              className="w-48 text-xs py-1.5"
             >
               {templates.map((t) => (
                 <option key={t.id} value={t.id}>
@@ -1119,7 +1209,10 @@ export function VoucherPrintSheetModal({
             >
               <button
                 type="button"
-                onClick={() => setPaperOrientation('portrait')}
+                onClick={() => {
+                  setPaperOrientation('portrait');
+                  setOverrideCols(0);
+                }}
                 className={cn(
                   'inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-medium transition-colors cursor-pointer',
                   paperOrientation === 'portrait'
@@ -1133,7 +1226,10 @@ export function VoucherPrintSheetModal({
               </button>
               <button
                 type="button"
-                onClick={() => setPaperOrientation('landscape')}
+                onClick={() => {
+                  setPaperOrientation('landscape');
+                  setOverrideCols(0);
+                }}
                 className={cn(
                   'inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-medium transition-colors cursor-pointer',
                   paperOrientation === 'landscape'
@@ -1146,20 +1242,44 @@ export function VoucherPrintSheetModal({
                 <span>Landscape</span>
               </button>
             </div>
+            {activeGrid && activeTemplate?.paper_size !== 'thermal_58' && activeTemplate?.paper_size !== 'thermal_80' && (
+              <Select
+                value={overrideCols}
+                onChange={(e) => setOverrideCols(Number(e.target.value))}
+                className="w-32 text-xs py-1.5"
+                title="Jumlah kolom per baris"
+              >
+                <option value={0}>Kolom: Otomatis ({activeGrid.cols})</option>
+                {[1, 2, 3, 4, 5, 6]
+                  .filter((n) => n <= Math.max(activeGrid.fitCols, 1))
+                  .map((n) => (
+                    <option key={n} value={n}>
+                      {n} kolom
+                    </option>
+                  ))}
+              </Select>
+            )}
             <span className="text-xs text-[#766B83] font-mono tabular-nums">
               {vouchers.length} voucher
+              {activeGrid ? ` · ${activeGrid.cols}×${activeGrid.rows} (${activeGrid.perPage}/hal)` : ''}
             </span>
           </div>
           <div className="flex items-center gap-2">
             <Button
               variant="secondary"
               size="sm"
-              disabled={!effectiveTemplate || exporting}
+              disabled={!effectiveTemplateWithGrid || exporting}
               onClick={async () => {
-                if (!effectiveTemplate) return;
+                if (!effectiveTemplateWithGrid) return;
                 setExporting(true);
                 try {
-                  await exportVouchersToPdf(vouchers, effectiveTemplate, settingsData?.settings);
+                  await exportVouchersToPdf(
+                    vouchers,
+                    effectiveTemplateWithGrid,
+                    settingsData?.settings,
+                    'voucher-hotspot.pdf',
+                    gridOptions
+                  );
                 } finally {
                   setExporting(false);
                 }
@@ -1171,8 +1291,11 @@ export function VoucherPrintSheetModal({
             <Button
               variant="primary"
               size="sm"
-              disabled={!effectiveTemplate}
-              onClick={() => effectiveTemplate && void printVouchersViaIframe(vouchers, effectiveTemplate, settingsData?.settings)}
+              disabled={!effectiveTemplateWithGrid}
+              onClick={() =>
+                effectiveTemplateWithGrid &&
+                void printVouchersViaIframe(vouchers, effectiveTemplateWithGrid, settingsData?.settings, gridOptions)
+              }
             >
               <Printer className="h-3.5 w-3.5" />
               Cetak Sekarang
@@ -1180,14 +1303,19 @@ export function VoucherPrintSheetModal({
           </div>
         </div>
 
-        {effectiveTemplate && (
-          <div className="max-h-[60vh] overflow-y-auto rounded-xl bg-[#F7F5FA] dark:bg-[#120D1D] p-4 border border-[#E9E2F0] dark:border-[#2B223D]">
-            <div className="flex flex-wrap gap-3 justify-center">
+        {effectiveTemplateWithGrid && activeGrid && (
+          <div className="max-h-[60vh] overflow-auto rounded-xl bg-[#F7F5FA] dark:bg-[#120D1D] p-4 border border-[#E9E2F0] dark:border-[#2B223D]">
+            <div
+              className="grid gap-3 justify-center mx-auto w-fit"
+              style={{
+                gridTemplateColumns: `repeat(${activeGrid.cols}, max-content)`,
+              }}
+            >
               {vouchers.slice(0, 60).map((v) => (
                 <VoucherCardPreview
                   key={v.id}
                   voucher={v}
-                  template={effectiveTemplate}
+                  template={effectiveTemplateWithGrid}
                   settings={settingsData?.settings}
                 />
               ))}
