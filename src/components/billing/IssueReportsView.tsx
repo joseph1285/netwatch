@@ -40,6 +40,8 @@ interface AdminIssueReport {
   ip_snapshot: string;
   telegram_sent: number;
   telegram_error: string;
+  wa_notify_status?: string;
+  wa_notify_message?: string;
   created_at: string;
   updated_at: string;
 }
@@ -85,6 +87,7 @@ export function IssueReportsView() {
   const [selected, setSelected] = useState<AdminIssueReport | null>(null);
   const [editStatus, setEditStatus] = useState<AdminIssueReport['status']>('open');
   const [editReply, setEditReply] = useState('');
+  const [notifyWhatsapp, setNotifyWhatsapp] = useState(true);
   const [deleteTarget, setDeleteTarget] = useState<AdminIssueReport | null>(null);
 
   const queryParams = new URLSearchParams();
@@ -97,15 +100,38 @@ export function IssueReportsView() {
   });
 
   const updateMutation = useMutation({
-    mutationFn: (payload: { id: number; status: AdminIssueReport['status']; admin_reply: string }) =>
-      apiFetch<{ ok: boolean }>(`/api/billing/issue-reports/${payload.id}`, {
+    mutationFn: (payload: {
+      id: number;
+      status: AdminIssueReport['status'];
+      admin_reply: string;
+      notify_whatsapp: boolean;
+    }) =>
+      apiFetch<{
+        ok: boolean;
+        whatsapp?: { queued: boolean; messageId?: number; skippedReason?: string } | null;
+      }>(`/api/billing/issue-reports/${payload.id}`, {
         method: 'PUT',
-        body: JSON.stringify({ status: payload.status, admin_reply: payload.admin_reply }),
+        body: JSON.stringify({
+          status: payload.status,
+          admin_reply: payload.admin_reply,
+          notify_whatsapp: payload.notify_whatsapp,
+        }),
       }),
-    onSuccess: () => {
+    onSuccess: (res) => {
       setSelected(null);
       void queryClient.invalidateQueries({ queryKey: ['billing-issue-reports'] });
-      toast({ title: 'Laporan gangguan diperbarui', variant: 'success' });
+      const waDesc = res.whatsapp
+        ? res.whatsapp.queued
+          ? 'Notifikasi WhatsApp otomatis masuk antrean pengiriman.'
+          : res.whatsapp.skippedReason
+            ? `WhatsApp dilewati: ${res.whatsapp.skippedReason}`
+            : undefined
+        : undefined;
+      toast({
+        title: 'Laporan gangguan diperbarui',
+        description: waDesc,
+        variant: 'success',
+      });
     },
     onError: (err) => {
       toast({
@@ -137,6 +163,7 @@ export function IssueReportsView() {
     setSelected(r);
     setEditStatus(r.status);
     setEditReply(r.admin_reply || '');
+    setNotifyWhatsapp(true);
   };
 
   const summary = data?.summary || { total: 0, open: 0, in_progress: 0, resolved: 0 };
@@ -259,6 +286,16 @@ export function IssueReportsView() {
                         <div className="text-[11px] text-[#766B83] dark:text-[#9D8FB5] mt-1 flex items-center gap-1">
                           <MessageSquareText className="h-3 w-3 shrink-0" />
                           <span className="truncate">Balasan: {r.admin_reply}</span>
+                        </div>
+                      )}
+                      {r.wa_notify_status === 'queued' && (
+                        <div className="text-[10px] text-emerald-600 dark:text-emerald-400 mt-0.5 font-medium">
+                          WA update terkirim ke antrean
+                        </div>
+                      )}
+                      {r.wa_notify_status === 'skipped' && r.wa_notify_message && (
+                        <div className="text-[10px] text-amber-600 dark:text-amber-400 mt-0.5 truncate" title={r.wa_notify_message}>
+                          WA dilewati: {r.wa_notify_message}
                         </div>
                       )}
                     </td>
@@ -384,7 +421,24 @@ export function IssueReportsView() {
               />
             </div>
 
-            <div className="flex justify-end gap-2 pt-2">
+            <label className="flex items-start gap-2.5 p-3 rounded-xl border border-[#E9E2F0] dark:border-[#2B223D] bg-[#FAF8FC] dark:bg-[#140F20] cursor-pointer">
+              <input
+                type="checkbox"
+                checked={notifyWhatsapp}
+                onChange={(e) => setNotifyWhatsapp(e.target.checked)}
+                className="mt-0.5 rounded border-[#E9E2F0] text-[#9333EA] focus:ring-[#9333EA]"
+              />
+              <div className="text-[11px] leading-snug">
+                <div className="font-semibold text-[#241B32] dark:text-[#F4EFFA]">
+                  Kirim notifikasi WhatsApp otomatis ke pelanggan
+                </div>
+                <div className="text-[#766B83] dark:text-[#9D8FB5]">
+                  Terkirim otomatis via WhatsApp Gateway saat status diubah ke <strong>Diproses / Selesai</strong> atau ada balasan baru.
+                </div>
+              </div>
+            </label>
+
+            <div className="flex justify-end gap-2 pt-1">
               <Button variant="secondary" size="sm" onClick={() => setSelected(null)}>
                 Batal
               </Button>
@@ -396,6 +450,7 @@ export function IssueReportsView() {
                     id: selected.id,
                     status: editStatus,
                     admin_reply: editReply,
+                    notify_whatsapp: notifyWhatsapp,
                   })
                 }
               >

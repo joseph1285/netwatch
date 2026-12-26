@@ -607,6 +607,8 @@ export function initBillingSqliteTables(sqliteDb: DatabaseSync): void {
       ip_snapshot TEXT NOT NULL DEFAULT '',
       telegram_sent INTEGER NOT NULL DEFAULT 0,
       telegram_error TEXT NOT NULL DEFAULT '',
+      wa_notify_status TEXT NOT NULL DEFAULT '',
+      wa_notify_message TEXT NOT NULL DEFAULT '',
       created_at TEXT NOT NULL DEFAULT (datetime('now')),
       updated_at TEXT NOT NULL DEFAULT (datetime('now'))
     );
@@ -862,6 +864,8 @@ export function initBillingSqliteTables(sqliteDb: DatabaseSync): void {
   ensureCol('hotspot_voucher_templates', 'use_price_colors', 'INTEGER NOT NULL DEFAULT 1');
   ensureCol('hotspot_voucher_templates', 'price_colors_json', "TEXT NOT NULL DEFAULT '[]'");
   ensureCol('hotspot_voucher_templates', 'paper_orientation', "TEXT NOT NULL DEFAULT 'portrait'");
+  ensureCol('customer_issue_reports', 'wa_notify_status', "TEXT NOT NULL DEFAULT ''");
+  ensureCol('customer_issue_reports', 'wa_notify_message', "TEXT NOT NULL DEFAULT ''");
   sqliteDb.exec('CREATE INDEX IF NOT EXISTS idx_wa_messages_idempotency ON whatsapp_messages(idempotency_key);');
   sqliteDb.exec('CREATE INDEX IF NOT EXISTS idx_wa_messages_payment ON whatsapp_messages(payment_id);');
 

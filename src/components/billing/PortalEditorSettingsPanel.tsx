@@ -48,6 +48,7 @@ export interface CustomerPortalConfig {
   allow_pin_change: boolean;
   allow_issue_report: boolean;
   issue_report_telegram_enabled: boolean;
+  issue_report_whatsapp_enabled: boolean;
   reboot_cooldown_seconds: number;
 }
 
@@ -82,6 +83,7 @@ const DEFAULT_FORM: CustomerPortalConfig = {
   allow_pin_change: true,
   allow_issue_report: true,
   issue_report_telegram_enabled: true,
+  issue_report_whatsapp_enabled: true,
   reboot_cooldown_seconds: 60,
 };
 
@@ -112,6 +114,8 @@ function stripDefaults(data: PortalSettingsResponse): CustomerPortalConfig {
     allow_issue_report: data.allow_issue_report !== undefined ? Boolean(data.allow_issue_report) : true,
     issue_report_telegram_enabled:
       data.issue_report_telegram_enabled !== undefined ? Boolean(data.issue_report_telegram_enabled) : true,
+    issue_report_whatsapp_enabled:
+      data.issue_report_whatsapp_enabled !== undefined ? Boolean(data.issue_report_whatsapp_enabled) : true,
     reboot_cooldown_seconds: Number(data.reboot_cooldown_seconds || 60),
   };
 }
@@ -127,6 +131,7 @@ const FEATURE_TOGGLES: Array<{
     | 'show_invoice_history'
     | 'allow_issue_report'
     | 'issue_report_telegram_enabled'
+    | 'issue_report_whatsapp_enabled'
   >;
   label: string;
   description: string;
@@ -170,6 +175,11 @@ const FEATURE_TOGGLES: Array<{
     key: 'issue_report_telegram_enabled',
     label: 'Notifikasi Telegram Lapor Gangguan',
     description: 'Kirim otomatis ke channel Telegram aktif (Alert & Aturan) setiap ada laporan baru.',
+  },
+  {
+    key: 'issue_report_whatsapp_enabled',
+    label: 'Notifikasi WhatsApp Tindak Lanjut Gangguan',
+    description: 'Kirim otomatis ke pelanggan via WhatsApp Gateway saat admin mengubah status (Diproses/Selesai) atau menulis balasan.',
   },
 ];
 

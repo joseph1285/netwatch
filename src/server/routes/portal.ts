@@ -130,6 +130,7 @@ export interface CustomerPortalConfig {
   allow_pin_change: boolean;
   allow_issue_report: boolean;
   issue_report_telegram_enabled: boolean;
+  issue_report_whatsapp_enabled: boolean;
   reboot_cooldown_seconds: number;
 }
 
@@ -164,6 +165,7 @@ const DEFAULT_PORTAL_CONFIG: CustomerPortalConfig = {
   allow_pin_change: true,
   allow_issue_report: true,
   issue_report_telegram_enabled: true,
+  issue_report_whatsapp_enabled: true,
   reboot_cooldown_seconds: 60,
 };
 
@@ -217,6 +219,10 @@ function normalizePortalConfig(
     issue_report_telegram_enabled: bool(
       'issue_report_telegram_enabled',
       DEFAULT_PORTAL_CONFIG.issue_report_telegram_enabled
+    ),
+    issue_report_whatsapp_enabled: bool(
+      'issue_report_whatsapp_enabled',
+      DEFAULT_PORTAL_CONFIG.issue_report_whatsapp_enabled
     ),
     reboot_cooldown_seconds: cooldown,
   };
@@ -1151,7 +1157,8 @@ router.get('/billing/issue-reports', requireAuth, requirePermission('customers:r
     `SELECT r.id, r.ticket_number, r.customer_id, r.category, r.description, r.contact_phone,
             r.status, r.admin_reply, r.resolved_by, r.resolved_at,
             r.connection_status_snapshot, r.ont_status_snapshot, r.rx_power_snapshot, r.ip_snapshot,
-            r.telegram_sent, r.telegram_error, r.created_at, r.updated_at,
+            r.telegram_sent, r.telegram_error, r.wa_notify_status, r.wa_notify_message,
+            r.created_at, r.updated_at,
             c.customer_code, c.full_name, c.area, c.whatsapp_number, c.address,
             c.connection_status as current_connection_status,
             cs.pppoe_username
@@ -1198,8 +1205,24 @@ router.put('/billing/issue-reports/:id', requireAuth, requirePermission('custome
     return;
   }
 
-  const existing = await db.queryOne<{ id: number; ticket_number: string; status: string }>(
-    'SELECT id, ticket_number, status FROM customer_issue_reports WHERE id = $1',
+  const existing = await db.queryOne<{
+    id: number;
+    ticket_number: string;
+    customer_id: number;
+    category: string;
+    status: string;
+    admin_reply: string;
+    contact_phone: string;
+    full_name: string;
+    whatsapp_number: string;
+  }>(
+    `SELECT r.id, r.ticket_number, r.customer_id, r.category, r.status,
+            COALESCE(r.admin_reply, '') as admin_reply,
+            COALESCE(r.contact_phone, '') as contact_phone,
+            c.full_name, COALESCE(c.whatsapp_number, '') as whatsapp_number
+     FROM customer_issue_reports r
+     INNER JOIN customers c ON c.id = r.customer_id
+     WHERE r.id = $1`,
     [id]
   );
   if (!existing) {
@@ -1214,6 +1237,9 @@ router.put('/billing/issue-reports/:id', requireAuth, requirePermission('custome
   }
   const adminReply = String(req.body?.admin_reply ?? '').trim().slice(0, 1000);
   const actor = req.auth?.username || 'admin';
+  const statusChanged = rawStatus !== existing.status;
+  const replyChanged = adminReply !== String(existing.admin_reply || '').trim();
+  const notifyFlag = req.body?.notify_whatsapp !== false;
 
   if (rawStatus === 'resolved') {
     await db.run(
@@ -1231,16 +1257,100 @@ router.put('/billing/issue-reports/:id', requireAuth, requirePermission('custome
     );
   }
 
+  // Automatic WhatsApp notification via existing WhatsApp Gateway queue
+  let whatsappResult: { queued: boolean; messageId?: number; skippedReason?: string } | null = null;
+  const shouldTriggerWa =
+    notifyFlag &&
+    ((statusChanged && (rawStatus === 'in_progress' || rawStatus === 'resolved')) ||
+      (replyChanged && adminReply.length > 0));
+
+  if (shouldTriggerWa) {
+    const portalConfig = await getPortalConfig();
+    if (!portalConfig.issue_report_whatsapp_enabled) {
+      whatsappResult = {
+        queued: false,
+        skippedReason: 'Notifikasi WhatsApp tindak lanjut gangguan dinonaktifkan di Edit Portal Pelanggan',
+      };
+    } else {
+      const targetPhone = existing.contact_phone || existing.whatsapp_number;
+      const settings = await getBillingSettings();
+      const brandName = portalConfig.portal_title || settings.isp_name || 'Khalifa Network';
+      const categoryLabel = ISSUE_CATEGORY_LABELS[existing.category] || 'Lainnya';
+      const statusLabel =
+        rawStatus === 'resolved' ? 'Selesai' : rawStatus === 'in_progress' ? 'Diproses' : 'Menunggu';
+      const headerLine =
+        rawStatus === 'resolved'
+          ? `✅ *Update Laporan Gangguan — Selesai*`
+          : rawStatus === 'in_progress'
+            ? `🛠️ *Update Laporan Gangguan — Diproses*`
+            : `ℹ️ *Update Laporan Gangguan — Menunggu*`;
+
+      const msgLines = [
+        headerLine,
+        ``,
+        `Halo *${existing.full_name}*,`,
+        `Berikut pembaruan untuk laporan gangguan Anda:`,
+        `• No. Tiket: *${existing.ticket_number}*`,
+        `• Kategori: ${categoryLabel}`,
+        `• Status: *${statusLabel}*`,
+      ];
+      if (adminReply) {
+        msgLines.push(`• Catatan Teknisi: ${adminReply}`);
+      }
+      if (rawStatus === 'resolved') {
+        msgLines.push(``, `Jika kendala masih terjadi, silakan kirim laporan kembali melalui Portal Pelanggan.`);
+      } else if (rawStatus === 'in_progress') {
+        msgLines.push(``, `Tim teknis kami sedang menangani kendala Anda. Mohon menunggu informasi selanjutnya.`);
+      }
+      msgLines.push(``, `Terima kasih,\n*${brandName}*`);
+
+      const contentHash = crypto
+        .createHash('sha256')
+        .update(`${rawStatus}|${adminReply}`)
+        .digest('hex')
+        .slice(0, 10);
+
+      try {
+        whatsappResult = await enqueueWhatsAppMessage({
+          customerId: existing.customer_id,
+          phone: targetPhone,
+          recipientName: existing.full_name,
+          templateKey: 'issue_report_update',
+          idempotencyKey: `issue-upd-${id}-${contentHash}`,
+          messageBody: msgLines.join('\n'),
+          preventDuplicateToday: false,
+          respectCooldown: false,
+          respectOptIn: true,
+          delayMs: 1000,
+        });
+      } catch (err) {
+        whatsappResult = {
+          queued: false,
+          skippedReason: err instanceof Error ? err.message.slice(0, 200) : 'Gagal mengantrekan WhatsApp',
+        };
+      }
+    }
+
+    const waStatus = whatsappResult.queued ? 'queued' : 'skipped';
+    const waNote = whatsappResult.queued
+      ? `Masuk antrean WA (ID #${whatsappResult.messageId ?? '-'})`
+      : String(whatsappResult.skippedReason || '').slice(0, 250);
+    await db.run(
+      `UPDATE customer_issue_reports SET wa_notify_status = $1, wa_notify_message = $2 WHERE id = $3`,
+      [waStatus, waNote, id]
+    );
+  }
+
   await writeAuditLog(
     req,
     'UPDATE_ISSUE_REPORT',
     'customer_issue_report',
     id,
-    `Memperbarui tiket ${existing.ticket_number} -> status: ${rawStatus}`
+    `Memperbarui tiket ${existing.ticket_number} -> status: ${rawStatus}${whatsappResult?.queued ? ' · WA antre' : ''}`
   );
 
   const updated = await db.queryOne('SELECT * FROM customer_issue_reports WHERE id = $1', [id]);
-  res.json({ ok: true, report: updated });
+  res.json({ ok: true, report: updated, whatsapp: whatsappResult });
 });
 
 router.delete('/billing/issue-reports/:id', requireAuth, requirePermission('customers:write'), async (req: AuthenticatedRequest, res) => {

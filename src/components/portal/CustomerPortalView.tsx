@@ -153,6 +153,7 @@ const DEFAULT_PORTAL_CONFIG: CustomerPortalConfig = {
   allow_pin_change: true,
   allow_issue_report: true,
   issue_report_telegram_enabled: true,
+  issue_report_whatsapp_enabled: true,
   reboot_cooldown_seconds: 60,
 };
 
