@@ -699,6 +699,7 @@ export function initBillingSqliteTables(sqliteDb: DatabaseSync): void {
       border_radius INTEGER NOT NULL DEFAULT 8,
       font_family TEXT NOT NULL DEFAULT 'Plus Jakarta Sans',
       font_size_px INTEGER NOT NULL DEFAULT 11,
+      code_font_size_px INTEGER NOT NULL DEFAULT 0,
       logo_position TEXT NOT NULL DEFAULT 'left',
       qr_position TEXT NOT NULL DEFAULT 'right',
       show_username INTEGER NOT NULL DEFAULT 1,
@@ -865,6 +866,7 @@ export function initBillingSqliteTables(sqliteDb: DatabaseSync): void {
   ensureCol('hotspot_voucher_templates', 'use_price_colors', 'INTEGER NOT NULL DEFAULT 1');
   ensureCol('hotspot_voucher_templates', 'price_colors_json', "TEXT NOT NULL DEFAULT '[]'");
   ensureCol('hotspot_voucher_templates', 'paper_orientation', "TEXT NOT NULL DEFAULT 'portrait'");
+  ensureCol('hotspot_voucher_templates', 'code_font_size_px', 'INTEGER NOT NULL DEFAULT 0');
   ensureCol('customer_issue_reports', 'wa_notify_status', "TEXT NOT NULL DEFAULT ''");
   ensureCol('customer_issue_reports', 'wa_notify_message', "TEXT NOT NULL DEFAULT ''");
   ensureCol(

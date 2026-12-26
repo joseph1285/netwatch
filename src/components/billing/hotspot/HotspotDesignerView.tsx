@@ -104,6 +104,7 @@ function normalizeTemplateForDraft(tpl: HotspotTemplateItem): HotspotTemplateIte
     paper_orientation: resolvePaperOrientation(tpl),
     logo_url: tpl.logo_url || '',
     border_color: tpl.border_color || '#D8B4FE',
+    code_font_size_px: Number(tpl.code_font_size_px || 0),
     use_price_colors: tpl.use_price_colors === 0 ? 0 : 1,
     price_colors: parsePriceColorRules(tpl).map((r) => ({ ...r })),
   };
@@ -138,6 +139,7 @@ function buildComparableSnapshot(tpl: HotspotTemplateItem | null): string {
     border_radius: Number(norm.border_radius ?? 8),
     font_family: norm.font_family,
     font_size_px: Number(norm.font_size_px || 10),
+    code_font_size_px: Number(norm.code_font_size_px || 0),
     logo_position: norm.logo_position,
     qr_position: norm.qr_position,
     show_username: norm.show_username ? 1 : 0,
@@ -873,7 +875,7 @@ export function HotspotDesignerView() {
             </div>
 
             <div>
-              <label className="block font-medium mb-1">Font &amp; Ukuran (px)</label>
+              <label className="block font-medium mb-1">Font &amp; Ukuran Teks Umum (px)</label>
               <div className="flex gap-2">
                 <Select value={draft.font_family} onChange={(e) => setDraft({ ...draft, font_family: e.target.value })}>
                   <option value="Plus Jakarta Sans">Plus Jakarta Sans</option>
@@ -891,6 +893,52 @@ export function HotspotDesignerView() {
                   className="w-20"
                 />
               </div>
+            </div>
+
+            <div className="sm:col-span-2">
+              <div className="flex items-center justify-between mb-1">
+                <label className="font-medium">Ukuran Huruf Kode Voucher (px)</label>
+                <span className="text-[11px] font-mono text-slate-500">
+                  {Number(draft.code_font_size_px || 0) > 0 ? `${draft.code_font_size_px}px` : 'Otomatis'}
+                </span>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <Input
+                  type="number"
+                  min={0}
+                  max={28}
+                  value={Number(draft.code_font_size_px || 0)}
+                  onChange={(e) => {
+                    const v = Math.round(Number(e.target.value || 0));
+                    setDraft({
+                      ...draft,
+                      code_font_size_px: v <= 0 ? 0 : Math.max(8, Math.min(28, v)),
+                    });
+                  }}
+                  placeholder="0 = Auto"
+                  className="w-24"
+                />
+                {[0, 14, 16, 18, 20, 22].map((sz) => {
+                  const active = Number(draft.code_font_size_px || 0) === sz;
+                  return (
+                    <button
+                      key={sz}
+                      type="button"
+                      onClick={() => setDraft({ ...draft, code_font_size_px: sz })}
+                      className={`h-8 px-2.5 rounded-lg border text-[11px] font-medium transition-colors cursor-pointer ${
+                        active
+                          ? 'bg-[#9333EA] text-white border-[#9333EA]'
+                          : 'border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800'
+                      }`}
+                    >
+                      {sz === 0 ? 'Auto' : `${sz}px`}
+                    </button>
+                  );
+                })}
+              </div>
+              <p className="text-[10px] text-slate-500 mt-1">
+                Isi 0 / pilih Auto untuk menyesuaikan otomatis panjang kode. Untuk Mikhmon Klasik (MKS), ukuran 16–20px membuat kode lebih besar &amp; jelas saat dicetak.
+              </p>
             </div>
 
             {draft.paper_size === 'custom' && (

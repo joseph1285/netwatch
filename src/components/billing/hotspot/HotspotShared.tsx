@@ -165,6 +165,7 @@ export interface HotspotTemplateItem {
   border_radius: number;
   font_family: string;
   font_size_px: number;
+  code_font_size_px?: number;
   logo_position: 'left' | 'center' | 'right' | 'hidden' | string;
   qr_position: 'right' | 'left' | 'bottom' | 'hidden' | string;
   show_username: number;
@@ -527,6 +528,33 @@ export function isMikhmonMksPreset(template?: Partial<HotspotTemplateItem> | nul
   return String(template?.preset_key || '').trim().toLowerCase() === 'mikhmon_mks';
 }
 
+export function resolveVoucherCodeFontPx(
+  template: Partial<HotspotTemplateItem> | null | undefined,
+  codeLen: number,
+  options: { isMks?: boolean; isCompact?: boolean; isDual?: boolean } = {}
+): number {
+  const customRaw = Math.round(Number(template?.code_font_size_px || 0));
+  if (Number.isFinite(customRaw) && customRaw > 0) {
+    const clamped = Math.max(8, Math.min(28, customRaw));
+    if (options.isDual) {
+      return Math.max(7.5, Math.round(clamped * 0.8 * 10) / 10);
+    }
+    return clamped;
+  }
+  if (options.isMks) {
+    if (options.isDual) return 9.5;
+    return codeLen > 12 ? 10.5 : codeLen > 9 ? 12 : 14;
+  }
+  const rawFont = Number(template?.font_size_px || 10);
+  if (options.isDual) {
+    return options.isCompact ? 10.5 : Math.max(10, rawFont * 1.05);
+  }
+  if (options.isCompact) {
+    return codeLen > 12 ? 10.5 : codeLen > 9 ? 12 : 14;
+  }
+  return codeLen > 12 ? 12 : Math.max(13, Math.round(rawFont * 1.4));
+}
+
 export function splitRpParts(price: number): { currency: string; amount: string } {
   const n = Math.max(0, Math.round(Number(price || 0)));
   return {
@@ -612,7 +640,10 @@ export function VoucherCardPreview({
     const qrSize = Math.max(40, Math.round(hPx * 0.44));
     const accent = colors.primary_color || '#BA68C8';
     const codeLen = resolvedCode.length;
-    const codeFontPx = Math.max(9.5, Math.round((codeLen > 12 ? 10.5 : codeLen > 9 ? 12 : 14) * scale * 10) / 10);
+    const rawCodeFontPx = resolveVoucherCodeFontPx(template, codeLen, { isMks: true });
+    const rawDualFontPx = resolveVoucherCodeFontPx(template, codeLen, { isMks: true, isDual: true });
+    const codeFontPx = Math.max(8, Math.round(rawCodeFontPx * scale * 10) / 10);
+    const dualFontPx = Math.max(7.5, Math.round(rawDualFontPx * scale * 10) / 10);
 
     return (
       <div
@@ -696,6 +727,7 @@ export function VoucherCardPreview({
                       className="font-bold leading-tight whitespace-nowrap overflow-hidden text-ellipsis"
                       style={{
                         fontSize: `${codeFontPx}px`,
+                        letterSpacing: rawCodeFontPx >= 16 ? '-0.02em' : undefined,
                         color: '#000000',
                         borderBottom: `1px solid ${accent}`,
                         padding: '1px 0',
@@ -711,18 +743,18 @@ export function VoucherCardPreview({
                   {Boolean(template.show_username) && (
                     <div
                       className="font-bold truncate leading-tight text-left"
-                      style={{ fontSize: `${Math.max(7.5, Math.round(9.5 * scale))}px`, color: '#000000' }}
+                      style={{ fontSize: `${dualFontPx}px`, color: '#000000', fontFamily: "'Courier New', Courier, monospace" }}
                     >
-                      <span className="font-normal opacity-75">User: </span>
+                      <span className="font-normal opacity-75 font-sans">User: </span>
                       {resolvedCode}
                     </div>
                   )}
                   {Boolean(template.show_password) && !voucher.no_password && (
                     <div
                       className="font-bold truncate leading-tight text-left"
-                      style={{ fontSize: `${Math.max(7.5, Math.round(9.5 * scale))}px`, color: '#000000' }}
+                      style={{ fontSize: `${dualFontPx}px`, color: '#000000', fontFamily: "'Courier New', Courier, monospace" }}
                     >
-                      <span className="font-normal opacity-75">Pass: </span>
+                      <span className="font-normal opacity-75 font-sans">Pass: </span>
                       {voucher.password || '7319'}
                     </div>
                   )}
@@ -782,8 +814,8 @@ export function VoucherCardPreview({
   const headerSubPx = Math.max(5.5, Math.round((isCompact ? 7 : Math.max(7, rawFont - 2)) * scale * 10) / 10);
   const pricePx = Math.max(8, Math.round((isCompact ? 10.5 : rawFont) * scale * 10) / 10);
   const profilePx = Math.max(7, Math.round((isCompact ? 9 : rawFont) * scale * 10) / 10);
-  const codeBase = resolvedCode.length > 12 ? 10.5 : resolvedCode.length > 9 ? 12 : isCompact ? 14 : Math.max(13, Math.round(rawFont * 1.4));
-  const codePx = Math.max(9, Math.round(codeBase * scale * 10) / 10);
+  const codeBase = resolveVoucherCodeFontPx(template, resolvedCode.length, { isCompact });
+  const codePx = Math.max(8, Math.round(codeBase * scale * 10) / 10);
   const codeLblPx = Math.max(5, Math.round((isCompact ? 6.2 : Math.max(6.5, rawFont - 3)) * scale * 10) / 10);
   const instPx = Math.max(5.5, Math.round((isCompact ? 6.8 : Math.max(7, rawFont - 2)) * scale * 10) / 10);
   const footPx = Math.max(5.5, Math.round((isCompact ? 7 : Math.max(7, rawFont - 2)) * scale * 10) / 10);
@@ -1210,7 +1242,8 @@ export async function printVouchersViaIframe(
       const mksDuration = formatMikhmonDuration(v.limit_uptime);
       const mksData = formatMikhmonDataLimit(v.limit_bytes_total);
       const mksQrMm = Math.min(16.5, Math.max(12, grid.cardH - 17));
-      const mksCodePx = codeLen > 12 ? 10.5 : codeLen > 9 ? 12 : 14;
+      const mksCodePx = resolveVoucherCodeFontPx(template, codeLen, { isMks: true });
+      const mksDualPx = resolveVoucherCodeFontPx(template, codeLen, { isMks: true, isDual: true });
       return `
         <div class="v-card mks-card" style="
           width:${grid.cardW}mm;
@@ -1232,8 +1265,8 @@ export async function printVouchersViaIframe(
                 ${
                   isSingle
                     ? `<div class="mks-lbl" style="border-bottom-color:${escapeHtmlSafe(accent)};">${escapeHtmlSafe(template.voucher_title || 'VOUCHER')}</div>
-                       ${template.show_username ? `<div class="mks-code" style="border-bottom-color:${escapeHtmlSafe(accent)};font-size:${mksCodePx}px;">${escapeHtmlSafe(v.username)}</div>` : ''}`
-                    : `<div class="mks-dual" style="border-bottom-color:${escapeHtmlSafe(accent)};">
+                       ${template.show_username ? `<div class="mks-code" style="border-bottom-color:${escapeHtmlSafe(accent)};font-size:${mksCodePx}px;${mksCodePx >= 16 ? 'letter-spacing:-0.02em;' : ''}">${escapeHtmlSafe(v.username)}</div>` : ''}`
+                    : `<div class="mks-dual" style="border-bottom-color:${escapeHtmlSafe(accent)};font-size:${mksDualPx}px;">
                          ${template.show_username ? `<div><span>User:</span> <strong>${escapeHtmlSafe(v.username)}</strong></div>` : ''}
                          ${template.show_password && !v.no_password ? `<div><span>Pass:</span> <strong>${escapeHtmlSafe(v.password)}</strong></div>` : ''}
                        </div>`
@@ -1251,15 +1284,7 @@ export async function printVouchersViaIframe(
       `;
     }
 
-    const codeFontPx = isCompact
-      ? codeLen > 12
-        ? 10.5
-        : codeLen > 9
-          ? 12
-          : 14
-      : codeLen > 12
-        ? 12
-        : 15;
+    const codeFontPx = resolveVoucherCodeFontPx(template, codeLen, { isCompact });
     const bodyFlex =
       template.qr_position === 'left'
         ? 'flex-direction:row-reverse;'
@@ -1500,31 +1525,45 @@ export async function exportVouchersToPdf(
       const qrMm = hasQr ? Math.min(16, cardH - footH - 13) : 0;
 
       // Left column: VOUCHER + bold code + underline + instructions
+      const customCodePx = Math.round(Number(template.code_font_size_px || 0));
       if (isSingle) {
         doc.setFont('helvetica', 'bold');
         doc.setFontSize(6.8);
         doc.setTextColor('#333333');
-        doc.text((template.voucher_title || 'VOUCHER').slice(0, 16), x + 1.5 + leftW / 2, y + 10.6, { align: 'center' });
+        doc.text((template.voucher_title || 'VOUCHER').slice(0, 16), x + 1.5 + leftW / 2, y + 10.4, { align: 'center' });
         doc.setDrawColor(accent);
         doc.setLineWidth(0.35);
-        doc.line(x + 1.5, y + 11.4, x + 1.5 + leftW, y + 11.4);
+        doc.line(x + 1.5, y + 11.2, x + 1.5 + leftW, y + 11.2);
 
         if (template.show_username) {
           doc.setFont('courier', 'bold');
           const cStr = String(v.username || '');
-          doc.setFontSize(cStr.length > 10 ? 9.5 : 11.5);
+          const pdfCodePt =
+            customCodePx > 0
+              ? Math.max(7.5, Math.min(20, Math.round(customCodePx * 0.78 * 10) / 10))
+              : cStr.length > 10
+                ? 9.5
+                : 11.5;
+          const codeDrop = Math.max(0, (pdfCodePt - 11.5) * 0.35);
+          const codeY = y + 16.2 + codeDrop;
+          doc.setFontSize(pdfCodePt);
           doc.setTextColor('#000000');
-          doc.text(cStr.slice(0, 16), x + 1.5 + leftW / 2, y + 16.2, { align: 'center' });
-          doc.line(x + 1.5, y + 17.4, x + 1.5 + leftW, y + 17.4);
+          doc.text(cStr.slice(0, 16), x + 1.5 + leftW / 2, codeY, { align: 'center' });
+          doc.line(x + 1.5, codeY + 1.3, x + 1.5 + leftW, codeY + 1.3);
         }
       } else {
         doc.setFont('courier', 'bold');
-        doc.setFontSize(8);
+        const dualPt =
+          customCodePx > 0
+            ? Math.max(6.5, Math.min(13, Math.round(customCodePx * 0.62 * 10) / 10))
+            : 8;
+        const lineStep = Math.max(4, dualPt * 0.45);
+        doc.setFontSize(dualPt);
         doc.setTextColor('#000000');
         let dy = y + 11.4;
         if (template.show_username) {
           doc.text(`U: ${v.username}`.slice(0, 16), x + 1.5, dy);
-          dy += 4;
+          dy += lineStep;
         }
         if (template.show_password && !v.no_password) {
           doc.text(`P: ${v.password}`.slice(0, 16), x + 1.5, dy);
@@ -1658,7 +1697,16 @@ export async function exportVouchersToPdf(
         doc.text('KODE VOUCHER', x + 1.8 + bodyWidth / 2, ty - 0.1, { align: 'center' });
         doc.setFont('courier', 'bold');
         const codeStr = String(v.username || '');
-        doc.setFontSize(codeStr.length > 10 ? 9.2 : isCompact ? 11.2 : 12.2);
+        const customCodePx = Math.round(Number(template.code_font_size_px || 0));
+        const pdfStdCodePt =
+          customCodePx > 0
+            ? Math.max(7.5, Math.min(20, Math.round(customCodePx * 0.78 * 10) / 10))
+            : codeStr.length > 10
+              ? 9.2
+              : isCompact
+                ? 11.2
+                : 12.2;
+        doc.setFontSize(pdfStdCodePt);
         doc.setTextColor('#0F172A');
         doc.text(codeStr.slice(0, 18), x + 1.8 + bodyWidth / 2, ty + 4.3, { align: 'center' });
         ty += boxH - 0.2;

@@ -175,12 +175,19 @@ function sanitizePaperOrientation(raw: unknown): 'portrait' | 'landscape' {
   return String(raw || '').toLowerCase() === 'landscape' ? 'landscape' : 'portrait';
 }
 
-function serializeTemplateRow<T extends Record<string, unknown>>(row: T | null | undefined): (T & { price_colors: VoucherPriceColorRule[]; paper_orientation: 'portrait' | 'landscape' }) | null {
+function sanitizeCodeFontSize(raw: unknown): number {
+  const n = Math.round(Number(raw || 0));
+  if (!Number.isFinite(n) || n <= 0) return 0;
+  return Math.max(8, Math.min(28, n));
+}
+
+function serializeTemplateRow<T extends Record<string, unknown>>(row: T | null | undefined): (T & { price_colors: VoucherPriceColorRule[]; paper_orientation: 'portrait' | 'landscape'; code_font_size_px: number }) | null {
   if (!row) return null;
   const priceColors = sanitizePriceColorRules(row.price_colors_json);
   return {
     ...row,
     paper_orientation: sanitizePaperOrientation(row.paper_orientation),
+    code_font_size_px: sanitizeCodeFontSize(row.code_font_size_px),
     logo_url: String(row.logo_url || ''),
     use_price_colors: row.use_price_colors === 0 ? 0 : 1,
     price_colors_json: JSON.stringify(priceColors),
@@ -1888,11 +1895,11 @@ router.post('/billing/hotspot/templates', requirePermission('hotspot:design'), a
         paper_size, paper_orientation, custom_paper_width_mm, custom_paper_height_mm,
         voucher_width_mm, voucher_height_mm, columns_count, rows_count,
         gap_mm, vouchers_per_page, border_width, border_color, border_radius,
-        font_family, font_size_px, logo_position, qr_position,
+        font_family, font_size_px, code_font_size_px, logo_position, qr_position,
         show_username, show_password, show_profile, show_price, show_validity,
         show_contact, show_instructions, contact_text, instructions_text,
         use_price_colors, price_colors_json
-      ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28,$29,$30,$31,$32,$33,$34,$35,$36,$37,$38,$39)`,
+      ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28,$29,$30,$31,$32,$33,$34,$35,$36,$37,$38,$39,$40)`,
       [
         name,
         String(b.preset_key || 'modern'),
@@ -1920,6 +1927,7 @@ router.post('/billing/hotspot/templates', requirePermission('hotspot:design'), a
         Math.max(0, Number(b.border_radius ?? 8)),
         String(b.font_family || 'Plus Jakarta Sans'),
         Math.max(7, Math.min(20, Number(b.font_size_px || 10))),
+        sanitizeCodeFontSize(b.code_font_size_px),
         String(b.logo_position || 'left'),
         String(b.qr_position || 'right'),
         b.show_username === 0 || b.show_username === false ? 0 : 1,
@@ -1979,12 +1987,12 @@ router.put('/billing/hotspot/templates/:id', requirePermission('hotspot:design')
         paper_size = $12, paper_orientation = $13, custom_paper_width_mm = $14, custom_paper_height_mm = $15,
         voucher_width_mm = $16, voucher_height_mm = $17, columns_count = $18, rows_count = $19,
         gap_mm = $20, vouchers_per_page = $21, border_width = $22, border_color = $23, border_radius = $24,
-        font_family = $25, font_size_px = $26, logo_position = $27, qr_position = $28,
-        show_username = $29, show_password = $30, show_profile = $31, show_price = $32, show_validity = $33,
-        show_contact = $34, show_instructions = $35, contact_text = $36, instructions_text = $37,
-        use_price_colors = $38, price_colors_json = $39,
+        font_family = $25, font_size_px = $26, code_font_size_px = $27, logo_position = $28, qr_position = $29,
+        show_username = $30, show_password = $31, show_profile = $32, show_price = $33, show_validity = $34,
+        show_contact = $35, show_instructions = $36, contact_text = $37, instructions_text = $38,
+        use_price_colors = $39, price_colors_json = $40,
         updated_at = CURRENT_TIMESTAMP
-       WHERE id = $40`,
+       WHERE id = $41`,
       [
         String(b.name || 'Template Voucher').trim(),
         String(b.preset_key || 'modern'),
@@ -2012,6 +2020,7 @@ router.put('/billing/hotspot/templates/:id', requirePermission('hotspot:design')
         Math.max(0, Number(b.border_radius ?? 8)),
         String(b.font_family || 'Plus Jakarta Sans'),
         Math.max(7, Math.min(20, Number(b.font_size_px || 10))),
+        sanitizeCodeFontSize(b.code_font_size_px),
         String(b.logo_position || 'left'),
         String(b.qr_position || 'right'),
         b.show_username === 0 || b.show_username === false ? 0 : 1,
