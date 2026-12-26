@@ -1340,9 +1340,7 @@ async function processWhatsAppQueueTick(): Promise<void> {
     while (waRecentMinuteTimestamps.length > 0 && waRecentMinuteTimestamps[0] < oneMinuteAgo) {
       waRecentMinuteTimestamps.shift();
     }
-    if (waRecentMinuteTimestamps.length >= rateCfg.max_per_minute) {
-      return;
-    }
+    const hitMinuteCap = waRecentMinuteTimestamps.length >= rateCfg.max_per_minute;
 
     // Check daily & hourly caps from persistent DB
     const todayStartIso = new Date(now.getFullYear(), now.getMonth(), now.getDate()).toISOString();
@@ -1355,15 +1353,13 @@ async function processWhatsAppQueueTick(): Promise<void> {
        WHERE status = 'sent' AND sent_at IS NOT NULL`,
       [todayStartIso, oneHourAgoIso]
     );
-    if (Number(capRow?.daily_sent || 0) >= rateCfg.daily_cap) {
-      return;
-    }
-    if (Number(capRow?.hour_sent || 0) >= rateCfg.max_per_hour) {
-      return;
-    }
+    const hitDailyCap = Number(capRow?.daily_sent || 0) >= rateCfg.daily_cap;
+    const hitHourCap = Number(capRow?.hour_sent || 0) >= rateCfg.max_per_hour;
+    const canSendRateLimited = inSendWindow && !hitMinuteCap && !hitHourCap && !hitDailyCap;
+    const rateLimitedSet = new Set(rateCfg.rate_limited_types);
 
-    // Fetch next ready pending job
-    const job = await db.queryOne<{
+    // Fetch a window of pending jobs so priority/exempt messages jump ahead of bulk blasts
+    const pendingJobs = await db.query<{
       id: number;
       payload_json: string;
       delay_ms: number;
@@ -1373,18 +1369,12 @@ async function processWhatsAppQueueTick(): Promise<void> {
        FROM notification_queue
        WHERE status = 'pending' AND (scheduled_at IS NULL OR scheduled_at <= $1)
        ORDER BY id ASC
-       LIMIT 1`,
+       LIMIT 50`,
       [nowIso]
     );
-    if (!job) return;
+    if (pendingJobs.length === 0) return;
 
-    const payload = JSON.parse(job.payload_json) as {
-      messageId: number;
-      metaTemplateName?: string;
-      metaTemplateLanguage?: string;
-      metaTemplateParams?: string[];
-    };
-    const msg = await db.queryOne<{
+    type MsgRow = {
       id: number;
       recipient_phone: string;
       message_body: string;
@@ -1393,18 +1383,105 @@ async function processWhatsAppQueueTick(): Promise<void> {
       retry_count: number;
       max_attempts: number | null;
       meta_template_name: string | null;
-    }>(
-      'SELECT id, recipient_phone, message_body, template_key, status, retry_count, max_attempts, meta_template_name FROM whatsapp_messages WHERE id = $1',
-      [payload.messageId]
-    );
+    };
+    type ParsedPayload = {
+      messageId: number;
+      metaTemplateName?: string;
+      metaTemplateLanguage?: string;
+      metaTemplateParams?: string[];
+    };
 
-    if (!msg || msg.status === 'cancelled') {
-      await db.run(
-        `UPDATE notification_queue SET status = 'stopped', updated_at = CURRENT_TIMESTAMP WHERE id = $1`,
-        [job.id]
+    type SelectedJob = {
+      job: (typeof pendingJobs)[number];
+      payload: ParsedPayload;
+      msg: MsgRow;
+      isExempt: boolean;
+    };
+
+    let selected: SelectedJob | null = null;
+    let firstRateLimitedCandidate: SelectedJob | null = null;
+
+    for (const candidateJob of pendingJobs) {
+      let candidatePayload: ParsedPayload;
+      try {
+        candidatePayload = JSON.parse(candidateJob.payload_json) as ParsedPayload;
+      } catch {
+        await db.run(
+          `UPDATE notification_queue SET status = 'stopped', last_error = 'Invalid payload JSON', updated_at = CURRENT_TIMESTAMP WHERE id = $1`,
+          [candidateJob.id]
+        );
+        continue;
+      }
+
+      const candidateMsg = await db.queryOne<MsgRow>(
+        'SELECT id, recipient_phone, message_body, template_key, status, retry_count, max_attempts, meta_template_name FROM whatsapp_messages WHERE id = $1',
+        [candidatePayload.messageId]
       );
-      return;
+
+      if (!candidateMsg || candidateMsg.status === 'cancelled') {
+        await db.run(
+          `UPDATE notification_queue SET status = 'stopped', updated_at = CURRENT_TIMESTAMP WHERE id = $1`,
+          [candidateJob.id]
+        );
+        continue;
+      }
+
+      const isExempt = !rateLimitedSet.has(candidateMsg.template_key);
+      if (isExempt) {
+        selected = { job: candidateJob, payload: candidatePayload, msg: candidateMsg, isExempt: true };
+        break;
+      }
+      if (!firstRateLimitedCandidate && canSendRateLimited) {
+        firstRateLimitedCandidate = {
+          job: candidateJob,
+          payload: candidatePayload,
+          msg: candidateMsg,
+          isExempt: false,
+        };
+      }
     }
+
+    if (!selected && pendingJobs.length === 50) {
+      const seenIds = new Set(pendingJobs.map((j) => j.id));
+      const newestJobs = await db.query<{
+        id: number;
+        payload_json: string;
+        delay_ms: number;
+        attempts: number;
+      }>(
+        `SELECT id, payload_json, delay_ms, attempts
+         FROM notification_queue
+         WHERE status = 'pending' AND (scheduled_at IS NULL OR scheduled_at <= $1)
+         ORDER BY id DESC
+         LIMIT 50`,
+        [nowIso]
+      );
+      for (const candidateJob of newestJobs) {
+        if (seenIds.has(candidateJob.id)) continue;
+        let candidatePayload: ParsedPayload;
+        try {
+          candidatePayload = JSON.parse(candidateJob.payload_json) as ParsedPayload;
+        } catch {
+          continue;
+        }
+        const candidateMsg = await db.queryOne<MsgRow>(
+          'SELECT id, recipient_phone, message_body, template_key, status, retry_count, max_attempts, meta_template_name FROM whatsapp_messages WHERE id = $1',
+          [candidatePayload.messageId]
+        );
+        if (!candidateMsg || candidateMsg.status === 'cancelled') continue;
+        if (!rateLimitedSet.has(candidateMsg.template_key)) {
+          selected = { job: candidateJob, payload: candidatePayload, msg: candidateMsg, isExempt: true };
+          break;
+        }
+      }
+    }
+
+    if (!selected) {
+      selected = firstRateLimitedCandidate;
+    }
+    if (!selected) return;
+
+    const { job, payload, msg, isExempt } = selected;
 
     const catStatus = await isWhatsappCategoryEnabled(msg.template_key);
     if (!catStatus.enabled) {
@@ -1416,13 +1493,6 @@ async function processWhatsAppQueueTick(): Promise<void> {
         `UPDATE notification_queue SET status = 'stopped', last_error = $1, updated_at = CURRENT_TIMESTAMP WHERE id = $2`,
         ['Kategori notifikasi dinonaktifkan (OFF)', job.id]
       );
-      return;
-    }
-
-    // Allow transactional payment receipts, portal OTP & manual sends outside bulk promo window
-    const bypassWindow =
-      msg.template_key === 'portal_otp' || msg.template_key === 'manual' || msg.template_key === 'payment';
-    if (!inSendWindow && !bypassWindow) {
       return;
     }
 
@@ -1442,8 +1512,10 @@ async function processWhatsAppQueueTick(): Promise<void> {
 
     if (sendRes.ok) {
       const sentIso = new Date().toISOString();
-      waRecentMinuteTimestamps.push(Date.now());
-      waBatchSentCount++;
+      if (!isExempt) {
+        waRecentMinuteTimestamps.push(Date.now());
+        waBatchSentCount++;
+      }
       await db.run(
         `UPDATE whatsapp_messages SET status = 'sent', error_message = '', sent_at = $1, next_retry_at = NULL WHERE id = $2`,
         [sentIso, msg.id]
@@ -1480,8 +1552,10 @@ async function processWhatsAppQueueTick(): Promise<void> {
 
     emitBillingUpdate('whatsapp:queue_updated', { messageId: msg.id, ok: sendRes.ok });
 
-    // Batch cooldown pause or inter-message throttle delay
-    if (waBatchSentCount >= rateCfg.max_per_batch) {
+    // Batch cooldown pause or inter-message throttle delay (exempt priority messages only wait briefly)
+    if (isExempt) {
+      await new Promise((r) => setTimeout(r, 500));
+    } else if (waBatchSentCount >= rateCfg.max_per_batch) {
       waBatchSentCount = 0;
       await new Promise((r) => setTimeout(r, Math.min(60000, Math.max(2000, rateCfg.delay_per_batch_ms))));
     } else {

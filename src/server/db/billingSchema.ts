@@ -473,6 +473,7 @@ export function initBillingSqliteTables(sqliteDb: DatabaseSync): void {
       send_end_hour TEXT NOT NULL DEFAULT '21:00',
       resend_cooldown_minutes INTEGER NOT NULL DEFAULT 30,
       queue_paused INTEGER NOT NULL DEFAULT 0,
+      rate_limited_types_json TEXT NOT NULL DEFAULT '["invoice","pre_isolir","outage"]',
       updated_at TEXT NOT NULL DEFAULT (datetime('now'))
     );
 
@@ -866,6 +867,11 @@ export function initBillingSqliteTables(sqliteDb: DatabaseSync): void {
   ensureCol('hotspot_voucher_templates', 'paper_orientation', "TEXT NOT NULL DEFAULT 'portrait'");
   ensureCol('customer_issue_reports', 'wa_notify_status', "TEXT NOT NULL DEFAULT ''");
   ensureCol('customer_issue_reports', 'wa_notify_message', "TEXT NOT NULL DEFAULT ''");
+  ensureCol(
+    'whatsapp_rate_config',
+    'rate_limited_types_json',
+    `TEXT NOT NULL DEFAULT '["invoice","pre_isolir","outage"]'`
+  );
   sqliteDb.exec('CREATE INDEX IF NOT EXISTS idx_wa_messages_idempotency ON whatsapp_messages(idempotency_key);');
   sqliteDb.exec('CREATE INDEX IF NOT EXISTS idx_wa_messages_payment ON whatsapp_messages(payment_id);');
 

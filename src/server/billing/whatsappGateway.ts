@@ -43,6 +43,42 @@ export interface WaRateConfig {
   send_end_hour: string;
   resend_cooldown_minutes: number;
   queue_paused: boolean;
+  rate_limited_types: string[];
+}
+
+export const WA_MESSAGE_TYPE_KEYS = [
+  'invoice',
+  'pre_isolir',
+  'outage',
+  'payment',
+  'isolir',
+  'unisolir',
+  'issue_report_update',
+  'portal_otp',
+  'manual',
+] as const;
+
+export const DEFAULT_RATE_LIMITED_TYPES: string[] = ['invoice', 'pre_isolir', 'outage'];
+
+const VALID_WA_TYPE_SET = new Set<string>(WA_MESSAGE_TYPE_KEYS);
+
+export function parseRateLimitedTypes(raw: unknown): string[] {
+  let arr: unknown = raw;
+  if (typeof raw === 'string') {
+    if (!raw.trim()) return [...DEFAULT_RATE_LIMITED_TYPES];
+    try {
+      arr = JSON.parse(raw);
+    } catch {
+      return [...DEFAULT_RATE_LIMITED_TYPES];
+    }
+  }
+  if (!Array.isArray(arr)) return [...DEFAULT_RATE_LIMITED_TYPES];
+  const unique = new Set<string>();
+  for (const item of arr) {
+    const key = String(item || '').trim();
+    if (VALID_WA_TYPE_SET.has(key)) unique.add(key);
+  }
+  return Array.from(unique);
 }
 
 export interface WaSendResult {
@@ -136,6 +172,7 @@ export async function getWhatsAppRateConfig(): Promise<WaRateConfig> {
     send_end_hour: string;
     resend_cooldown_minutes: number;
     queue_paused: number | boolean;
+    rate_limited_types_json?: string | null;
   }>('SELECT * FROM whatsapp_rate_config WHERE id = 1');
 
   return {
@@ -152,6 +189,7 @@ export async function getWhatsAppRateConfig(): Promise<WaRateConfig> {
     send_end_hour: row?.send_end_hour || '21:00',
     resend_cooldown_minutes: Math.max(0, Number(row?.resend_cooldown_minutes ?? 30)),
     queue_paused: Boolean(row?.queue_paused),
+    rate_limited_types: parseRateLimitedTypes(row?.rate_limited_types_json),
   };
 }
 

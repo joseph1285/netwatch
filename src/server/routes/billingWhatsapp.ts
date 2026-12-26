@@ -8,6 +8,7 @@ import {
   getWhatsAppRateConfig,
   getWhatsAppSessionInfo,
   isWhatsappCategoryEnabled,
+  parseRateLimitedTypes,
   regenerateWhatsAppQr,
   renderWaTemplate,
   startWhatsAppQrPairing,
@@ -146,6 +147,10 @@ router.put('/billing/whatsapp/rate-config', requirePermission('settings:manage')
   const endHour = /^\d{2}:\d{2}$/.test(String(b.send_end_hour || '')) ? String(b.send_end_hour) : current.send_end_hour;
   const resendCooldown = Math.min(1440, Math.max(0, Number(b.resend_cooldown_minutes ?? current.resend_cooldown_minutes)));
   const paused = b.queue_paused !== undefined ? (b.queue_paused ? 1 : 0) : (current.queue_paused ? 1 : 0);
+  const rateLimitedTypes =
+    b.rate_limited_types !== undefined
+      ? parseRateLimitedTypes(b.rate_limited_types)
+      : current.rate_limited_types;
 
   await db.run(
     `UPDATE whatsapp_rate_config SET
@@ -161,6 +166,7 @@ router.put('/billing/whatsapp/rate-config', requirePermission('settings:manage')
        send_end_hour = $10,
        resend_cooldown_minutes = $11,
        queue_paused = $12,
+       rate_limited_types_json = $13,
        updated_at = CURRENT_TIMESTAMP
      WHERE id = 1`,
     [
@@ -176,10 +182,17 @@ router.put('/billing/whatsapp/rate-config', requirePermission('settings:manage')
       endHour,
       resendCooldown,
       paused,
+      JSON.stringify(rateLimitedTypes),
     ]
   );
 
-  await writeAuditLog(req, 'UPDATE_WA_RATE_CONFIG', 'whatsapp_rate_config', 1, `Update rate limiting WhatsApp (${maxPerMin}/mnt, ${dailyCap}/hari)`);
+  await writeAuditLog(
+    req,
+    'UPDATE_WA_RATE_CONFIG',
+    'whatsapp_rate_config',
+    1,
+    `Update rate limiting WhatsApp (${maxPerMin}/mnt, ${dailyCap}/hari, dibatasi: ${rateLimitedTypes.join(',') || 'none'})`
+  );
   res.json(await getWhatsAppRateConfig());
 });
 

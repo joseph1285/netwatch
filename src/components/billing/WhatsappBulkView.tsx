@@ -19,7 +19,22 @@ interface WaRateConfig {
   send_end_hour: string;
   resend_cooldown_minutes: number;
   queue_paused: boolean;
+  rate_limited_types?: string[];
 }
+
+const DEFAULT_RATE_LIMITED_TYPES = ['invoice', 'pre_isolir', 'outage'];
+
+const WA_RATE_LIMIT_TYPES: Array<{ key: string; label: string; desc: string }> = [
+  { key: 'invoice', label: 'Tagihan Baru (Invoice)', desc: 'Pesan tagihan bulanan / blast invoice' },
+  { key: 'pre_isolir', label: 'Pengingat Sebelum Isolir', desc: 'Reminder H-1 / jatuh tempo' },
+  { key: 'outage', label: 'Gangguan Massal', desc: 'Pengumuman gangguan wilayah' },
+  { key: 'payment', label: 'Pembayaran Diterima', desc: 'Konfirmasi & kwitansi lunas' },
+  { key: 'isolir', label: 'Pemberitahuan Isolir', desc: 'Notif saat layanan diisolir' },
+  { key: 'unisolir', label: 'Pemberitahuan Unisolir', desc: 'Notif saat layanan aktif kembali' },
+  { key: 'issue_report_update', label: 'Progres Laporan Gangguan', desc: 'Update Diproses/Selesai & balasan teknisi' },
+  { key: 'portal_otp', label: 'OTP Login Portal', desc: 'Kode verifikasi masuk /portal' },
+  { key: 'manual', label: 'Kirim Manual', desc: 'Pesan manual oleh admin' },
+];
 
 interface WaTemplate {
   id: number;
@@ -382,6 +397,89 @@ export function WhatsappBulkView() {
               />
             </div>
           </div>
+
+          <div className="pt-3 border-t border-[#E9E2F0] dark:border-[#2B223D] space-y-3">
+            <div className="flex flex-wrap items-start justify-between gap-2">
+              <div>
+                <h4 className="text-xs font-semibold">
+                  Aturan Rate Limit &amp; Jam Kirim per Jenis Pesan
+                </h4>
+                <p className="text-[11px] text-slate-500 mt-0.5">
+                  <strong>Dicentang</strong> = mengikuti batas kecepatan (menit/jam/hari) &amp; jam kirim.{' '}
+                  <strong>Tidak dicentang</strong> = prioritas 24/7 (lewati rate limit &amp; mendahului antrean blast).
+                </p>
+              </div>
+              <div className="flex items-center gap-2 text-[11px]">
+                <button
+                  type="button"
+                  onClick={() => setRateForm({ ...rateForm, rate_limited_types: [...DEFAULT_RATE_LIMITED_TYPES] })}
+                  className="px-2 py-1 rounded-lg border border-[#E9E2F0] dark:border-[#34294B] hover:bg-[#F7F5FA] dark:hover:bg-[#241B38] cursor-pointer"
+                >
+                  Standar Rekomendasi
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    setRateForm({
+                      ...rateForm,
+                      rate_limited_types: WA_RATE_LIMIT_TYPES.map((t) => t.key),
+                    })
+                  }
+                  className="px-2 py-1 rounded-lg border border-[#E9E2F0] dark:border-[#34294B] hover:bg-[#F7F5FA] dark:hover:bg-[#241B38] cursor-pointer"
+                >
+                  Batasi Semua
+                </button>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+              {WA_RATE_LIMIT_TYPES.map((item) => {
+                const selectedList = Array.isArray(rateForm.rate_limited_types)
+                  ? rateForm.rate_limited_types
+                  : DEFAULT_RATE_LIMITED_TYPES;
+                const checked = selectedList.includes(item.key);
+                const toggle = () => {
+                  const next = checked
+                    ? selectedList.filter((k) => k !== item.key)
+                    : [...selectedList, item.key];
+                  setRateForm({ ...rateForm, rate_limited_types: next });
+                };
+                return (
+                  <label
+                    key={item.key}
+                    className={`flex items-start gap-2.5 p-2.5 rounded-xl border cursor-pointer transition-colors ${
+                      checked
+                        ? 'border-amber-400/60 bg-amber-50/50 dark:bg-amber-950/20'
+                        : 'border-emerald-400/60 bg-emerald-50/40 dark:bg-emerald-950/20'
+                    }`}
+                  >
+                    <input
+                      type="checkbox"
+                      checked={checked}
+                      onChange={toggle}
+                      className="mt-0.5 rounded border-[#E9E2F0] text-[#9333EA] focus:ring-[#9333EA]"
+                    />
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-xs font-semibold truncate">{item.label}</span>
+                        <span
+                          className={`text-[10px] font-semibold px-1.5 py-0.5 rounded shrink-0 ${
+                            checked
+                              ? 'bg-amber-500/15 text-amber-700 dark:text-amber-300'
+                              : 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'
+                          }`}
+                        >
+                          {checked ? 'Rate Limit' : 'Prioritas 24/7'}
+                        </span>
+                      </div>
+                      <div className="text-[11px] text-slate-500 leading-snug mt-0.5">{item.desc}</div>
+                    </div>
+                  </label>
+                );
+              })}
+            </div>
+          </div>
+
           <div className="flex justify-end">
             <Button
               size="sm"
