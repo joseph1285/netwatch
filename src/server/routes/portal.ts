@@ -20,6 +20,26 @@ import {
   refreshGenieAcsDeviceParameters,
 } from '../billing/genieacsClient.ts';
 import { requireAuth, requirePermission, writeAuditLog, type AuthenticatedRequest } from '../middleware/auth.ts';
+import { escapeTelegramHtml, sendTelegramMessageToChannels } from '../engine/notifications.ts';
+
+const ISSUE_CATEGORY_LABELS: Record<string, string> = {
+  internet_mati: 'Internet Mati',
+  internet_lambat: 'Internet Lambat',
+  lampu_los: 'Lampu LOS / Merah',
+  wifi_bermasalah: 'WiFi Bermasalah',
+  lainnya: 'Lainnya',
+};
+
+const VALID_ISSUE_STATUSES = new Set(['open', 'in_progress', 'resolved']);
+
+function generateTicketNumber(): string {
+  const now = new Date();
+  const y = now.getFullYear();
+  const m = String(now.getMonth() + 1).padStart(2, '0');
+  const d = String(now.getDate()).padStart(2, '0');
+  const rand = crypto.randomInt(1000, 9999);
+  return `TIK-${y}${m}${d}-${rand}`;
+}
 
 const router = Router();
 
@@ -108,6 +128,8 @@ export interface CustomerPortalConfig {
   show_invoice_history: boolean;
   auth_mode: 'pin_or_otp' | 'pin_only' | 'otp_only';
   allow_pin_change: boolean;
+  allow_issue_report: boolean;
+  issue_report_telegram_enabled: boolean;
   reboot_cooldown_seconds: number;
 }
 
@@ -140,6 +162,8 @@ const DEFAULT_PORTAL_CONFIG: CustomerPortalConfig = {
   show_invoice_history: false,
   auth_mode: 'pin_or_otp',
   allow_pin_change: true,
+  allow_issue_report: true,
+  issue_report_telegram_enabled: true,
   reboot_cooldown_seconds: 60,
 };
 
@@ -189,6 +213,11 @@ function normalizePortalConfig(
     show_invoice_history: bool('show_invoice_history', DEFAULT_PORTAL_CONFIG.show_invoice_history),
     auth_mode: authMode,
     allow_pin_change: bool('allow_pin_change', DEFAULT_PORTAL_CONFIG.allow_pin_change),
+    allow_issue_report: bool('allow_issue_report', DEFAULT_PORTAL_CONFIG.allow_issue_report),
+    issue_report_telegram_enabled: bool(
+      'issue_report_telegram_enabled',
+      DEFAULT_PORTAL_CONFIG.issue_report_telegram_enabled
+    ),
     reboot_cooldown_seconds: cooldown,
   };
 }
@@ -581,6 +610,15 @@ router.get('/portal/me', requireCustomerPortalAuth, async (req: CustomerPortalRe
       )
     : [];
 
+  const openIssueRow = portalConfig.allow_issue_report
+    ? await db.queryOne<{ cnt: number }>(
+        `SELECT COUNT(*) as cnt
+         FROM customer_issue_reports
+         WHERE customer_id = $1 AND status IN ('open', 'in_progress')`,
+        [customerId]
+      )
+    : null;
+
   res.json({
     profile: {
       id: customer.id,
@@ -609,6 +647,7 @@ router.get('/portal/me', requireCustomerPortalAuth, async (req: CustomerPortalRe
     connectedClients,
     connectedClientsCount,
     wifiLogs,
+    openIssueCount: Number(openIssueRow?.cnt || 0),
   });
 });
 
@@ -871,6 +910,362 @@ router.post('/billing/portal-settings/reset', requireAuth, requirePermission('se
     'Mengembalikan pengaturan Portal Pelanggan (/portal) ke default'
   );
   res.json(next);
+});
+
+// --- CUSTOMER ISSUE REPORTS (Self-service) ---
+router.get('/portal/me/issues', requireCustomerPortalAuth, async (req: CustomerPortalRequest, res) => {
+  const portalConfig = await getPortalConfig();
+  if (!portalConfig.allow_issue_report) {
+    res.status(403).json({ error: 'Fitur Lapor Gangguan sedang dinonaktifkan oleh admin.' });
+    return;
+  }
+  const customerId = req.customerAuth!.customerId;
+  const rows = await db.query(
+    `SELECT id, ticket_number, category, description, contact_phone, status, admin_reply,
+            resolved_at, connection_status_snapshot, ont_status_snapshot, rx_power_snapshot,
+            ip_snapshot, created_at, updated_at
+     FROM customer_issue_reports
+     WHERE customer_id = $1
+     ORDER BY id DESC
+     LIMIT 50`,
+    [customerId]
+  );
+  res.json({ issues: rows });
+});
+
+router.post('/portal/me/issues', requireCustomerPortalAuth, async (req: CustomerPortalRequest, res) => {
+  const portalConfig = await getPortalConfig();
+  if (!portalConfig.allow_issue_report) {
+    res.status(403).json({ error: 'Fitur Lapor Gangguan sedang dinonaktifkan oleh admin.' });
+    return;
+  }
+
+  const customerId = req.customerAuth!.customerId;
+  const rawCategory = String(req.body?.category || 'lainnya').trim();
+  const category = Object.prototype.hasOwnProperty.call(ISSUE_CATEGORY_LABELS, rawCategory)
+    ? rawCategory
+    : 'lainnya';
+  const description = String(req.body?.description || '').trim();
+  const rawPhone = String(req.body?.contact_phone || '').trim().slice(0, 30);
+
+  if (description.length < 5) {
+    res.status(400).json({ error: 'Mohon jelaskan keluhan minimal 5 karakter.' });
+    return;
+  }
+  if (description.length > 1000) {
+    res.status(400).json({ error: 'Deskripsi gangguan maksimal 1000 karakter.' });
+    return;
+  }
+
+  const activeCountRow = await db.queryOne<{ cnt: number }>(
+    `SELECT COUNT(*) as cnt
+     FROM customer_issue_reports
+     WHERE customer_id = $1 AND status IN ('open', 'in_progress')`,
+    [customerId]
+  );
+  if (Number(activeCountRow?.cnt || 0) >= 5) {
+    res.status(429).json({
+      error: 'Anda masih memiliki 5 laporan gangguan aktif. Mohon tunggu penanganan teknisi terlebih dahulu.',
+    });
+    return;
+  }
+
+  const lastIssue = await db.queryOne<{ created_at: string }>(
+    `SELECT created_at FROM customer_issue_reports WHERE customer_id = $1 ORDER BY id DESC LIMIT 1`,
+    [customerId]
+  );
+  if (lastIssue?.created_at) {
+    const parsedTs = Date.parse(lastIssue.created_at.includes('T') ? lastIssue.created_at : `${lastIssue.created_at.replace(' ', 'T')}Z`);
+    if (Number.isFinite(parsedTs) && Date.now() - parsedTs < 30000) {
+      res.status(429).json({
+        error: 'Mohon tunggu 30 detik sebelum mengirim laporan gangguan berikutnya.',
+      });
+      return;
+    }
+  }
+
+  const customer = await db.queryOne<{
+    id: number;
+    customer_code: string;
+    full_name: string;
+    whatsapp_number: string;
+    area: string;
+    address: string;
+    connection_status: string;
+    pppoe_username: string | null;
+    ip_address: string | null;
+  }>(
+    `SELECT c.id, c.customer_code, c.full_name, c.whatsapp_number, c.area, c.address,
+            c.connection_status, cs.pppoe_username, cs.ip_address
+     FROM customers c
+     LEFT JOIN customer_services cs ON cs.customer_id = c.id AND cs.is_active = 1
+     WHERE c.id = $1 AND c.is_deleted = 0`,
+    [customerId]
+  );
+
+  if (!customer) {
+    res.status(404).json({ error: 'Akun pelanggan tidak ditemukan.' });
+    return;
+  }
+
+  const ont = await db.queryOne<{
+    status: string;
+    rx_power: string;
+    ip_address: string;
+  }>(
+    `SELECT status, COALESCE(rx_power, '') as rx_power, COALESCE(ip_address, '') as ip_address
+     FROM genieacs_devices
+     WHERE customer_id = $1
+     ORDER BY updated_at DESC LIMIT 1`,
+    [customerId]
+  );
+
+  const contactPhone = rawPhone || customer.whatsapp_number || '';
+  const connSnapshot = customer.connection_status || 'unknown';
+  const ontSnapshot = ont?.status || 'tidak tertaut';
+  const rxSnapshot = ont?.rx_power || '';
+  const ipSnapshot = customer.ip_address || ont?.ip_address || '';
+
+  let ticketNumber = generateTicketNumber();
+  let insertedId = 0;
+  for (let attempt = 0; attempt < 5; attempt++) {
+    try {
+      const insertSql =
+        db.engine === 'postgres'
+          ? `INSERT INTO customer_issue_reports (
+               ticket_number, customer_id, category, description, contact_phone,
+               status, connection_status_snapshot, ont_status_snapshot, rx_power_snapshot, ip_snapshot
+             ) VALUES ($1,$2,$3,$4,$5,'open',$6,$7,$8,$9) RETURNING id`
+          : `INSERT INTO customer_issue_reports (
+               ticket_number, customer_id, category, description, contact_phone,
+               status, connection_status_snapshot, ont_status_snapshot, rx_power_snapshot, ip_snapshot
+             ) VALUES ($1,$2,$3,$4,$5,'open',$6,$7,$8,$9)`;
+      const result = await db.run(insertSql, [
+        ticketNumber,
+        customerId,
+        category,
+        description,
+        contactPhone,
+        connSnapshot,
+        ontSnapshot,
+        rxSnapshot,
+        ipSnapshot,
+      ]);
+      insertedId = result.lastInsertId;
+      break;
+    } catch {
+      ticketNumber = `${generateTicketNumber()}-${crypto.randomInt(10, 99)}`;
+    }
+  }
+
+  if (!insertedId) {
+    res.status(500).json({ error: 'Gagal menyimpan laporan gangguan. Silakan coba lagi.' });
+    return;
+  }
+
+  let telegramSent = false;
+  let telegramError = '';
+  if (portalConfig.issue_report_telegram_enabled) {
+    const categoryLabel = ISSUE_CATEGORY_LABELS[category] || 'Lainnya';
+    const timeLabel = new Intl.DateTimeFormat('id-ID', {
+      dateStyle: 'medium',
+      timeStyle: 'short',
+      timeZone: 'Asia/Jakarta',
+    }).format(new Date());
+
+    const htmlLines = [
+      `<b>🚨 LAPORAN GANGGUAN PELANGGAN</b>`,
+      `Tiket: <code>${escapeTelegramHtml(ticketNumber)}</code>`,
+      `Pelanggan: <b>${escapeTelegramHtml(customer.full_name)}</b> (${escapeTelegramHtml(customer.customer_code)})`,
+      `Area: ${escapeTelegramHtml(customer.area || '-')}`,
+      `Kontak WA: ${escapeTelegramHtml(contactPhone || '-')}`,
+      `Kategori: <b>${escapeTelegramHtml(categoryLabel)}</b>`,
+      `Keluhan: ${escapeTelegramHtml(description)}`,
+      ``,
+      `<b>Snapshot Teknis:</b>`,
+      `• Koneksi: ${escapeTelegramHtml(connSnapshot)}`,
+      customer.pppoe_username ? `• PPPoE: <code>${escapeTelegramHtml(customer.pppoe_username)}</code>` : '',
+      `• Status ONT: ${escapeTelegramHtml(ontSnapshot)}`,
+      rxSnapshot ? `• RX Power: ${escapeTelegramHtml(rxSnapshot)}` : '',
+      ipSnapshot ? `• IP: <code>${escapeTelegramHtml(ipSnapshot)}</code>` : '',
+      `• Waktu: ${escapeTelegramHtml(timeLabel)} WIB`,
+    ].filter((line, idx, arr) => line !== '' || (idx > 0 && arr[idx - 1] !== ''));
+
+    try {
+      const tgResult = await sendTelegramMessageToChannels({
+        htmlText: htmlLines.join('\n'),
+      });
+      telegramSent = tgResult.sentCount > 0;
+      if (!telegramSent && tgResult.errors.length > 0) {
+        telegramError = tgResult.errors.join('; ').slice(0, 300);
+      }
+    } catch (err) {
+      telegramError = err instanceof Error ? err.message.slice(0, 300) : 'Gagal mengirim notifikasi Telegram';
+    }
+
+    await db.run(
+      `UPDATE customer_issue_reports SET telegram_sent = $1, telegram_error = $2 WHERE id = $3`,
+      [telegramSent ? 1 : 0, telegramError, insertedId]
+    );
+  }
+
+  const created = await db.queryOne(
+    `SELECT id, ticket_number, category, description, contact_phone, status, admin_reply,
+            resolved_at, connection_status_snapshot, ont_status_snapshot, rx_power_snapshot,
+            ip_snapshot, telegram_sent, created_at, updated_at
+     FROM customer_issue_reports
+     WHERE id = $1`,
+    [insertedId]
+  );
+
+  res.status(201).json({
+    ok: true,
+    issue: created,
+    telegramSent,
+    message: `Laporan gangguan berhasil dikirim dengan nomor tiket ${ticketNumber}.`,
+  });
+});
+
+// --- ADMIN ISSUE REPORTS MANAGEMENT ---
+router.get('/billing/issue-reports', requireAuth, requirePermission('customers:read'), async (req, res) => {
+  const statusFilter = String(req.query.status || '').trim();
+  const search = String(req.query.search || '').trim().toLowerCase();
+
+  const conditions: string[] = [];
+  const params: unknown[] = [];
+
+  if (statusFilter && VALID_ISSUE_STATUSES.has(statusFilter)) {
+    params.push(statusFilter);
+    conditions.push(`r.status = $${params.length}`);
+  }
+  if (search) {
+    params.push(`%${search}%`);
+    const pIdx = params.length;
+    conditions.push(
+      `(LOWER(r.ticket_number) LIKE $${pIdx} OR LOWER(r.description) LIKE $${pIdx} OR LOWER(c.full_name) LIKE $${pIdx} OR LOWER(c.customer_code) LIKE $${pIdx} OR LOWER(c.area) LIKE $${pIdx})`
+    );
+  }
+
+  const whereClause = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
+  const rows = await db.query(
+    `SELECT r.id, r.ticket_number, r.customer_id, r.category, r.description, r.contact_phone,
+            r.status, r.admin_reply, r.resolved_by, r.resolved_at,
+            r.connection_status_snapshot, r.ont_status_snapshot, r.rx_power_snapshot, r.ip_snapshot,
+            r.telegram_sent, r.telegram_error, r.created_at, r.updated_at,
+            c.customer_code, c.full_name, c.area, c.whatsapp_number, c.address,
+            c.connection_status as current_connection_status,
+            cs.pppoe_username
+     FROM customer_issue_reports r
+     INNER JOIN customers c ON c.id = r.customer_id
+     LEFT JOIN customer_services cs ON cs.customer_id = c.id AND cs.is_active = 1
+     ${whereClause}
+     ORDER BY
+       CASE r.status WHEN 'open' THEN 0 WHEN 'in_progress' THEN 1 ELSE 2 END ASC,
+       r.id DESC
+     LIMIT 200`,
+    params
+  );
+
+  const summary = await db.queryOne<{
+    total: number;
+    open: number;
+    in_progress: number;
+    resolved: number;
+  }>(
+    `SELECT
+       COUNT(*) as total,
+       SUM(CASE WHEN status = 'open' THEN 1 ELSE 0 END) as open,
+       SUM(CASE WHEN status = 'in_progress' THEN 1 ELSE 0 END) as in_progress,
+       SUM(CASE WHEN status = 'resolved' THEN 1 ELSE 0 END) as resolved
+     FROM customer_issue_reports`
+  );
+
+  res.json({
+    reports: rows,
+    summary: {
+      total: Number(summary?.total || 0),
+      open: Number(summary?.open || 0),
+      in_progress: Number(summary?.in_progress || 0),
+      resolved: Number(summary?.resolved || 0),
+    },
+  });
+});
+
+router.put('/billing/issue-reports/:id', requireAuth, requirePermission('customers:write'), async (req: AuthenticatedRequest, res) => {
+  const id = Number(req.params.id);
+  if (!Number.isFinite(id) || id <= 0) {
+    res.status(400).json({ error: 'ID laporan tidak valid' });
+    return;
+  }
+
+  const existing = await db.queryOne<{ id: number; ticket_number: string; status: string }>(
+    'SELECT id, ticket_number, status FROM customer_issue_reports WHERE id = $1',
+    [id]
+  );
+  if (!existing) {
+    res.status(404).json({ error: 'Laporan gangguan tidak ditemukan' });
+    return;
+  }
+
+  const rawStatus = String(req.body?.status || existing.status).trim();
+  if (!VALID_ISSUE_STATUSES.has(rawStatus)) {
+    res.status(400).json({ error: 'Status tidak valid (gunakan open, in_progress, atau resolved)' });
+    return;
+  }
+  const adminReply = String(req.body?.admin_reply ?? '').trim().slice(0, 1000);
+  const actor = req.auth?.username || 'admin';
+
+  if (rawStatus === 'resolved') {
+    await db.run(
+      `UPDATE customer_issue_reports
+       SET status = $1, admin_reply = $2, resolved_by = $3, resolved_at = COALESCE(resolved_at, CURRENT_TIMESTAMP), updated_at = CURRENT_TIMESTAMP
+       WHERE id = $4`,
+      [rawStatus, adminReply, actor, id]
+    );
+  } else {
+    await db.run(
+      `UPDATE customer_issue_reports
+       SET status = $1, admin_reply = $2, resolved_by = '', resolved_at = NULL, updated_at = CURRENT_TIMESTAMP
+       WHERE id = $3`,
+      [rawStatus, adminReply, id]
+    );
+  }
+
+  await writeAuditLog(
+    req,
+    'UPDATE_ISSUE_REPORT',
+    'customer_issue_report',
+    id,
+    `Memperbarui tiket ${existing.ticket_number} -> status: ${rawStatus}`
+  );
+
+  const updated = await db.queryOne('SELECT * FROM customer_issue_reports WHERE id = $1', [id]);
+  res.json({ ok: true, report: updated });
+});
+
+router.delete('/billing/issue-reports/:id', requireAuth, requirePermission('customers:write'), async (req: AuthenticatedRequest, res) => {
+  const id = Number(req.params.id);
+  if (!Number.isFinite(id) || id <= 0) {
+    res.status(400).json({ error: 'ID laporan tidak valid' });
+    return;
+  }
+  const existing = await db.queryOne<{ id: number; ticket_number: string }>(
+    'SELECT id, ticket_number FROM customer_issue_reports WHERE id = $1',
+    [id]
+  );
+  if (!existing) {
+    res.status(404).json({ error: 'Laporan gangguan tidak ditemukan' });
+    return;
+  }
+  await db.run('DELETE FROM customer_issue_reports WHERE id = $1', [id]);
+  await writeAuditLog(
+    req,
+    'DELETE_ISSUE_REPORT',
+    'customer_issue_report',
+    id,
+    `Menghapus laporan gangguan ${existing.ticket_number}`
+  );
+  res.json({ ok: true });
 });
 
 export default router;

@@ -21,6 +21,7 @@ export type NavSection =
   | 'billing-fiber-odc'
   | 'billing-fiber-map'
   | 'billing-genieacs'
+  | 'billing-issue-reports'
   | 'billing-invoices'
   | 'billing-payments'
   | 'billing-finance'

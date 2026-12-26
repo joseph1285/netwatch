@@ -590,6 +590,31 @@ export function initBillingSqliteTables(sqliteDb: DatabaseSync): void {
       created_at TEXT NOT NULL DEFAULT (datetime('now'))
     );
 
+    CREATE TABLE IF NOT EXISTS customer_issue_reports (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      ticket_number TEXT NOT NULL UNIQUE,
+      customer_id INTEGER NOT NULL REFERENCES customers(id) ON DELETE CASCADE,
+      category TEXT NOT NULL DEFAULT 'lainnya',
+      description TEXT NOT NULL,
+      contact_phone TEXT NOT NULL DEFAULT '',
+      status TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open', 'in_progress', 'resolved')),
+      admin_reply TEXT NOT NULL DEFAULT '',
+      resolved_by TEXT NOT NULL DEFAULT '',
+      resolved_at TEXT,
+      connection_status_snapshot TEXT NOT NULL DEFAULT '',
+      ont_status_snapshot TEXT NOT NULL DEFAULT '',
+      rx_power_snapshot TEXT NOT NULL DEFAULT '',
+      ip_snapshot TEXT NOT NULL DEFAULT '',
+      telegram_sent INTEGER NOT NULL DEFAULT 0,
+      telegram_error TEXT NOT NULL DEFAULT '',
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_issue_reports_customer ON customer_issue_reports(customer_id);
+    CREATE INDEX IF NOT EXISTS idx_issue_reports_status ON customer_issue_reports(status);
+    CREATE INDEX IF NOT EXISTS idx_issue_reports_created ON customer_issue_reports(created_at);
+
     CREATE TABLE IF NOT EXISTS dashboard_widget_preferences (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,

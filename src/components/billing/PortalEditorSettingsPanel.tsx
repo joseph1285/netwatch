@@ -46,6 +46,8 @@ export interface CustomerPortalConfig {
   show_invoice_history: boolean;
   auth_mode: 'pin_or_otp' | 'pin_only' | 'otp_only';
   allow_pin_change: boolean;
+  allow_issue_report: boolean;
+  issue_report_telegram_enabled: boolean;
   reboot_cooldown_seconds: number;
 }
 
@@ -78,6 +80,8 @@ const DEFAULT_FORM: CustomerPortalConfig = {
   show_invoice_history: false,
   auth_mode: 'pin_or_otp',
   allow_pin_change: true,
+  allow_issue_report: true,
+  issue_report_telegram_enabled: true,
   reboot_cooldown_seconds: 60,
 };
 
@@ -105,6 +109,9 @@ function stripDefaults(data: PortalSettingsResponse): CustomerPortalConfig {
     auth_mode:
       data.auth_mode === 'pin_only' || data.auth_mode === 'otp_only' ? data.auth_mode : 'pin_or_otp',
     allow_pin_change: Boolean(data.allow_pin_change),
+    allow_issue_report: data.allow_issue_report !== undefined ? Boolean(data.allow_issue_report) : true,
+    issue_report_telegram_enabled:
+      data.issue_report_telegram_enabled !== undefined ? Boolean(data.issue_report_telegram_enabled) : true,
     reboot_cooldown_seconds: Number(data.reboot_cooldown_seconds || 60),
   };
 }
@@ -118,6 +125,8 @@ const FEATURE_TOGGLES: Array<{
     | 'show_connected_clients'
     | 'show_reboot_button'
     | 'show_invoice_history'
+    | 'allow_issue_report'
+    | 'issue_report_telegram_enabled'
   >;
   label: string;
   description: string;
@@ -151,6 +160,16 @@ const FEATURE_TOGGLES: Array<{
     key: 'show_invoice_history',
     label: 'Daftar Tagihan & Riwayat Pembayaran',
     description: 'Tampilkan tabel rincian invoice bulanan dan histori transfer.',
+  },
+  {
+    key: 'allow_issue_report',
+    label: 'Halaman Lapor Gangguan',
+    description: 'Izinkan pelanggan mengirim tiket gangguan internet beserta snapshot teknis otomatis.',
+  },
+  {
+    key: 'issue_report_telegram_enabled',
+    label: 'Notifikasi Telegram Lapor Gangguan',
+    description: 'Kirim otomatis ke channel Telegram aktif (Alert & Aturan) setiap ada laporan baru.',
   },
 ];
 
