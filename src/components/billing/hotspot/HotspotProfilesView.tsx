@@ -133,6 +133,36 @@ export function HotspotProfilesView() {
     },
   });
 
+  const previewScriptMut = useMutation({
+    mutationFn: () =>
+      apiFetch<{ onLoginScript: string; cleanerScript: string; schedulerName: string; supported: boolean }>(
+        '/api/billing/hotspot/profiles/preview-expired-script',
+        {
+          method: 'POST',
+          body: JSON.stringify({
+            name: form.name || 'default',
+            expired_mode: form.expired_mode,
+            validity: form.validity,
+            selling_price: form.selling_price,
+          }),
+        }
+      ),
+    onSuccess: (res) => {
+      if (res.onLoginScript) {
+        setForm((prev) => ({ ...prev, on_login_script: res.onLoginScript }));
+        setShowScripts(true);
+        toast({
+          tone: 'success',
+          title: 'Script Otomatis Dibuat',
+          message: `Script On-Login (${form.expired_mode.toUpperCase()}) & scheduler '${res.schedulerName}' siap diterapkan saat Simpan Profil.`,
+        });
+      }
+    },
+    onError: (err) => {
+      toast({ tone: 'error', title: 'Gagal Membuat Script', message: (err as Error).message });
+    },
+  });
+
   const openAdd = () => {
     setForm({ ...EMPTY_FORM });
     setShowScripts(false);
@@ -457,6 +487,21 @@ export function HotspotProfilesView() {
                 onChange={(e) => setForm({ ...form, cost_price: Math.max(0, Number(e.target.value || 0)) })}
               />
             </div>
+          </div>
+
+          <div className="rounded-xl border border-purple-200/70 dark:border-purple-800/60 bg-purple-50/60 dark:bg-purple-950/25 px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
+            <div className="text-[#4B3A63] dark:text-[#D9CFF0]">
+              <strong>Auto Remove &amp; Record aktif:</strong> Saat profil disimpan dengan kolom On-Login kosong (atau berawalan <code className="font-mono"># NetWatch Auto Expired</code>), NetWatch otomatis memasang script <strong>on-login</strong> (countdown validity ROS v6/v7) &amp; scheduler pembersih <code className="font-mono">limit-uptime</code> di MikroTik sesuai mode kedaluwarsa.
+            </div>
+            <Button
+              type="button"
+              size="sm"
+              variant="secondary"
+              onClick={() => previewScriptMut.mutate()}
+              disabled={previewScriptMut.isPending}
+            >
+              {previewScriptMut.isPending ? 'Membuat...' : 'Generate Script Otomatis'}
+            </Button>
           </div>
 
           <div className="flex flex-wrap items-center justify-between gap-3 pt-1">

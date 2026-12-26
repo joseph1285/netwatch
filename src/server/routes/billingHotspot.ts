@@ -8,6 +8,7 @@ import { db } from '../db/index.ts';
 import { parseRouterOsUptime } from '../collectors/mikrotik.ts';
 import { requireAuth, requirePermission, writeAuditLog, type AuthenticatedRequest } from '../middleware/auth.ts';
 import {
+  buildHotspotExpiredScripts,
   createHotspotUsersBatchOnRouter,
   deleteHotspotProfileOnRouter,
   deleteHotspotUserOnRouter,
@@ -339,6 +340,8 @@ function generateRandomCode(length: number, mode: string): string {
   else if (mode === 'letters') alphabet = lowers + uppers;
   else if (mode === 'lower') alphabet = lowers;
   else if (mode === 'upper') alphabet = uppers;
+  else if (mode === 'lower_num') alphabet = digits + lowers;
+  else if (mode === 'upper_num') alphabet = digits + uppers;
   else if (mode === 'hex') alphabet = hex;
 
   let out = '';
@@ -1122,6 +1125,18 @@ router.post('/billing/hotspot/profiles/sync', requirePermission('hotspot:profile
   const result = await syncHotspotProfilesFromRouter(target.id, actor);
   await writeAuditLog(req, 'SYNC_HOTSPOT_PROFILES', 'router', target.id, `Sinkron ${result.synced} profil Hotspot dari ${target.name}`);
   res.json(result);
+});
+
+router.post('/billing/hotspot/profiles/preview-expired-script', requirePermission('hotspot:profiles'), (req, res) => {
+  const b = req.body || {};
+  const generated = buildHotspotExpiredScripts({
+    profileName: String(b.name || 'default'),
+    expiredMode: String(b.expired_mode || 'rem'),
+    validity: String(b.validity || ''),
+    sellingPrice: Math.max(0, Math.round(Number(b.selling_price || 0))),
+    lockUser: Boolean(b.lock_user),
+  });
+  res.json(generated);
 });
 
 router.post('/billing/hotspot/profiles', requirePermission('hotspot:profiles'), async (req: AuthenticatedRequest, res) => {

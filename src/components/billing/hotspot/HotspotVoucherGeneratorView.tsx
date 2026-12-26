@@ -163,7 +163,19 @@ export function HotspotVoucherGeneratorView() {
       ? `${form.prefix}${String(form.seq_start).padStart(Math.max(2, form.username_length), '0')}`
       : form.char_mode === 'numbers' || form.is_pin
         ? `${form.prefix}${'48291073'.slice(0, form.username_length)}`
-        : `${form.prefix}${'A7K9P2M4'.slice(0, form.username_length)}`;
+        : form.char_mode === 'lower'
+          ? `${form.prefix}${'abcdefgh'.slice(0, form.username_length)}`
+          : form.char_mode === 'upper'
+            ? `${form.prefix}${'ABCDEFGH'.slice(0, form.username_length)}`
+            : form.char_mode === 'letters'
+              ? `${form.prefix}${'aBcDeFgH'.slice(0, form.username_length)}`
+              : form.char_mode === 'lower_num'
+                ? `${form.prefix}${'5ab2c34d'.slice(0, form.username_length)}`
+                : form.char_mode === 'upper_num'
+                  ? `${form.prefix}${'5AB2C34D'.slice(0, form.username_length)}`
+                  : form.char_mode === 'hex'
+                    ? `${form.prefix}${'4A9F2C8B'.slice(0, form.username_length)}`
+                    : `${form.prefix}${'5aB2c34D'.slice(0, form.username_length)}`;
 
   const samplePreviewPass = form.no_password
     ? '(Tanpa Password)'
@@ -171,7 +183,15 @@ export function HotspotVoucherGeneratorView() {
       ? samplePreviewUser
       : form.char_mode === 'numbers'
         ? '839104'.slice(0, form.password_length)
-        : '9xK4m2'.slice(0, form.password_length);
+        : form.char_mode === 'lower_num'
+          ? '9x4m2k'.slice(0, form.password_length)
+          : form.char_mode === 'upper_num'
+            ? '9X4M2K'.slice(0, form.password_length)
+            : form.char_mode === 'lower'
+              ? 'abkmnp'.slice(0, form.password_length)
+              : form.char_mode === 'upper'
+                ? 'ABKMNP'.slice(0, form.password_length)
+                : '9xK4m2'.slice(0, form.password_length);
 
   const effectiveSellingPrice =
     form.selling_price !== '' ? Math.max(0, Math.round(Number(form.selling_price))) : Number(selectedProfile?.selling_price || 0);
@@ -346,12 +366,14 @@ export function HotspotVoucherGeneratorView() {
                   disabled={form.is_pin}
                   onChange={(e) => setForm({ ...form, char_mode: e.target.value })}
                 >
-                  <option value="numbers">Angka Saja (PIN / Numeric)</option>
-                  <option value="mixed">Kombinasi Huruf &amp; Angka</option>
-                  <option value="upper">Huruf Besar Saja</option>
-                  <option value="lower">Huruf Kecil Saja</option>
-                  <option value="letters">Huruf Campur</option>
-                  <option value="hex">Hexadecimal</option>
+                  <option value="numbers">Angka Saja (123456)</option>
+                  <option value="lower">Random abcd (Huruf Kecil)</option>
+                  <option value="upper">Random ABCD (Huruf Besar)</option>
+                  <option value="letters">Random aBcD (Huruf Campur)</option>
+                  <option value="lower_num">Random 5ab2c34d (Angka + Kecil)</option>
+                  <option value="upper_num">Random 5AB2C34D (Angka + Besar)</option>
+                  <option value="mixed">Random 5aB2c34D (Semua Campur)</option>
+                  <option value="hex">Hexadecimal (0-9, A-F)</option>
                 </Select>
               </div>
             )}

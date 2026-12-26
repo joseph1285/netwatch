@@ -534,6 +534,119 @@ export async function syncHotspotProfilesFromRouter(
   };
 }
 
+export const NETWATCH_EXPIRED_MARKER = '# NetWatch Auto Expired';
+
+function sanitizeRosValue(val: unknown): string {
+  return String(val ?? '')
+    .replace(/[\r\n\t]/g, ' ')
+    .replace(/["\\$`]/g, '')
+    .trim();
+}
+
+export function normalizeMikrotikValidityInterval(raw: string): string {
+  const s = String(raw || '').trim().toLowerCase();
+  if (!s || s === '0' || s === '0s' || s === 'none' || s === 'unlimited') return '';
+  if (/^(\d+[wdhms])+$/.test(s)) return s;
+  if (/^\d{1,2}:\d{2}(:\d{2})?$/.test(s)) return s;
+  return '';
+}
+
+function getSafeSchedulerName(profileName: string): string {
+  const slug = String(profileName || 'profile')
+    .toLowerCase()
+    .replace(/[^a-z0-9_-]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 40);
+  return `nw-clean-${slug || 'profile'}`;
+}
+
+export function buildHotspotExpiredScripts(params: {
+  profileName: string;
+  expiredMode: string;
+  validity: string;
+  sellingPrice: number;
+  lockUser?: boolean;
+}): { onLoginScript: string; cleanerScript: string; schedulerName: string; supported: boolean } {
+  const mode = String(params.expiredMode || 'rem').trim().toLowerCase();
+  const validModes = new Set(['rem', 'remc', 'ntf', 'ntfc']);
+  const schedulerName = getSafeSchedulerName(params.profileName);
+  if (!validModes.has(mode)) {
+    return { onLoginScript: '', cleanerScript: '', schedulerName, supported: false };
+  }
+
+  const safeProfile = sanitizeRosValue(params.profileName) || 'default';
+  const safePrice = Math.max(0, Math.round(Number(params.sellingPrice || 0)));
+  const interval = normalizeMikrotikValidityInterval(params.validity);
+  const lockLabel = params.lockUser ? 'Enable' : 'Disable';
+  const shouldRecord = mode === 'remc' || mode === 'ntfc';
+  const shouldDisableInstead = mode === 'ntf' || mode === 'ntfc';
+
+  const recordStmt = shouldRecord
+    ? `/system script add name=(\\$d . \\"-|-\\" . \\$t . \\"-|-\\" . \\$un . \\"-|-${safePrice}-|-${safeProfile}-|-${interval || 'uptime'}\\") source=\\$d comment=\\"mikhmon\\"; `
+    : '';
+  const expireActionStmt = shouldDisableInstead
+    ? `/ip hotspot active remove [find where user=\\$un]; /ip hotspot user set [find where name=\\$un] disabled=yes comment=(\\"EXPIRED \\" . \\$d . \\" \\" . \\$t); `
+    : `/ip hotspot active remove [find where user=\\$un]; /ip hotspot user remove [find where name=\\$un]; `;
+
+  const onLoginLines: string[] = [
+    `${NETWATCH_EXPIRED_MARKER} (${mode})`,
+    `:put (",${mode},${safePrice},${interval},${safePrice},,${lockLabel},");`,
+  ];
+
+  if (interval) {
+    onLoginLines.push(
+      ':local uname $user;',
+      ':local uid [/ip hotspot user find where name=$uname];',
+      ':if ([:len $uid] > 0) do={',
+      '  :local ucom [/ip hotspot user get $uid comment];',
+      '  :local sname ("nw-exp-" . $uname);',
+      '  :if ([:len [/system scheduler find where name=$sname]] = 0) do={',
+      '    :local d [/system clock get date];',
+      '    :local t [/system clock get time];',
+      '    :if ([:typeof [:find $ucom "|exp="]] = "nil") do={',
+      '      /ip hotspot user set $uid comment=($ucom . " |exp=" . $d . " " . $t);',
+      '    }',
+      `    :local ev (":local un \\"" . $uname . "\\"; :local d [/system clock get date]; :local t [/system clock get time]; ${recordStmt}${expireActionStmt}/system scheduler remove [find where name=\\"nw-exp-" . $uname . "\\"];");`,
+      `    /system scheduler add name=$sname start-date=$d start-time=$t interval=${interval} comment="nw-auto-exp" on-event=$ev;`,
+      '  }',
+      '}'
+    );
+  }
+
+  const cleanerRecordStmt = shouldRecord
+    ? `        /system script add name=($d . "-|-" . $t . "-|-" . $un . "-|-${safePrice}-|-${safeProfile}-|-uptime") source=$d comment="mikhmon";`
+    : '';
+  const cleanerActionStmt = shouldDisableInstead
+    ? `        /ip hotspot user set $i disabled=yes comment=("EXPIRED " . $d . " " . $t);`
+    : `        /ip hotspot user remove $i;`;
+
+  const cleanerLines: string[] = [
+    `${NETWATCH_EXPIRED_MARKER} Cleanup (${mode})`,
+    `:foreach i in=[/ip hotspot user find where profile="${safeProfile}" disabled=no] do={`,
+    '  :local lim [/ip hotspot user get $i limit-uptime];',
+    '  :if (([:len $lim] > 0) && ($lim != 0s)) do={',
+    '    :local up [/ip hotspot user get $i uptime];',
+    '    :if ($up >= $lim) do={',
+    '      :local un [/ip hotspot user get $i name];',
+    '      :local d [/system clock get date];',
+    '      :local t [/system clock get time];',
+    ...(cleanerRecordStmt ? [cleanerRecordStmt] : []),
+    '      /ip hotspot active remove [find where user=$un];',
+    cleanerActionStmt,
+    '      /system scheduler remove [find where name=("nw-exp-" . $un)];',
+    '    }',
+    '  }',
+    '}',
+  ];
+
+  return {
+    onLoginScript: onLoginLines.join('\n'),
+    cleanerScript: cleanerLines.join('\n'),
+    schedulerName,
+    supported: true,
+  };
+}
+
 export async function saveHotspotProfileOnRouter(
   routerId: number,
   payload: HotspotProfilePayload,
@@ -572,7 +685,16 @@ export async function saveHotspotProfileOnRouter(
   const sellingPrice = Math.max(0, Math.round(Number(payload.selling_price || 0)));
   const costPrice = Math.max(0, Math.round(Number(payload.cost_price || 0)));
   const lockUser = payload.lock_user ? 1 : 0;
-  const onLogin = String(payload.on_login_script || '').trim();
+  const rawOnLogin = String(payload.on_login_script || '').trim();
+  const autoScripts = buildHotspotExpiredScripts({
+    profileName: name,
+    expiredMode,
+    validity,
+    sellingPrice,
+    lockUser: Boolean(lockUser),
+  });
+  const isManagedOrEmpty = !rawOnLogin || rawOnLogin.startsWith(NETWATCH_EXPIRED_MARKER);
+  const onLogin = autoScripts.supported && isManagedOrEmpty ? autoScripts.onLoginScript : rawOnLogin;
   const onLogout = String(payload.on_logout_script || '').trim();
 
   const mikrotikId = await runRouterCommand(
@@ -606,14 +728,37 @@ export async function saveHotspotProfileOnRouter(
       if (onLogin) attrs.push(`=on-login=${onLogin}`);
       if (onLogout) attrs.push(`=on-logout=${onLogout}`);
 
+      const syncCleanerScheduler = async () => {
+        if (!autoScripts.supported || !isManagedOrEmpty) return;
+        try {
+          const schedRows = await client.command(['/system/scheduler/print']).catch(() => []);
+          const existingSched = schedRows.find((s) => (s.name || '').trim() === autoScripts.schedulerName);
+          const schedAttrs = [
+            `=name=${autoScripts.schedulerName}`,
+            '=interval=5m',
+            '=comment=nw-auto-exp-cleaner',
+            `=on-event=${autoScripts.cleanerScript}`,
+          ];
+          if (existingSched && existingSched['.id']) {
+            await client.command(['/system/scheduler/set', `=.id=${existingSched['.id']}`, ...schedAttrs]);
+          } else {
+            await client.command(['/system/scheduler/add', ...schedAttrs]);
+          }
+        } catch {
+          // Non-fatal: router user may not have scheduler write permission
+        }
+      };
+
       if (targetRow && targetRow['.id']) {
         await client.command(['/ip/hotspot/user/profile/set', `=.id=${targetRow['.id']}`, ...attrs]);
+        await syncCleanerScheduler();
         return targetRow['.id'];
       }
       if (!existingDb && currentProfiles.some((p) => (p.name || '').trim() === name)) {
         throw new Error(`Profil '${name}' sudah terdaftar di MikroTik.`);
       }
       const addRes = await client.command(['/ip/hotspot/user/profile/add', ...attrs]);
+      await syncCleanerScheduler();
       const retId = addRes[0]?.ret || '';
       if (retId) return retId;
       const refreshed = await client.command(['/ip/hotspot/user/profile/print', `?name=${name}`]).catch(() => []);
@@ -731,6 +876,16 @@ export async function deleteHotspotProfileOnRouter(
       rows.find((r) => (r.name || '').trim() === existing.name);
     if (target && target['.id']) {
       await client.command(['/ip/hotspot/user/profile/remove', `=.id=${target['.id']}`]);
+    }
+    try {
+      const schedName = getSafeSchedulerName(existing.name);
+      const schedRows = await client.command(['/system/scheduler/print']).catch(() => []);
+      const schedTarget = schedRows.find((s) => (s.name || '').trim() === schedName);
+      if (schedTarget && schedTarget['.id']) {
+        await client.command(['/system/scheduler/remove', `=.id=${schedTarget['.id']}`]);
+      }
+    } catch {
+      // Non-fatal
     }
   });
 
