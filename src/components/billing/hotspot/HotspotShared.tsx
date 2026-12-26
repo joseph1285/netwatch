@@ -741,9 +741,16 @@ export function resolvePaperMm(template: HotspotTemplateItem): { width: number; 
     : { width: shortSide, height: longSide };
 }
 
+export type PrintGridOptions = {
+  autoFit?: boolean;
+  overrideCols?: number;
+  overrideRows?: number;
+  fillSheet?: boolean;
+};
+
 export function resolvePrintGrid(
   template: HotspotTemplateItem,
-  options?: { autoFit?: boolean; overrideCols?: number }
+  options?: PrintGridOptions
 ): {
   cols: number;
   rows: number;
@@ -756,41 +763,86 @@ export function resolvePrintGrid(
   fitRows: number;
 } {
   const paper = resolvePaperMm(template);
-  const gap = Math.max(0, Number(template.gap_mm ?? 3));
   const isThermal = template.paper_size === 'thermal_58' || template.paper_size === 'thermal_80';
-  const cardW = Math.min(Math.max(20, paper.width - 6), Math.max(20, Number(template.voucher_width_mm || 62)));
-  const cardH = Math.min(Math.max(15, paper.height - 6), Math.max(15, Number(template.voucher_height_mm || 36)));
+  const baseGap = Math.max(0, Number(template.gap_mm ?? 3));
+  const baseCardW = Math.min(Math.max(20, paper.width - 6), Math.max(20, Number(template.voucher_width_mm || 62)));
+  const baseCardH = Math.min(Math.max(15, paper.height - 6), Math.max(15, Number(template.voucher_height_mm || 36)));
 
   if (isThermal) {
-    const usableH = Math.max(cardH, paper.height - 8);
-    const fitRows = Math.max(1, Math.floor((usableH + gap) / (cardH + gap)));
+    const usableH = Math.max(baseCardH, paper.height - 8);
+    const fitRows = Math.max(1, Math.floor((usableH + baseGap) / (baseCardH + baseGap)));
     return {
       cols: 1,
       rows: Math.max(1, Number(template.rows_count || fitRows)),
       perPage: Math.max(1, Number(template.rows_count || fitRows)),
-      cardW,
-      cardH,
-      gap,
+      cardW: baseCardW,
+      cardH: baseCardH,
+      gap: baseGap,
       paper,
       fitCols: 1,
       fitRows,
     };
   }
 
-  // Reserve 5mm print margin per side (10mm total)
-  const usableW = Math.max(cardW, paper.width - 10);
-  const usableH = Math.max(cardH, paper.height - 10);
-  const fitCols = Math.max(1, Math.floor((usableW + gap) / (cardW + gap)));
-  const fitRows = Math.max(1, Math.floor((usableH + gap) / (cardH + gap)));
+  // Reserve 5mm print margin per side (10mm total) for standard auto-fit bounds
+  const usableW = Math.max(baseCardW, paper.width - 10);
+  const usableH = Math.max(baseCardH, paper.height - 10);
+  const fitCols = Math.max(1, Math.floor((usableW + baseGap) / (baseCardW + baseGap)));
+  const fitRows = Math.max(1, Math.floor((usableH + baseGap) / (baseCardH + baseGap)));
 
   const savedCols = Math.max(1, Number(template.columns_count || 3));
   const savedRows = Math.max(1, Number(template.rows_count || 7));
 
+  if (options?.fillSheet) {
+    const isMikhmon5x5 = options.overrideCols === 5 && options.overrideRows === 5;
+    const gap = isMikhmon5x5 ? 2.5 : Math.max(1.5, Math.min(4, baseGap || 2.5));
+    // Leave safe margins for browser print headers/footers (8.5mm L/R, 12.5mm T/B -> A4L 280x185mm)
+    const targetW = Math.max(80, paper.width - 17);
+    const targetH = Math.max(60, paper.height - 25);
+    const cols = Math.max(1, options.overrideCols || savedCols);
+    const cardW = Math.max(20, Math.floor(((targetW - (cols - 1) * gap) / cols) * 10) / 10);
+    let rows: number;
+    let cardH: number;
+    if (options.overrideRows && options.overrideRows > 0) {
+      rows = Math.max(1, options.overrideRows);
+      cardH = Math.max(15, Math.floor(((targetH - (rows - 1) * gap) / rows) * 10) / 10);
+    } else {
+      rows = Math.max(1, Math.floor((targetH + gap) / (baseCardH + gap)));
+      cardH = Math.min(baseCardH, Math.max(15, Math.floor(((targetH - (rows - 1) * gap) / rows) * 10) / 10));
+    }
+    return {
+      cols,
+      rows,
+      perPage: Math.max(1, cols * rows),
+      cardW,
+      cardH,
+      gap,
+      paper,
+      fitCols: Math.max(fitCols, cols),
+      fitRows: Math.max(fitRows, rows),
+    };
+  }
+
   let cols: number;
   let rows: number;
+  let cardW = baseCardW;
+  let cardH = baseCardH;
+  const gap = baseGap;
+
   if (options?.overrideCols && options.overrideCols > 0) {
-    cols = Math.min(Math.max(1, options.overrideCols), Math.max(1, fitCols));
-    rows = fitRows;
+    cols = Math.max(1, options.overrideCols);
+    const targetW = Math.max(80, paper.width - 17);
+    const targetH = Math.max(60, paper.height - 25);
+    if (cols > fitCols) {
+      const scaledGap = Math.max(1.5, Math.min(3, gap || 2.5));
+      cardW = Math.max(20, Math.floor(((targetW - (cols - 1) * scaledGap) / cols) * 10) / 10);
+      rows = options.overrideRows && options.overrideRows > 0
+        ? Math.max(1, options.overrideRows)
+        : Math.max(1, Math.floor((targetH + scaledGap) / (baseCardH + scaledGap)));
+      cardH = Math.min(baseCardH, Math.max(15, Math.floor(((targetH - (rows - 1) * scaledGap) / rows) * 10) / 10));
+    } else {
+      rows = options.overrideRows && options.overrideRows > 0 ? Math.max(1, options.overrideRows) : fitRows;
+    }
   } else if (options?.autoFit) {
     cols = fitCols;
     rows = fitRows;
@@ -807,8 +859,8 @@ export function resolvePrintGrid(
     cardH,
     gap,
     paper,
-    fitCols,
-    fitRows,
+    fitCols: Math.max(fitCols, cols),
+    fitRows: Math.max(fitRows, rows),
   };
 }
 
@@ -816,7 +868,7 @@ export async function printVouchersViaIframe(
   vouchers: HotspotVoucherItem[],
   template: HotspotTemplateItem,
   settings?: Partial<HotspotSettingsItem> | null,
-  gridOptions?: { autoFit?: boolean; overrideCols?: number }
+  gridOptions?: PrintGridOptions
 ): Promise<void> {
   if (vouchers.length === 0) return;
 
@@ -850,6 +902,13 @@ export async function printVouchersViaIframe(
       ? `${template.paper_size} ${orientation}`
       : `${paper.width}mm ${paper.height}mm`;
   const perPage = grid.perPage;
+  const isCompact = grid.cols >= 5 || grid.cardH <= 37 || grid.cardW <= 56;
+  const baseFontPx = isCompact
+    ? Math.min(Number(template.font_size_px || 10), 8.5)
+    : Number(template.font_size_px || 10);
+  const qrSizeMm = isCompact ? Math.min(13.5, Math.max(10, grid.cardH - 21)) : 16;
+  const logoPx = isCompact ? 13 : 16;
+
   const pages: Array<Array<{ v: HotspotVoucherItem; qr: string }>> = [];
   for (let i = 0; i < vouchers.length; i += perPage) {
     pages.push(vouchers.slice(i, i + perPage).map((v, idx) => ({ v, qr: qrImages[i + idx] || '' })));
@@ -886,32 +945,32 @@ export async function printVouchersViaIframe(
 
     return `
       <div class="v-card" style="
-        width:${template.voucher_width_mm}mm;
-        min-height:${template.voucher_height_mm}mm;
+        width:${grid.cardW}mm;
+        height:${grid.cardH}mm;
         background:${escapeHtmlSafe(colors.background_color)};
         color:${escapeHtmlSafe(colors.text_color)};
         border:${Number(template.border_width ?? 1)}px solid ${escapeHtmlSafe(colors.border_color)};
-        border-radius:${Number(template.border_radius ?? 8)}px;
+        border-radius:${Math.min(isCompact ? 5 : 12, Number(template.border_radius ?? 8))}px;
         font-family:${escapeHtmlSafe(template.font_family || 'sans-serif')}, sans-serif;
-        font-size:${Number(template.font_size_px || 10)}px;
+        font-size:${baseFontPx}px;
       ">
         <div class="v-head" style="background:linear-gradient(135deg,${escapeHtmlSafe(colors.primary_color)},${escapeHtmlSafe(colors.secondary_color)});color:${escapeHtmlSafe(colors.header_text_color)};${headerAlign}">
-          <div style="display:flex;align-items:center;gap:4px;min-width:0;">
-            ${showLogo ? `<img src="${escapeHtmlSafe(logoSrcForHtml)}" style="width:16px;height:16px;border-radius:3px;object-fit:contain;background:#fff;padding:1px;" />` : ''}
+          <div style="display:flex;align-items:center;gap:${isCompact ? 3 : 4}px;min-width:0;">
+            ${showLogo ? `<img src="${escapeHtmlSafe(logoSrcForHtml)}" style="width:${logoPx}px;height:${logoPx}px;border-radius:3px;object-fit:contain;background:#fff;padding:1px;flex-shrink:0;" />` : ''}
             <div style="min-width:0;">
-              <div style="font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${escapeHtmlSafe(template.business_name)}</div>
-              <div style="font-size:0.8em;opacity:0.9;">${escapeHtmlSafe(template.voucher_title)}</div>
+              <div style="font-weight:700;line-height:1.15;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${escapeHtmlSafe(template.business_name)}</div>
+              <div style="font-size:${isCompact ? '0.72em' : '0.8em'};line-height:1.1;opacity:0.9;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${escapeHtmlSafe(template.voucher_title)}</div>
             </div>
           </div>
-          ${template.show_price ? `<div style="font-weight:700;white-space:nowrap;">${escapeHtmlSafe(formatRp(v.selling_price))}</div>` : ''}
+          ${template.show_price ? `<div style="font-weight:700;white-space:nowrap;flex-shrink:0;">${escapeHtmlSafe(formatRp(v.selling_price))}</div>` : ''}
         </div>
-        <div class="v-body" style="display:flex;align-items:center;gap:6px;padding:6px;flex:1;${bodyFlex}">
-          <div style="flex:1;min-width:0;display:flex;flex-direction:column;gap:3px;">
-            ${template.show_profile ? `<div style="font-weight:600;color:${escapeHtmlSafe(colors.primary_color)};">${escapeHtmlSafe(v.profile_name)}${template.show_validity && durationLabel ? ` · ${escapeHtmlSafe(durationLabel)}` : ''}</div>` : ''}
+        <div class="v-body" style="display:flex;align-items:center;gap:${isCompact ? 4 : 6}px;padding:${isCompact ? '3px 5px' : '6px'};flex:1;min-height:0;overflow:hidden;${bodyFlex}">
+          <div style="flex:1;min-width:0;display:flex;flex-direction:column;gap:${isCompact ? 2 : 3}px;">
+            ${template.show_profile ? `<div style="font-weight:600;line-height:1.15;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:${escapeHtmlSafe(colors.primary_color)};">${escapeHtmlSafe(v.profile_name)}${template.show_validity && durationLabel ? ` · ${escapeHtmlSafe(durationLabel)}` : ''}</div>` : ''}
             ${credentialBlock}
-            ${template.show_instructions ? `<div style="font-size:0.78em;opacity:0.75;line-height:1.25;">${escapeHtmlSafe(template.instructions_text)}</div>` : ''}
+            ${template.show_instructions ? `<div class="v-inst" style="opacity:0.75;">${escapeHtmlSafe(template.instructions_text)}</div>` : ''}
           </div>
-          ${showQr ? `<img src="${qr}" style="width:16mm;height:16mm;background:#fff;padding:1px;border-radius:3px;flex-shrink:0;" />` : ''}
+          ${showQr ? `<img src="${qr}" style="width:${qrSizeMm}mm;height:${qrSizeMm}mm;background:#fff;padding:1px;border-radius:3px;flex-shrink:0;" />` : ''}
         </div>
         ${template.show_contact ? `<div class="v-foot" style="border-top:1px solid ${escapeHtmlSafe(hexToRgba(colors.border_color, 0.65))};">${escapeHtmlSafe(template.contact_text)} · ${escapeHtmlSafe(settings?.hotspot_dns_name || 'hotspot.local')}</div>` : ''}
       </div>
@@ -928,6 +987,7 @@ export async function printVouchersViaIframe(
     * { box-sizing: border-box; -webkit-print-color-adjust: exact !important; print-color-adjust: exact !important; }
     body { margin: 0; padding: 0; background: #fff; }
     .page {
+      width: 100%;
       display: grid;
       grid-template-columns: repeat(${grid.cols}, ${grid.cardW}mm);
       gap: ${grid.gap}mm;
@@ -937,13 +997,14 @@ export async function printVouchersViaIframe(
     }
     .page:last-child { page-break-after: auto; }
     .v-card { display: flex; flex-direction: column; justify-content: space-between; overflow: hidden; break-inside: avoid; page-break-inside: avoid; }
-    .v-head { color: #fff; padding: 4px 7px; display: flex; align-items: center; gap: 6px; }
-    .v-code-box { border: 1px solid rgba(147,51,234,0.3); border-radius: 5px; padding: 3px 6px; text-align: center; }
-    .v-code-lbl { font-size: 0.65em; letter-spacing: 0.08em; opacity: 0.85; text-transform: uppercase; line-height: 1; margin-bottom: 2px; }
-    .v-code-val { font-family: monospace; font-size: 1.42em; font-weight: 800; letter-spacing: 0.1em; line-height: 1.15; }
-    .v-cred { background: rgba(0,0,0,0.05); border-radius: 3px; padding: 2px 5px; font-family: monospace; font-size: 1.05em; }
+    .v-head { color: #fff; padding: ${isCompact ? '2px 5px' : '4px 7px'}; font-size: ${isCompact ? '0.9em' : '1em'}; display: flex; align-items: center; gap: ${isCompact ? '4px' : '6px'}; flex-shrink: 0; }
+    .v-code-box { border: 1px solid rgba(147,51,234,0.3); border-radius: ${isCompact ? '4px' : '5px'}; padding: ${isCompact ? '2px 4px' : '3px 6px'}; text-align: center; }
+    .v-code-lbl { font-size: ${isCompact ? '0.58em' : '0.65em'}; letter-spacing: 0.06em; opacity: 0.85; text-transform: uppercase; line-height: 1; margin-bottom: ${isCompact ? '1px' : '2px'}; }
+    .v-code-val { font-family: monospace; font-size: ${isCompact ? '1.22em' : '1.42em'}; font-weight: 800; letter-spacing: ${isCompact ? '0.05em' : '0.1em'}; line-height: 1.15; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .v-cred { background: rgba(0,0,0,0.05); border-radius: 3px; padding: ${isCompact ? '1px 4px' : '2px 5px'}; font-family: monospace; font-size: ${isCompact ? '0.95em' : '1.05em'}; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
     .v-cred span { font-family: sans-serif; font-size: 0.78em; opacity: 0.72; }
-    .v-foot { padding: 3px 6px; font-size: 0.78em; opacity: 0.8; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .v-inst { font-size: ${isCompact ? '0.66em' : '0.78em'}; line-height: ${isCompact ? '1.15' : '1.25'}; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+    .v-foot { padding: ${isCompact ? '1.5px 5px' : '3px 6px'}; font-size: ${isCompact ? '0.68em' : '0.78em'}; line-height: 1.15; opacity: 0.8; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; flex-shrink: 0; }
   </style>
 </head>
 <body>
@@ -983,7 +1044,7 @@ export async function exportVouchersToPdf(
   template: HotspotTemplateItem,
   settings?: Partial<HotspotSettingsItem> | null,
   fileName = 'voucher-hotspot.pdf',
-  gridOptions?: { autoFit?: boolean; overrideCols?: number }
+  gridOptions?: PrintGridOptions
 ): Promise<void> {
   if (vouchers.length === 0) return;
   const orientation = resolvePaperOrientation(template);
@@ -996,6 +1057,7 @@ export async function exportVouchersToPdf(
   });
 
   const { cols, rows, perPage, gap, cardW, cardH } = grid;
+  const isCompact = cols >= 5 || cardH <= 37 || cardW <= 56;
   const marginX = Math.max(3, (paper.width - (cols * cardW + (cols - 1) * gap)) / 2);
   const marginY = Math.max(4, (paper.height - (rows * cardH + (rows - 1) * gap)) / 2);
 
@@ -1012,6 +1074,7 @@ export async function exportVouchersToPdf(
   ]);
 
   const hasLogo = template.logo_position !== 'hidden' && Boolean(logoDataUrl);
+  const headerH = isCompact ? 6.2 : 7.5;
 
   for (let i = 0; i < vouchers.length; i++) {
     const idxInPage = i % perPage;
@@ -1036,86 +1099,107 @@ export async function exportVouchersToPdf(
     // Card background & border
     doc.setFillColor(colors.background_color);
     doc.setDrawColor(colors.border_color);
-    doc.roundedRect(x, y, cardW, cardH, Math.min(3, (template.border_radius || 6) / 3), Math.min(3, (template.border_radius || 6) / 3), 'FD');
+    doc.roundedRect(
+      x,
+      y,
+      cardW,
+      cardH,
+      Math.min(isCompact ? 2 : 3, (template.border_radius || 6) / 3),
+      Math.min(isCompact ? 2 : 3, (template.border_radius || 6) / 3),
+      'FD'
+    );
 
     // Header band
     doc.setFillColor(colors.primary_color);
-    doc.rect(x, y, cardW, 7.5, 'F');
-    let textStartX = x + 2;
+    doc.rect(x, y, cardW, headerH, 'F');
+    let textStartX = x + 1.8;
     if (hasLogo) {
       try {
-        doc.addImage(logoDataUrl, 'PNG', x + 1.5, y + 1.1, 5.2, 5.2);
-        textStartX = x + 7.8;
+        const logoMm = isCompact ? 4.4 : 5.2;
+        doc.addImage(logoDataUrl, 'PNG', x + 1.4, y + (headerH - logoMm) / 2, logoMm, logoMm);
+        textStartX = x + logoMm + 2.4;
       } catch {
         // ignore invalid image format
       }
     }
     doc.setTextColor(colors.header_text_color);
-    doc.setFontSize(7.5);
-    doc.text((template.business_name || 'Hotspot').slice(0, 20), textStartX, y + 4.8);
+    doc.setFontSize(isCompact ? 6.8 : 7.5);
+    doc.text((template.business_name || 'Hotspot').slice(0, isCompact ? 18 : 20), textStartX, y + headerH * 0.65);
     if (template.show_price) {
-      doc.text(formatRp(v.selling_price), x + cardW - 2, y + 4.8, { align: 'right' });
+      doc.text(formatRp(v.selling_price), x + cardW - 1.8, y + headerH * 0.65, { align: 'right' });
     }
 
     const qr = qrImages[i];
     const hasQr = Boolean(qr && template.qr_position !== 'hidden');
-    const qrMm = hasQr ? Math.min(14, cardH - 11.5) : 0;
-    const bodyWidth = hasQr ? cardW - qrMm - 5 : cardW - 4;
+    const qrMm = hasQr ? Math.min(isCompact ? 13 : 14, Math.max(9, cardH - headerH - 5.5)) : 0;
+    const bodyWidth = hasQr ? cardW - qrMm - 4.5 : cardW - 3.6;
 
     // Body text
-    let ty = y + 11.2;
+    let ty = y + headerH + (isCompact ? 3.2 : 3.7);
     if (template.show_profile) {
       doc.setTextColor(colors.primary_color);
-      doc.setFontSize(6.8);
-      doc.text(`${v.profile_name}${template.show_validity && durationLabel ? ` · ${durationLabel}` : ''}`.slice(0, 26), x + 2, ty);
-      ty += 3.8;
+      doc.setFontSize(isCompact ? 6 : 6.8);
+      doc.text(`${v.profile_name}${template.show_validity && durationLabel ? ` · ${durationLabel}` : ''}`.slice(0, isCompact ? 22 : 26), x + 1.8, ty);
+      ty += isCompact ? 3.2 : 3.8;
     }
 
     doc.setTextColor(colors.text_color);
     if (isSingle) {
       if (template.show_username) {
+        const boxH = isCompact ? 6.6 : 7.2;
         doc.setFillColor(codeBoxBg);
         doc.setDrawColor(codeBoxBorder);
-        doc.roundedRect(x + 2, ty - 2.3, bodyWidth, 7.2, 1, 1, 'FD');
-        doc.setFontSize(5.5);
+        doc.roundedRect(x + 1.8, ty - 2, bodyWidth, boxH, 0.9, 0.9, 'FD');
+        doc.setFontSize(isCompact ? 4.8 : 5.5);
         doc.setTextColor(colors.primary_color);
-        doc.text('KODE VOUCHER', x + 2 + bodyWidth / 2, ty - 0.1, { align: 'center' });
-        doc.setFontSize(10.5);
+        doc.text('KODE VOUCHER', x + 1.8 + bodyWidth / 2, ty + 0.1, { align: 'center' });
+        doc.setFontSize(isCompact ? 9 : 10.5);
         doc.setTextColor(colors.text_color);
-        doc.text(String(v.username || '').slice(0, 18), x + 2 + bodyWidth / 2, ty + 3.6, { align: 'center' });
-        ty += 6.8;
+        doc.text(String(v.username || '').slice(0, 18), x + 1.8 + bodyWidth / 2, ty + (isCompact ? 3.5 : 3.8), { align: 'center' });
+        ty += boxH - 0.2;
       }
     } else {
       if (template.show_username) {
-        doc.setFontSize(8);
-        doc.text(`User: ${v.username}`.slice(0, 24), x + 2, ty);
-        ty += 4;
+        doc.setFontSize(isCompact ? 7 : 8);
+        doc.text(`User: ${v.username}`.slice(0, 22), x + 1.8, ty);
+        ty += isCompact ? 3.4 : 4;
       }
       if (template.show_password && !v.no_password) {
-        doc.setFontSize(8);
-        doc.text(`Pass: ${v.password}`.slice(0, 24), x + 2, ty);
-        ty += 4;
+        doc.setFontSize(isCompact ? 7 : 8);
+        doc.text(`Pass: ${v.password}`.slice(0, 22), x + 1.8, ty);
+        ty += isCompact ? 3.4 : 4;
       }
     }
 
-    if (template.show_instructions && template.instructions_text && ty < y + cardH - 4) {
-      doc.setFontSize(5.5);
+    if (template.show_instructions && template.instructions_text && ty < y + cardH - 4.5) {
+      doc.setFontSize(isCompact ? 4.8 : 5.5);
       doc.setTextColor(mutedText);
-      doc.text(template.instructions_text.slice(0, 38), x + 2, ty + 1.5);
+      doc.text(template.instructions_text.slice(0, isCompact ? 32 : 38), x + 1.8, ty + 1.3);
     }
 
-    if (template.show_contact && cardH >= 30) {
-      doc.setFontSize(5.8);
+    if (template.show_contact && cardH >= 28) {
+      doc.setFontSize(isCompact ? 5 : 5.8);
       doc.setTextColor(mutedText);
-      doc.text((template.contact_text || '').slice(0, 34), x + 2, y + cardH - 1.8);
+      doc.text((template.contact_text || '').slice(0, isCompact ? 30 : 34), x + 1.8, y + cardH - 1.6);
     }
 
     if (hasQr) {
-      doc.addImage(qr, 'PNG', x + cardW - qrMm - 2, y + 9.2, qrMm, qrMm);
+      const qrTop = y + headerH + Math.max(1.5, (cardH - headerH - qrMm - (template.show_contact ? 3 : 0)) / 2);
+      doc.addImage(qr, 'PNG', x + cardW - qrMm - 1.8, qrTop, qrMm, qrMm);
     }
   }
 
   doc.save(fileName);
+}
+
+type PrintLayoutMode = 'mikhmon_25' | 'auto' | 'template';
+
+function isSheetPaperSize(paperSize?: string): boolean {
+  return paperSize !== 'thermal_58' && paperSize !== 'thermal_80';
+}
+
+function canUseMikhmon25Default(paperSize: string | undefined, orientation: 'portrait' | 'landscape'): boolean {
+  return orientation === 'landscape' && (paperSize === 'A4' || paperSize === 'F4' || paperSize === 'custom');
 }
 
 export function VoucherPrintSheetModal({
@@ -1154,21 +1238,34 @@ export function VoucherPrintSheetModal({
   }, [templates, selectedTplId]);
 
   const activeTemplate = templates.find((t) => t.id === selectedTplId) || templates[0];
-  const [paperOrientation, setPaperOrientation] = useState<'portrait' | 'landscape'>('portrait');
+  const [paperOrientation, setPaperOrientation] = useState<'portrait' | 'landscape'>('landscape');
+  const [layoutMode, setLayoutMode] = useState<PrintLayoutMode>('mikhmon_25');
   const [overrideCols, setOverrideCols] = useState<number>(0);
+
   useEffect(() => {
     if (activeTemplate) {
-      setPaperOrientation(resolvePaperOrientation(activeTemplate));
+      const nextOrientation = resolvePaperOrientation(activeTemplate);
+      setPaperOrientation(nextOrientation);
+      setLayoutMode(canUseMikhmon25Default(activeTemplate.paper_size, nextOrientation) ? 'mikhmon_25' : 'template');
       setOverrideCols(0);
     }
-  }, [activeTemplate?.id, activeTemplate?.paper_orientation]);
+  }, [activeTemplate?.id, activeTemplate?.paper_size, activeTemplate?.paper_orientation]);
 
-  const savedOrientation = resolvePaperOrientation(activeTemplate);
-  const shouldAutoFit = paperOrientation !== savedOrientation;
-  const gridOptions = {
-    autoFit: shouldAutoFit,
-    overrideCols: overrideCols > 0 ? overrideCols : undefined,
-  };
+  const isSheet = isSheetPaperSize(activeTemplate?.paper_size);
+  const supportsMikhmon25 = canUseMikhmon25Default(activeTemplate?.paper_size, paperOrientation);
+
+  const gridOptions: PrintGridOptions =
+    overrideCols > 0
+      ? {
+          overrideCols,
+          overrideRows: overrideCols === 5 && supportsMikhmon25 ? 5 : undefined,
+          fillSheet: isSheet,
+        }
+      : layoutMode === 'mikhmon_25' && supportsMikhmon25
+        ? { overrideCols: 5, overrideRows: 5, fillSheet: true }
+        : layoutMode === 'auto'
+          ? { autoFit: true }
+          : { autoFit: false };
 
   const effectiveTemplate: HotspotTemplateItem | undefined = activeTemplate
     ? { ...activeTemplate, paper_orientation: paperOrientation }
@@ -1181,9 +1278,24 @@ export function VoucherPrintSheetModal({
           columns_count: activeGrid.cols,
           rows_count: activeGrid.rows,
           vouchers_per_page: activeGrid.perPage,
+          voucher_width_mm: activeGrid.cardW,
+          voucher_height_mm: activeGrid.cardH,
+          gap_mm: activeGrid.gap,
         }
       : effectiveTemplate;
   const [exporting, setExporting] = useState(false);
+
+  const handleOrientationSwitch = (nextOrientation: 'portrait' | 'landscape') => {
+    setPaperOrientation(nextOrientation);
+    setOverrideCols(0);
+    if (canUseMikhmon25Default(activeTemplate?.paper_size, nextOrientation)) {
+      setLayoutMode('mikhmon_25');
+    } else if (activeTemplate && nextOrientation !== resolvePaperOrientation(activeTemplate)) {
+      setLayoutMode('auto');
+    } else {
+      setLayoutMode('template');
+    }
+  };
 
   return (
     <Modal open={open} onClose={onClose} title={title} size="xl">
@@ -1194,7 +1306,7 @@ export function VoucherPrintSheetModal({
             <Select
               value={activeTemplate?.id || ''}
               onChange={(e) => setSelectedTplId(Number(e.target.value))}
-              className="w-48 text-xs py-1.5"
+              className="w-44 text-xs py-1.5"
             >
               {templates.map((t) => (
                 <option key={t.id} value={t.id}>
@@ -1209,10 +1321,7 @@ export function VoucherPrintSheetModal({
             >
               <button
                 type="button"
-                onClick={() => {
-                  setPaperOrientation('portrait');
-                  setOverrideCols(0);
-                }}
+                onClick={() => handleOrientationSwitch('portrait')}
                 className={cn(
                   'inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-medium transition-colors cursor-pointer',
                   paperOrientation === 'portrait'
@@ -1226,10 +1335,7 @@ export function VoucherPrintSheetModal({
               </button>
               <button
                 type="button"
-                onClick={() => {
-                  setPaperOrientation('landscape');
-                  setOverrideCols(0);
-                }}
+                onClick={() => handleOrientationSwitch('landscape')}
                 className={cn(
                   'inline-flex items-center gap-1 px-2 py-1 rounded-lg text-[11px] font-medium transition-colors cursor-pointer',
                   paperOrientation === 'landscape'
@@ -1242,26 +1348,42 @@ export function VoucherPrintSheetModal({
                 <span>Landscape</span>
               </button>
             </div>
-            {activeGrid && activeTemplate?.paper_size !== 'thermal_58' && activeTemplate?.paper_size !== 'thermal_80' && (
+            {isSheet && (
+              <Select
+                value={overrideCols > 0 ? 'custom_cols' : layoutMode}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  if (val === 'custom_cols') return;
+                  setOverrideCols(0);
+                  setLayoutMode(val as PrintLayoutMode);
+                }}
+                className="w-44 text-xs py-1.5"
+                title="Mode Tata Letak Cetak"
+              >
+                {supportsMikhmon25 && <option value="mikhmon_25">Full 5×5 Mikhmon (25/hal)</option>}
+                <option value="auto">Otomatis Pas Kertas</option>
+                <option value="template">Sesuai Template</option>
+                {overrideCols > 0 && <option value="custom_cols">Kustom ({overrideCols} kolom)</option>}
+              </Select>
+            )}
+            {activeGrid && isSheet && (
               <Select
                 value={overrideCols}
                 onChange={(e) => setOverrideCols(Number(e.target.value))}
                 className="w-32 text-xs py-1.5"
                 title="Jumlah kolom per baris"
               >
-                <option value={0}>Kolom: Otomatis ({activeGrid.cols})</option>
-                {[1, 2, 3, 4, 5, 6]
-                  .filter((n) => n <= Math.max(activeGrid.fitCols, 1))
-                  .map((n) => (
-                    <option key={n} value={n}>
-                      {n} kolom
-                    </option>
-                  ))}
+                <option value={0}>Kolom: {activeGrid.cols} (Auto)</option>
+                {[2, 3, 4, 5, 6].map((n) => (
+                  <option key={n} value={n}>
+                    {n} kolom{n === 5 && supportsMikhmon25 ? ' (25/hal)' : ''}
+                  </option>
+                ))}
               </Select>
             )}
             <span className="text-xs text-[#766B83] font-mono tabular-nums">
               {vouchers.length} voucher
-              {activeGrid ? ` · ${activeGrid.cols}×${activeGrid.rows} (${activeGrid.perPage}/hal)` : ''}
+              {activeGrid ? ` · ${activeGrid.cols}×${activeGrid.rows} (${activeGrid.perPage}/hal · ${activeGrid.cardW}×${activeGrid.cardH}mm)` : ''}
             </span>
           </div>
           <div className="flex items-center gap-2">
@@ -1306,7 +1428,7 @@ export function VoucherPrintSheetModal({
         {effectiveTemplateWithGrid && activeGrid && (
           <div className="max-h-[60vh] overflow-auto rounded-xl bg-[#F7F5FA] dark:bg-[#120D1D] p-4 border border-[#E9E2F0] dark:border-[#2B223D]">
             <div
-              className="grid gap-3 justify-center mx-auto w-fit"
+              className="grid gap-2 justify-center mx-auto w-fit"
               style={{
                 gridTemplateColumns: `repeat(${activeGrid.cols}, max-content)`,
               }}

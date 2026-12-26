@@ -525,6 +525,36 @@ export function HotspotDesignerView() {
   const currentOrientation = resolvePaperOrientation(draft);
   const resolvedPaper = resolvePaperMm(draft);
 
+  const applyMikhmon5x5Preset = () => {
+    const nextBase: HotspotTemplateItem = {
+      ...draft,
+      paper_size: 'A4',
+      paper_orientation: 'landscape',
+      custom_paper_width_mm: 297,
+      custom_paper_height_mm: 210,
+      gap_mm: 2.5,
+    };
+    const grid = resolvePrintGrid(nextBase, {
+      overrideCols: 5,
+      overrideRows: 5,
+      fillSheet: true,
+    });
+    setDraft({
+      ...nextBase,
+      columns_count: grid.cols,
+      rows_count: grid.rows,
+      vouchers_per_page: grid.perPage,
+      voucher_width_mm: grid.cardW,
+      voucher_height_mm: grid.cardH,
+      gap_mm: grid.gap,
+    });
+    toast({
+      tone: 'success',
+      title: 'Preset Mikhmon 5×5 Diterapkan',
+      message: `A4 Landscape · ${grid.cols}×${grid.rows} (${grid.perPage} pcs/lembar · ${grid.cardW}×${grid.cardH}mm). Klik Simpan Desain untuk menyimpan permanen.`,
+    });
+  };
+
   const handleOrientationChange = (value: 'portrait' | 'landscape') => {
     if (currentOrientation === value) return;
     const w = Number(draft.custom_paper_width_mm || 210);
@@ -537,12 +567,25 @@ export function HotspotDesignerView() {
       custom_paper_width_mm: value === 'landscape' ? longSide : shortSide,
       custom_paper_height_mm: value === 'landscape' ? shortSide : longSide,
     };
-    const grid = resolvePrintGrid(nextBase, { autoFit: true });
+    const isMikhmonCandidate = value === 'landscape' && (draft.paper_size === 'A4' || draft.paper_size === 'F4');
+    const grid = resolvePrintGrid(
+      nextBase,
+      isMikhmonCandidate
+        ? { overrideCols: 5, overrideRows: 5, fillSheet: true }
+        : { autoFit: true }
+    );
     setDraft({
       ...nextBase,
       columns_count: grid.cols,
       rows_count: grid.rows,
       vouchers_per_page: grid.perPage,
+      ...(isMikhmonCandidate
+        ? {
+            voucher_width_mm: grid.cardW,
+            voucher_height_mm: grid.cardH,
+            gap_mm: grid.gap,
+          }
+        : {}),
     });
   };
 
@@ -816,6 +859,17 @@ export function HotspotDesignerView() {
                   );
                 })}
               </div>
+              {canDesign && (
+                <button
+                  type="button"
+                  onClick={applyMikhmon5x5Preset}
+                  className="mt-1.5 w-full h-8 px-2.5 rounded-lg border border-dashed border-[#9333EA]/50 bg-[#9333EA]/5 hover:bg-[#9333EA]/10 text-[#7E22CE] dark:text-[#D8B4FE] text-[11px] font-medium inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+                  title="Atur kertas A4 Landscape full 1 lembar 5×5 = 25 pcs seperti Mikhmon"
+                >
+                  <Sparkles className="h-3 w-3 shrink-0" />
+                  <span>Preset Mikhmon A4L (5×5 = 25 pcs)</span>
+                </button>
+              )}
             </div>
 
             <div>
