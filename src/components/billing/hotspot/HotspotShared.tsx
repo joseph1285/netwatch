@@ -488,7 +488,7 @@ export function VoucherQrCanvas({
   useEffect(() => {
     let cancelled = false;
     QRCode.toDataURL(text || 'https://hotspot.local', {
-      width: Math.max(96, size * 2),
+      width: Math.max(180, size * 3),
       margin: 1,
       errorCorrectionLevel: 'M',
     })
@@ -511,7 +511,16 @@ export function VoucherQrCanvas({
       </div>
     );
   }
-  return <img src={src} alt="QR Voucher" width={size} height={size} className={cn('block rounded bg-white p-0.5', className)} />;
+  return (
+    <img
+      src={src}
+      alt="QR Voucher"
+      width={size}
+      height={size}
+      style={{ imageRendering: 'pixelated' }}
+      className={cn('block rounded-sm bg-white p-[1px]', className)}
+    />
+  );
 }
 
 export function VoucherCardPreview({
@@ -544,10 +553,24 @@ export function VoucherCardPreview({
   }, [logoSrc]);
 
   const colors = resolveVoucherColors(voucher, template);
+  const isCompact = template.voucher_width_mm <= 58 || template.voucher_height_mm <= 37;
   const wPx = Math.round(template.voucher_width_mm * 3.78 * scale);
   const hPx = Math.round(template.voucher_height_mm * 3.78 * scale);
-  const fontSize = Math.max(8, Math.round(template.font_size_px * scale));
-  const qrSize = Math.max(36, Math.round(Math.min(wPx, hPx) * 0.44));
+  const rawFont = Number(template.font_size_px || 10);
+  const fontSize = Math.max(7.5, Math.round((isCompact ? Math.min(rawFont, 9.5) : rawFont) * scale * 10) / 10);
+  const headerBrandPx = Math.max(7.5, Math.round((isCompact ? 9.5 : Math.max(8, rawFont)) * scale * 10) / 10);
+  const headerSubPx = Math.max(5.5, Math.round((isCompact ? 7 : Math.max(7, rawFont - 2)) * scale * 10) / 10);
+  const pricePx = Math.max(8, Math.round((isCompact ? 10.5 : rawFont) * scale * 10) / 10);
+  const profilePx = Math.max(7, Math.round((isCompact ? 9 : rawFont) * scale * 10) / 10);
+  const codeBase = resolvedCode.length > 12 ? 10.5 : resolvedCode.length > 9 ? 12 : isCompact ? 14 : Math.max(13, Math.round(rawFont * 1.4));
+  const codePx = Math.max(9, Math.round(codeBase * scale * 10) / 10);
+  const codeLblPx = Math.max(5, Math.round((isCompact ? 6.2 : Math.max(6.5, rawFont - 3)) * scale * 10) / 10);
+  const instPx = Math.max(5.5, Math.round((isCompact ? 6.8 : Math.max(7, rawFont - 2)) * scale * 10) / 10);
+  const footPx = Math.max(5.5, Math.round((isCompact ? 7 : Math.max(7, rawFont - 2)) * scale * 10) / 10);
+  const qrSize = isCompact
+    ? Math.max(36, Math.round(hPx * (template.show_contact ? 0.52 : 0.58)))
+    : Math.max(40, Math.round(Math.min(wPx, hPx) * 0.48));
+  const logoPx = Math.max(12, Math.round((isCompact ? 17 : 20) * scale));
   const showQr = template.qr_position !== 'hidden';
   const showLogo = template.logo_position !== 'hidden' && Boolean(logoSrc) && !logoFailed;
   const durationLabel = voucher.validity_text || voucher.limit_uptime || voucher.session_timeout || '';
@@ -556,24 +579,27 @@ export function VoucherCardPreview({
     <div
       style={{
         width: `${wPx}px`,
+        height: isCompact ? `${hPx}px` : undefined,
         minHeight: `${hPx}px`,
         backgroundColor: colors.background_color,
         color: colors.text_color,
-        border: `${template.border_width ?? 1}px solid ${colors.border_color}`,
-        borderRadius: `${template.border_radius ?? 8}px`,
+        border: `${Math.max(1, template.border_width ?? 1)}px solid ${colors.border_color}`,
+        borderRadius: `${Math.min(isCompact ? 5 : 12, template.border_radius ?? 8)}px`,
         fontFamily: template.font_family || 'Plus Jakarta Sans, sans-serif',
         fontSize: `${fontSize}px`,
       }}
-      className="overflow-hidden flex flex-col justify-between shadow-xs select-none"
+      className="overflow-hidden flex flex-col justify-between shadow-none select-none box-border"
     >
       {/* Header strip */}
       <div
         style={{
           background: `linear-gradient(135deg, ${colors.primary_color}, ${colors.secondary_color})`,
           color: colors.header_text_color,
+          padding: isCompact ? `${Math.max(2, Math.round(3 * scale))}px ${Math.max(4, Math.round(6 * scale))}px` : undefined,
+          gap: isCompact ? `${Math.max(3, Math.round(4 * scale))}px` : undefined,
         }}
         className={cn(
-          'px-2.5 py-1.5 flex items-center gap-2',
+          isCompact ? 'flex items-center shrink-0' : 'px-2.5 py-1.5 flex items-center gap-2 shrink-0',
           template.logo_position === 'center'
             ? 'justify-center text-center'
             : template.logo_position === 'right'
@@ -581,26 +607,27 @@ export function VoucherCardPreview({
               : 'justify-between'
         )}
       >
-        <div className="flex items-center gap-1.5 min-w-0">
+        <div className="flex items-center min-w-0" style={{ gap: `${Math.max(3, Math.round((isCompact ? 4 : 6) * scale))}px` }}>
           {showLogo && (
             <img
               src={logoSrc}
               alt={template.business_name || 'Logo Hotspot'}
               onError={() => setLogoFailed(true)}
-              className="h-5 w-5 rounded object-contain bg-white p-0.5 shrink-0"
+              style={{ width: `${logoPx}px`, height: `${logoPx}px` }}
+              className="rounded-xs object-contain bg-white p-[1px] shrink-0"
             />
           )}
           <div className="min-w-0">
-            <div className="font-bold leading-tight truncate" style={{ fontSize: `${Math.max(8, fontSize)}px` }}>
+            <div className="font-bold leading-[1.1] truncate" style={{ fontSize: `${headerBrandPx}px` }}>
               {template.business_name || 'Khalifa Hotspot'}
             </div>
-            <div className="opacity-90 leading-tight truncate" style={{ fontSize: `${Math.max(7, fontSize - 2)}px` }}>
+            <div className="opacity-95 leading-[1.1] truncate" style={{ fontSize: `${headerSubPx}px` }}>
               {template.voucher_title || 'VOUCHER WIFI'}
             </div>
           </div>
         </div>
         {Boolean(template.show_price) && (
-          <span className="font-bold whitespace-nowrap tabular-nums" style={{ fontSize: `${fontSize}px` }}>
+          <span className="font-extrabold whitespace-nowrap tabular-nums shrink-0" style={{ fontSize: `${pricePx}px` }}>
             {formatRp(voucher.selling_price ?? 5000)}
           </span>
         )}
@@ -608,8 +635,12 @@ export function VoucherCardPreview({
 
       {/* Body */}
       <div
+        style={{
+          padding: isCompact ? `${Math.max(2, Math.round(3 * scale))}px ${Math.max(3, Math.round(5 * scale))}px` : undefined,
+          gap: isCompact ? `${Math.max(3, Math.round(5 * scale))}px` : undefined,
+        }}
         className={cn(
-          'p-2 flex-1 flex gap-2 items-center',
+          isCompact ? 'flex-1 min-h-0 flex items-center' : 'p-2 flex-1 min-h-0 flex gap-2 items-center',
           template.qr_position === 'left'
             ? 'flex-row-reverse'
             : template.qr_position === 'bottom'
@@ -617,12 +648,15 @@ export function VoucherCardPreview({
               : 'flex-row'
         )}
       >
-        <div className="flex-1 min-w-0 space-y-1">
+        <div
+          className="flex-1 min-w-0 flex flex-col justify-center"
+          style={{ gap: `${Math.max(2, Math.round((isCompact ? 3 : 4) * scale))}px` }}
+        >
           {Boolean(template.show_profile) && (
-            <div className="font-semibold truncate" style={{ color: colors.primary_color, fontSize: `${fontSize}px` }}>
+            <div className="font-bold truncate leading-[1.15]" style={{ color: colors.primary_color, fontSize: `${profilePx}px` }}>
               {voucher.profile_name || '1Hari-5Mbps'}
               {Boolean(template.show_validity) && durationLabel && (
-                <span className="opacity-80 font-normal"> · {durationLabel}</span>
+                <span className="font-semibold opacity-90"> · {durationLabel}</span>
               )}
             </div>
           )}
@@ -630,23 +664,31 @@ export function VoucherCardPreview({
           {isSingle ? (
             Boolean(template.show_username) && (
               <div
-                className="rounded-md px-2 py-1 border text-center"
+                className="rounded border text-center"
                 style={{
-                  borderColor: hexToRgba(colors.primary_color, 0.35),
+                  borderColor: hexToRgba(colors.primary_color, 0.55),
                   backgroundColor: hexToRgba(colors.primary_color, 0.08),
+                  padding: isCompact
+                    ? `${Math.max(1.5, Math.round(2.5 * scale))}px ${Math.max(2, Math.round(3 * scale))}px`
+                    : `${Math.max(2, Math.round(4 * scale))}px ${Math.max(4, Math.round(6 * scale))}px`,
                 }}
               >
                 <div
-                  className="uppercase tracking-wider font-sans leading-none mb-0.5"
-                  style={{ fontSize: `${Math.max(6.5, fontSize - 3)}px`, color: colors.primary_color }}
+                  className="uppercase font-sans font-bold tracking-wider leading-none"
+                  style={{
+                    fontSize: `${codeLblPx}px`,
+                    color: colors.primary_color,
+                    marginBottom: `${Math.max(1, Math.round(1.5 * scale))}px`,
+                  }}
                 >
                   Kode Voucher
                 </div>
                 <div
-                  className="font-mono font-extrabold tracking-widest truncate leading-tight"
+                  className="font-mono font-extrabold whitespace-nowrap overflow-hidden text-ellipsis leading-[1.12]"
                   style={{
-                    fontSize: `${Math.max(12, Math.round(fontSize * 1.35))}px`,
-                    color: colors.text_color,
+                    fontSize: `${codePx}px`,
+                    letterSpacing: isCompact ? '0.02em' : '0.06em',
+                    color: '#0F172A',
                   }}
                 >
                   {resolvedCode}
@@ -657,10 +699,14 @@ export function VoucherCardPreview({
             <>
               {Boolean(template.show_username) && (
                 <div
-                  className="rounded px-1.5 py-0.5 font-mono font-bold tracking-wider truncate"
-                  style={{ backgroundColor: hexToRgba(colors.primary_color, 0.08) }}
+                  className="rounded px-1.5 py-0.5 font-mono font-extrabold tracking-wide truncate"
+                  style={{
+                    backgroundColor: hexToRgba(colors.primary_color, 0.09),
+                    color: '#0F172A',
+                    fontSize: `${Math.max(8, Math.round((isCompact ? 10.5 : rawFont * 1.05) * scale))}px`,
+                  }}
                 >
-                  <span className="opacity-70 font-sans font-normal mr-1" style={{ fontSize: `${Math.max(7, fontSize - 2)}px` }}>
+                  <span className="opacity-75 font-sans font-semibold mr-1" style={{ fontSize: '0.72em' }}>
                     User:
                   </span>
                   {resolvedCode}
@@ -669,10 +715,14 @@ export function VoucherCardPreview({
 
               {Boolean(template.show_password) && !voucher.no_password && (
                 <div
-                  className="rounded px-1.5 py-0.5 font-mono font-bold tracking-wider truncate"
-                  style={{ backgroundColor: hexToRgba(colors.primary_color, 0.08) }}
+                  className="rounded px-1.5 py-0.5 font-mono font-extrabold tracking-wide truncate"
+                  style={{
+                    backgroundColor: hexToRgba(colors.primary_color, 0.09),
+                    color: '#0F172A',
+                    fontSize: `${Math.max(8, Math.round((isCompact ? 10.5 : rawFont * 1.05) * scale))}px`,
+                  }}
                 >
-                  <span className="opacity-70 font-sans font-normal mr-1" style={{ fontSize: `${Math.max(7, fontSize - 2)}px` }}>
+                  <span className="opacity-75 font-sans font-semibold mr-1" style={{ fontSize: '0.72em' }}>
                     Pass:
                   </span>
                   {voucher.password || '7319'}
@@ -682,14 +732,17 @@ export function VoucherCardPreview({
           )}
 
           {Boolean(template.show_instructions) && template.instructions_text && (
-            <div className="opacity-75 leading-snug line-clamp-2" style={{ fontSize: `${Math.max(7, fontSize - 2)}px` }}>
+            <div
+              className="leading-[1.18] line-clamp-2"
+              style={{ fontSize: `${instPx}px`, color: colors.text_color, opacity: 0.9 }}
+            >
               {template.instructions_text}
             </div>
           )}
         </div>
 
         {showQr && (
-          <div className="shrink-0 flex flex-col items-center">
+          <div className="shrink-0 flex flex-col items-center justify-center">
             <VoucherQrCanvas text={qrUrl} size={qrSize} />
           </div>
         )}
@@ -698,10 +751,11 @@ export function VoucherCardPreview({
       {/* Footer */}
       {Boolean(template.show_contact) && template.contact_text && (
         <div
-          className="px-2 py-1 opacity-80 truncate flex items-center justify-between"
+          className="px-1.5 py-0.5 font-semibold truncate flex items-center justify-between shrink-0"
           style={{
-            borderTop: `1px solid ${hexToRgba(colors.border_color, 0.65)}`,
-            fontSize: `${Math.max(7, fontSize - 2)}px`,
+            borderTop: `1px solid ${hexToRgba(colors.border_color, 0.75)}`,
+            fontSize: `${footPx}px`,
+            color: colors.text_color,
           }}
         >
           <span>{template.contact_text}</span>
@@ -877,7 +931,7 @@ export async function printVouchersViaIframe(
     Promise.all(
       vouchers.map((v) =>
         QRCode.toDataURL(buildVoucherQrUrl(v, settings), {
-          width: 180,
+          width: 300,
           margin: 1,
           errorCorrectionLevel: 'M',
         }).catch(() => '')
@@ -897,17 +951,21 @@ export async function printVouchersViaIframe(
   const orientation = resolvePaperOrientation(template);
   const grid = resolvePrintGrid(template, gridOptions);
   const paper = grid.paper;
+  const isThermal = template.paper_size === 'thermal_58' || template.paper_size === 'thermal_80';
   const pageSizeCss =
     template.paper_size === 'A4' || template.paper_size === 'A5'
       ? `${template.paper_size} ${orientation}`
       : `${paper.width}mm ${paper.height}mm`;
+  const pageMarginCss = isThermal ? '3mm' : '9mm 5mm 8mm 5mm';
   const perPage = grid.perPage;
   const isCompact = grid.cols >= 5 || grid.cardH <= 37 || grid.cardW <= 56;
   const baseFontPx = isCompact
-    ? Math.min(Number(template.font_size_px || 10), 8.5)
+    ? Math.min(Number(template.font_size_px || 10), 9.5)
     : Number(template.font_size_px || 10);
-  const qrSizeMm = isCompact ? Math.min(13.5, Math.max(10, grid.cardH - 21)) : 16;
-  const logoPx = isCompact ? 13 : 16;
+  const qrSizeMm = isCompact
+    ? Math.min(template.show_contact ? 18.5 : 21, Math.max(14, grid.cardH - (template.show_contact ? 13.5 : 10)))
+    : Math.min(20, Math.max(16, grid.cardH - 12));
+  const logoPx = isCompact ? 17 : 18;
 
   const pages: Array<Array<{ v: HotspotVoucherItem; qr: string }>> = [];
   for (let i = 0; i < vouchers.length; i += perPage) {
@@ -920,6 +978,16 @@ export async function printVouchersViaIframe(
     const isSingle = isSingleCodeVoucher(v);
     const durationLabel = v.validity_text || v.limit_uptime || v.session_timeout || '';
     const colors = resolveVoucherColors(v, template);
+    const codeLen = String(v.username || '').length;
+    const codeFontPx = isCompact
+      ? codeLen > 12
+        ? 10.5
+        : codeLen > 9
+          ? 12
+          : 14
+      : codeLen > 12
+        ? 12
+        : 15;
     const bodyFlex =
       template.qr_position === 'left'
         ? 'flex-direction:row-reverse;'
@@ -935,13 +1003,13 @@ export async function printVouchersViaIframe(
 
     const credentialBlock = isSingle
       ? template.show_username
-        ? `<div class="v-code-box" style="border-color:${escapeHtmlSafe(hexToRgba(colors.primary_color, 0.35))};background:${escapeHtmlSafe(hexToRgba(colors.primary_color, 0.08))};">
+        ? `<div class="v-code-box" style="border-color:${escapeHtmlSafe(hexToRgba(colors.primary_color, 0.55))};background:${escapeHtmlSafe(hexToRgba(colors.primary_color, 0.08))};">
              <div class="v-code-lbl" style="color:${escapeHtmlSafe(colors.primary_color)};">KODE VOUCHER</div>
-             <div class="v-code-val" style="color:${escapeHtmlSafe(colors.text_color)};">${escapeHtmlSafe(v.username)}</div>
+             <div class="v-code-val" style="font-size:${codeFontPx}px;color:#0F172A;">${escapeHtmlSafe(v.username)}</div>
            </div>`
         : ''
-      : `${template.show_username ? `<div class="v-cred" style="background:${escapeHtmlSafe(hexToRgba(colors.primary_color, 0.08))};"><span>User:</span> <strong>${escapeHtmlSafe(v.username)}</strong></div>` : ''}
-         ${template.show_password && !v.no_password ? `<div class="v-cred" style="background:${escapeHtmlSafe(hexToRgba(colors.primary_color, 0.08))};"><span>Pass:</span> <strong>${escapeHtmlSafe(v.password)}</strong></div>` : ''}`;
+      : `${template.show_username ? `<div class="v-cred" style="background:${escapeHtmlSafe(hexToRgba(colors.primary_color, 0.09))};color:#0F172A;"><span>User:</span> <strong>${escapeHtmlSafe(v.username)}</strong></div>` : ''}
+         ${template.show_password && !v.no_password ? `<div class="v-cred" style="background:${escapeHtmlSafe(hexToRgba(colors.primary_color, 0.09))};color:#0F172A;"><span>Pass:</span> <strong>${escapeHtmlSafe(v.password)}</strong></div>` : ''}`;
 
     return `
       <div class="v-card" style="
@@ -949,30 +1017,30 @@ export async function printVouchersViaIframe(
         height:${grid.cardH}mm;
         background:${escapeHtmlSafe(colors.background_color)};
         color:${escapeHtmlSafe(colors.text_color)};
-        border:${Number(template.border_width ?? 1)}px solid ${escapeHtmlSafe(colors.border_color)};
+        border:${Math.max(1, Number(template.border_width ?? 1))}px solid ${escapeHtmlSafe(colors.border_color)};
         border-radius:${Math.min(isCompact ? 5 : 12, Number(template.border_radius ?? 8))}px;
         font-family:${escapeHtmlSafe(template.font_family || 'sans-serif')}, sans-serif;
         font-size:${baseFontPx}px;
       ">
         <div class="v-head" style="background:linear-gradient(135deg,${escapeHtmlSafe(colors.primary_color)},${escapeHtmlSafe(colors.secondary_color)});color:${escapeHtmlSafe(colors.header_text_color)};${headerAlign}">
-          <div style="display:flex;align-items:center;gap:${isCompact ? 3 : 4}px;min-width:0;">
+          <div style="display:flex;align-items:center;gap:${isCompact ? 4 : 5}px;min-width:0;">
             ${showLogo ? `<img src="${escapeHtmlSafe(logoSrcForHtml)}" style="width:${logoPx}px;height:${logoPx}px;border-radius:3px;object-fit:contain;background:#fff;padding:1px;flex-shrink:0;" />` : ''}
             <div style="min-width:0;">
-              <div style="font-weight:700;line-height:1.15;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${escapeHtmlSafe(template.business_name)}</div>
-              <div style="font-size:${isCompact ? '0.72em' : '0.8em'};line-height:1.1;opacity:0.9;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${escapeHtmlSafe(template.voucher_title)}</div>
+              <div style="font-size:${isCompact ? '9.5px' : '10.5px'};font-weight:800;line-height:1.12;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${escapeHtmlSafe(template.business_name)}</div>
+              <div style="font-size:${isCompact ? '7px' : '8px'};line-height:1.1;opacity:0.95;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;">${escapeHtmlSafe(template.voucher_title)}</div>
             </div>
           </div>
-          ${template.show_price ? `<div style="font-weight:700;white-space:nowrap;flex-shrink:0;">${escapeHtmlSafe(formatRp(v.selling_price))}</div>` : ''}
+          ${template.show_price ? `<div style="font-size:${isCompact ? '10.5px' : '11.5px'};font-weight:800;white-space:nowrap;flex-shrink:0;">${escapeHtmlSafe(formatRp(v.selling_price))}</div>` : ''}
         </div>
-        <div class="v-body" style="display:flex;align-items:center;gap:${isCompact ? 4 : 6}px;padding:${isCompact ? '3px 5px' : '6px'};flex:1;min-height:0;overflow:hidden;${bodyFlex}">
-          <div style="flex:1;min-width:0;display:flex;flex-direction:column;gap:${isCompact ? 2 : 3}px;">
-            ${template.show_profile ? `<div style="font-weight:600;line-height:1.15;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:${escapeHtmlSafe(colors.primary_color)};">${escapeHtmlSafe(v.profile_name)}${template.show_validity && durationLabel ? ` · ${escapeHtmlSafe(durationLabel)}` : ''}</div>` : ''}
+        <div class="v-body" style="display:flex;align-items:center;gap:${isCompact ? 5 : 6}px;padding:${isCompact ? '3px 5px' : '5px 6px'};flex:1;min-height:0;overflow:hidden;${bodyFlex}">
+          <div style="flex:1;min-width:0;display:flex;flex-direction:column;justify-content:center;gap:${isCompact ? 3 : 4}px;">
+            ${template.show_profile ? `<div style="font-size:${isCompact ? '9px' : '10px'};font-weight:700;line-height:1.15;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:${escapeHtmlSafe(colors.primary_color)};">${escapeHtmlSafe(v.profile_name)}${template.show_validity && durationLabel ? ` · ${escapeHtmlSafe(durationLabel)}` : ''}</div>` : ''}
             ${credentialBlock}
-            ${template.show_instructions ? `<div class="v-inst" style="opacity:0.75;">${escapeHtmlSafe(template.instructions_text)}</div>` : ''}
+            ${template.show_instructions ? `<div class="v-inst">${escapeHtmlSafe(template.instructions_text)}</div>` : ''}
           </div>
-          ${showQr ? `<img src="${qr}" style="width:${qrSizeMm}mm;height:${qrSizeMm}mm;background:#fff;padding:1px;border-radius:3px;flex-shrink:0;" />` : ''}
+          ${showQr ? `<img src="${qr}" style="width:${qrSizeMm}mm;height:${qrSizeMm}mm;background:#fff;padding:1px;border-radius:2px;flex-shrink:0;image-rendering:pixelated;image-rendering:crisp-edges;" />` : ''}
         </div>
-        ${template.show_contact ? `<div class="v-foot" style="border-top:1px solid ${escapeHtmlSafe(hexToRgba(colors.border_color, 0.65))};">${escapeHtmlSafe(template.contact_text)} · ${escapeHtmlSafe(settings?.hotspot_dns_name || 'hotspot.local')}</div>` : ''}
+        ${template.show_contact ? `<div class="v-foot" style="border-top:1px solid ${escapeHtmlSafe(hexToRgba(colors.border_color, 0.75))};">${escapeHtmlSafe(template.contact_text)} · ${escapeHtmlSafe(settings?.hotspot_dns_name || 'hotspot.local')}</div>` : ''}
       </div>
     `;
   };
@@ -983,9 +1051,9 @@ export async function printVouchersViaIframe(
   <meta charset="utf-8" />
   <title>Cetak Voucher Hotspot</title>
   <style>
-    @page { size: ${pageSizeCss}; margin: 4mm; }
+    @page { size: ${pageSizeCss}; margin: ${pageMarginCss}; }
     * { box-sizing: border-box; -webkit-print-color-adjust: exact !important; print-color-adjust: exact !important; }
-    body { margin: 0; padding: 0; background: #fff; }
+    body { margin: 0; padding: 0; background: #fff; -webkit-font-smoothing: antialiased; }
     .page {
       width: 100%;
       display: grid;
@@ -997,14 +1065,14 @@ export async function printVouchersViaIframe(
     }
     .page:last-child { page-break-after: auto; }
     .v-card { display: flex; flex-direction: column; justify-content: space-between; overflow: hidden; break-inside: avoid; page-break-inside: avoid; }
-    .v-head { color: #fff; padding: ${isCompact ? '2px 5px' : '4px 7px'}; font-size: ${isCompact ? '0.9em' : '1em'}; display: flex; align-items: center; gap: ${isCompact ? '4px' : '6px'}; flex-shrink: 0; }
-    .v-code-box { border: 1px solid rgba(147,51,234,0.3); border-radius: ${isCompact ? '4px' : '5px'}; padding: ${isCompact ? '2px 4px' : '3px 6px'}; text-align: center; }
-    .v-code-lbl { font-size: ${isCompact ? '0.58em' : '0.65em'}; letter-spacing: 0.06em; opacity: 0.85; text-transform: uppercase; line-height: 1; margin-bottom: ${isCompact ? '1px' : '2px'}; }
-    .v-code-val { font-family: monospace; font-size: ${isCompact ? '1.22em' : '1.42em'}; font-weight: 800; letter-spacing: ${isCompact ? '0.05em' : '0.1em'}; line-height: 1.15; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-    .v-cred { background: rgba(0,0,0,0.05); border-radius: 3px; padding: ${isCompact ? '1px 4px' : '2px 5px'}; font-family: monospace; font-size: ${isCompact ? '0.95em' : '1.05em'}; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-    .v-cred span { font-family: sans-serif; font-size: 0.78em; opacity: 0.72; }
-    .v-inst { font-size: ${isCompact ? '0.66em' : '0.78em'}; line-height: ${isCompact ? '1.15' : '1.25'}; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
-    .v-foot { padding: ${isCompact ? '1.5px 5px' : '3px 6px'}; font-size: ${isCompact ? '0.68em' : '0.78em'}; line-height: 1.15; opacity: 0.8; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; flex-shrink: 0; }
+    .v-head { color: #fff; padding: ${isCompact ? '3px 6px' : '4px 7px'}; display: flex; align-items: center; gap: ${isCompact ? '4px' : '6px'}; flex-shrink: 0; }
+    .v-code-box { border: 1.5px solid rgba(147,51,234,0.45); border-radius: 4px; padding: ${isCompact ? '2.5px 4px' : '3px 6px'}; text-align: center; }
+    .v-code-lbl { font-size: ${isCompact ? '6.2px' : '7px'}; font-weight: 700; letter-spacing: 0.06em; text-transform: uppercase; line-height: 1.05; margin-bottom: 1.5px; }
+    .v-code-val { font-family: 'Courier New', Courier, monospace; font-weight: 800; letter-spacing: ${isCompact ? '0.02em' : '0.06em'}; line-height: 1.15; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .v-cred { border-radius: 3px; padding: ${isCompact ? '2px 4px' : '2.5px 5px'}; font-family: 'Courier New', Courier, monospace; font-size: ${isCompact ? '10.5px' : '11.5px'}; font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+    .v-cred span { font-family: sans-serif; font-size: 0.72em; font-weight: 600; opacity: 0.8; }
+    .v-inst { font-size: ${isCompact ? '6.8px' : '7.8px'}; line-height: 1.2; color: #1E293B; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+    .v-foot { padding: ${isCompact ? '2px 6px' : '3px 6px'}; font-size: ${isCompact ? '7px' : '8px'}; font-weight: 600; line-height: 1.15; color: #1E293B; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; flex-shrink: 0; }
   </style>
 </head>
 <body>
@@ -1067,14 +1135,18 @@ export async function exportVouchersToPdf(
       vouchers.map((v) =>
         template.qr_position === 'hidden'
           ? Promise.resolve('')
-          : QRCode.toDataURL(buildVoucherQrUrl(v, settings), { width: 160, margin: 1 }).catch(() => '')
+          : QRCode.toDataURL(buildVoucherQrUrl(v, settings), {
+              width: 300,
+              margin: 1,
+              errorCorrectionLevel: 'M',
+            }).catch(() => '')
       )
     ),
     template.logo_position !== 'hidden' && rawLogoSrc ? resolveImageAsDataUrl(rawLogoSrc) : Promise.resolve(''),
   ]);
 
   const hasLogo = template.logo_position !== 'hidden' && Boolean(logoDataUrl);
-  const headerH = isCompact ? 6.2 : 7.5;
+  const headerH = isCompact ? 7.2 : 8.0;
 
   for (let i = 0; i < vouchers.length; i++) {
     const idxInPage = i % perPage;
@@ -1093,19 +1165,19 @@ export async function exportVouchersToPdf(
     const durationLabel = v.validity_text || v.limit_uptime || v.session_timeout || '';
     const colors = resolveVoucherColors(v, template);
     const codeBoxBg = mixHexColors(colors.primary_color, colors.background_color, 0.12);
-    const codeBoxBorder = mixHexColors(colors.primary_color, colors.background_color, 0.45);
-    const mutedText = mixHexColors(colors.text_color, colors.background_color, 0.65);
+    const codeBoxBorder = mixHexColors(colors.primary_color, colors.background_color, 0.55);
 
     // Card background & border
     doc.setFillColor(colors.background_color);
     doc.setDrawColor(colors.border_color);
+    doc.setLineWidth(0.35);
     doc.roundedRect(
       x,
       y,
       cardW,
       cardH,
-      Math.min(isCompact ? 2 : 3, (template.border_radius || 6) / 3),
-      Math.min(isCompact ? 2 : 3, (template.border_radius || 6) / 3),
+      Math.min(isCompact ? 1.5 : 2.5, (template.border_radius || 6) / 3.5),
+      Math.min(isCompact ? 1.5 : 2.5, (template.border_radius || 6) / 3.5),
       'FD'
     );
 
@@ -1115,7 +1187,7 @@ export async function exportVouchersToPdf(
     let textStartX = x + 1.8;
     if (hasLogo) {
       try {
-        const logoMm = isCompact ? 4.4 : 5.2;
+        const logoMm = isCompact ? 4.8 : 5.4;
         doc.addImage(logoDataUrl, 'PNG', x + 1.4, y + (headerH - logoMm) / 2, logoMm, logoMm);
         textStartX = x + logoMm + 2.4;
       } catch {
@@ -1123,69 +1195,94 @@ export async function exportVouchersToPdf(
       }
     }
     doc.setTextColor(colors.header_text_color);
-    doc.setFontSize(isCompact ? 6.8 : 7.5);
-    doc.text((template.business_name || 'Hotspot').slice(0, isCompact ? 18 : 20), textStartX, y + headerH * 0.65);
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(isCompact ? 7.6 : 8.2);
+    doc.text((template.business_name || 'Hotspot').slice(0, isCompact ? 18 : 20), textStartX, y + (hasLogo ? 3.5 : 4.2));
+    if (template.voucher_title) {
+      doc.setFont('helvetica', 'normal');
+      doc.setFontSize(isCompact ? 5.2 : 5.8);
+      doc.text(template.voucher_title.slice(0, 22), textStartX, y + 5.9);
+    }
     if (template.show_price) {
-      doc.text(formatRp(v.selling_price), x + cardW - 1.8, y + headerH * 0.65, { align: 'right' });
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(isCompact ? 8.2 : 9);
+      doc.text(formatRp(v.selling_price), x + cardW - 1.8, y + headerH * 0.64, { align: 'right' });
     }
 
     const qr = qrImages[i];
     const hasQr = Boolean(qr && template.qr_position !== 'hidden');
-    const qrMm = hasQr ? Math.min(isCompact ? 13 : 14, Math.max(9, cardH - headerH - 5.5)) : 0;
-    const bodyWidth = hasQr ? cardW - qrMm - 4.5 : cardW - 3.6;
+    const footerReserve = template.show_contact && cardH >= 28 ? 3.8 : 0;
+    const bodyTop = y + headerH;
+    const bodyH = cardH - headerH - footerReserve;
+    const qrMm = hasQr ? Math.min(isCompact ? 19.5 : 20, Math.max(12, bodyH - 3.5)) : 0;
+    const bodyWidth = hasQr ? cardW - qrMm - 4.4 : cardW - 3.6;
 
-    // Body text
-    let ty = y + headerH + (isCompact ? 3.2 : 3.7);
+    // Body text vertically centered in available body height
+    const contentH =
+      (template.show_profile ? 3.8 : 0) +
+      (isSingle ? 9.2 : (template.show_username ? 4.4 : 0) + (template.show_password && !v.no_password ? 4.4 : 0)) +
+      (template.show_instructions && template.instructions_text ? 4.4 : 0);
+    let ty = bodyTop + Math.max(3.4, (bodyH - contentH) / 2 + 2.6);
+
     if (template.show_profile) {
+      doc.setFont('helvetica', 'bold');
       doc.setTextColor(colors.primary_color);
-      doc.setFontSize(isCompact ? 6 : 6.8);
+      doc.setFontSize(isCompact ? 6.8 : 7.4);
       doc.text(`${v.profile_name}${template.show_validity && durationLabel ? ` · ${durationLabel}` : ''}`.slice(0, isCompact ? 22 : 26), x + 1.8, ty);
-      ty += isCompact ? 3.2 : 3.8;
+      ty += 3.8;
     }
 
-    doc.setTextColor(colors.text_color);
     if (isSingle) {
       if (template.show_username) {
-        const boxH = isCompact ? 6.6 : 7.2;
+        const boxH = isCompact ? 8.2 : 8.6;
         doc.setFillColor(codeBoxBg);
         doc.setDrawColor(codeBoxBorder);
-        doc.roundedRect(x + 1.8, ty - 2, bodyWidth, boxH, 0.9, 0.9, 'FD');
-        doc.setFontSize(isCompact ? 4.8 : 5.5);
+        doc.setLineWidth(0.35);
+        doc.roundedRect(x + 1.8, ty - 2.3, bodyWidth, boxH, 0.9, 0.9, 'FD');
+        doc.setFont('helvetica', 'bold');
+        doc.setFontSize(isCompact ? 5.0 : 5.5);
         doc.setTextColor(colors.primary_color);
-        doc.text('KODE VOUCHER', x + 1.8 + bodyWidth / 2, ty + 0.1, { align: 'center' });
-        doc.setFontSize(isCompact ? 9 : 10.5);
-        doc.setTextColor(colors.text_color);
-        doc.text(String(v.username || '').slice(0, 18), x + 1.8 + bodyWidth / 2, ty + (isCompact ? 3.5 : 3.8), { align: 'center' });
+        doc.text('KODE VOUCHER', x + 1.8 + bodyWidth / 2, ty - 0.1, { align: 'center' });
+        doc.setFont('courier', 'bold');
+        const codeStr = String(v.username || '');
+        doc.setFontSize(codeStr.length > 10 ? 9.2 : isCompact ? 11.2 : 12.2);
+        doc.setTextColor('#0F172A');
+        doc.text(codeStr.slice(0, 18), x + 1.8 + bodyWidth / 2, ty + 4.3, { align: 'center' });
         ty += boxH - 0.2;
       }
     } else {
+      doc.setFont('courier', 'bold');
+      doc.setTextColor('#0F172A');
       if (template.show_username) {
-        doc.setFontSize(isCompact ? 7 : 8);
+        doc.setFontSize(isCompact ? 8.2 : 9);
         doc.text(`User: ${v.username}`.slice(0, 22), x + 1.8, ty);
-        ty += isCompact ? 3.4 : 4;
+        ty += 4.2;
       }
       if (template.show_password && !v.no_password) {
-        doc.setFontSize(isCompact ? 7 : 8);
+        doc.setFontSize(isCompact ? 8.2 : 9);
         doc.text(`Pass: ${v.password}`.slice(0, 22), x + 1.8, ty);
-        ty += isCompact ? 3.4 : 4;
+        ty += 4.2;
       }
     }
 
-    if (template.show_instructions && template.instructions_text && ty < y + cardH - 4.5) {
-      doc.setFontSize(isCompact ? 4.8 : 5.5);
-      doc.setTextColor(mutedText);
-      doc.text(template.instructions_text.slice(0, isCompact ? 32 : 38), x + 1.8, ty + 1.3);
+    if (template.show_instructions && template.instructions_text && ty < y + cardH - footerReserve - 1.5) {
+      doc.setFont('helvetica', 'normal');
+      doc.setFontSize(isCompact ? 5.4 : 6);
+      doc.setTextColor('#1E293B');
+      const wrapped = doc.splitTextToSize(template.instructions_text, bodyWidth) as string[];
+      doc.text(wrapped.slice(0, 2), x + 1.8, ty + 1.2);
     }
 
     if (template.show_contact && cardH >= 28) {
-      doc.setFontSize(isCompact ? 5 : 5.8);
-      doc.setTextColor(mutedText);
-      doc.text((template.contact_text || '').slice(0, isCompact ? 30 : 34), x + 1.8, y + cardH - 1.6);
+      doc.setFont('helvetica', 'bold');
+      doc.setFontSize(isCompact ? 5.4 : 6);
+      doc.setTextColor('#1E293B');
+      doc.text((template.contact_text || '').slice(0, isCompact ? 34 : 38), x + 1.8, y + cardH - 1.5);
     }
 
     if (hasQr) {
-      const qrTop = y + headerH + Math.max(1.5, (cardH - headerH - qrMm - (template.show_contact ? 3 : 0)) / 2);
-      doc.addImage(qr, 'PNG', x + cardW - qrMm - 1.8, qrTop, qrMm, qrMm);
+      const qrTop = bodyTop + Math.max(1.2, (bodyH - qrMm) / 2);
+      doc.addImage(qr, 'PNG', x + cardW - qrMm - 1.6, qrTop, qrMm, qrMm);
     }
   }
 
@@ -1284,6 +1381,33 @@ export function VoucherPrintSheetModal({
         }
       : effectiveTemplate;
   const [exporting, setExporting] = useState(false);
+  const [previewWidth, setPreviewWidth] = useState<number>(0);
+  const previewContainerRef = React.useRef<HTMLDivElement | null>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    const el = previewContainerRef.current;
+    if (!el) return;
+    const measure = () => setPreviewWidth(el.clientWidth || 0);
+    measure();
+    if (typeof ResizeObserver === 'undefined') {
+      window.addEventListener('resize', measure);
+      return () => window.removeEventListener('resize', measure);
+    }
+    const ro = new ResizeObserver(measure);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [open, activeGrid?.cols]);
+
+  const previewGapPx = activeGrid && activeGrid.cols >= 5 ? 8 : 10;
+  const rawGridWidthPx = activeGrid
+    ? activeGrid.cols * activeGrid.cardW * 3.78 + Math.max(0, activeGrid.cols - 1) * previewGapPx
+    : 0;
+  const availableSheetWidthPx = previewWidth > 0 ? Math.max(320, previewWidth - 40) : 0;
+  const autoPreviewScale =
+    rawGridWidthPx > 0 && availableSheetWidthPx > 0
+      ? Math.max(0.65, Math.min(1, Math.floor((availableSheetWidthPx / rawGridWidthPx) * 100) / 100))
+      : 1;
 
   const handleOrientationSwitch = (nextOrientation: 'portrait' | 'landscape') => {
     setPaperOrientation(nextOrientation);
@@ -1298,8 +1422,8 @@ export function VoucherPrintSheetModal({
   };
 
   return (
-    <Modal open={open} onClose={onClose} title={title} size="xl">
-      <div className="space-y-4">
+    <Modal open={open} onClose={onClose} title={title} size="2xl" maxWidth="max-w-6xl">
+      <div className="space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-[#E9E2F0] dark:border-[#2B223D]">
           <div className="flex flex-wrap items-center gap-2.5 min-w-0">
             <span className="text-xs font-medium text-[#766B83] dark:text-[#B5A8C9] whitespace-nowrap">Template:</span>
@@ -1425,22 +1549,33 @@ export function VoucherPrintSheetModal({
           </div>
         </div>
 
+        <p className="text-[11px] text-[#766B83] dark:text-[#9D8FB5]">
+          Preview disimulasikan di atas kertas putih sesuai susunan cetak. Saat dialog print terbuka, matikan opsi <span className="font-medium text-[#241B32] dark:text-[#E9E2F0]">Print headers and footers</span> bila ingin hasil tanpa judul/URL browser.
+        </p>
+
         {effectiveTemplateWithGrid && activeGrid && (
-          <div className="max-h-[60vh] overflow-auto rounded-xl bg-[#F7F5FA] dark:bg-[#120D1D] p-4 border border-[#E9E2F0] dark:border-[#2B223D]">
-            <div
-              className="grid gap-2 justify-center mx-auto w-fit"
-              style={{
-                gridTemplateColumns: `repeat(${activeGrid.cols}, max-content)`,
-              }}
-            >
-              {vouchers.slice(0, 60).map((v) => (
-                <VoucherCardPreview
-                  key={v.id}
-                  voucher={v}
-                  template={effectiveTemplateWithGrid}
-                  settings={settingsData?.settings}
-                />
-              ))}
+          <div
+            ref={previewContainerRef}
+            className="max-h-[65vh] overflow-auto rounded-xl bg-[#EAE4F2] dark:bg-[#120D1D] p-3 border border-[#D8CFE4] dark:border-[#2B223D]"
+          >
+            <div className="bg-white rounded-lg border border-[#D8CFE4] shadow-sm p-3 mx-auto w-fit">
+              <div
+                className="grid justify-center"
+                style={{
+                  gridTemplateColumns: `repeat(${activeGrid.cols}, max-content)`,
+                  gap: `${Math.max(5, Math.round(previewGapPx * autoPreviewScale))}px`,
+                }}
+              >
+                {vouchers.slice(0, 60).map((v) => (
+                  <VoucherCardPreview
+                    key={v.id}
+                    voucher={v}
+                    template={effectiveTemplateWithGrid}
+                    settings={settingsData?.settings}
+                    scale={autoPreviewScale}
+                  />
+                ))}
+              </div>
             </div>
             {vouchers.length > 60 && (
               <p className="text-center text-xs text-[#766B83] mt-3">
