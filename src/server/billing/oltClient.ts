@@ -693,9 +693,34 @@ export async function fetchAllPonOnusFromOlt(olt: OltDeviceRow): Promise<{
   };
 }
 
-export async function testOltConnection(oltId: number): Promise<OltTestResult> {
-  const olt = await db.queryOne<OltDeviceRow>('SELECT * FROM olt_devices WHERE id = $1', [oltId]);
-  if (!olt) throw new Error('Perangkat OLT tidak ditemukan');
+export async function testOltConnection(
+  oltId: number,
+  override?: Partial<OltDeviceRow>
+): Promise<OltTestResult> {
+  const saved = await db.queryOne<OltDeviceRow>('SELECT * FROM olt_devices WHERE id = $1', [oltId]);
+  if (!saved) throw new Error('Perangkat OLT tidak ditemukan');
+
+  const olt: OltDeviceRow = {
+    ...saved,
+    host: override?.host !== undefined && override.host !== '' ? override.host : saved.host,
+    auth_mode: override?.auth_mode !== undefined ? override.auth_mode : saved.auth_mode,
+    username: override?.username !== undefined && override.username !== '' ? override.username : saved.username,
+    password_enc:
+      override?.password_enc !== undefined && override.password_enc !== ''
+        ? override.password_enc
+        : saved.password_enc,
+    pon_ports: override?.pon_ports !== undefined && override.pon_ports !== '' ? override.pon_ports : saved.pon_ports,
+    onu_list_path:
+      override?.onu_list_path !== undefined && override.onu_list_path !== ''
+        ? override.onu_list_path
+        : saved.onu_list_path,
+    pon_list_path:
+      override?.pon_list_path !== undefined && override.pon_list_path !== ''
+        ? override.pon_list_path
+        : saved.pon_list_path,
+    login_path: override?.login_path !== undefined ? override.login_path : saved.login_path,
+    timeout_ms: override?.timeout_ms !== undefined ? override.timeout_ms : saved.timeout_ms,
+  };
 
   const res = await fetchAllPonOnusFromOlt(olt);
   const totalOnus = res.allOnus.length;
@@ -713,7 +738,7 @@ export async function testOltConnection(oltId: number): Promise<OltTestResult> {
       res.ok ? 'ok' : res.message.toLowerCase().includes('autentikasi') ? 'auth_failed' : 'error',
       res.message.slice(0, 400),
       res.durationMs,
-      olt.id,
+      saved.id,
     ]
   );
 

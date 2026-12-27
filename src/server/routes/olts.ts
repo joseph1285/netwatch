@@ -20,24 +20,24 @@ function serializeOlt(row: OltDeviceRow) {
     id: row.id,
     name: row.name,
     vendor: row.vendor,
-    host: row.host,
-    auth_mode: row.auth_mode,
-    username: row.username,
+    host: row.host || '',
+    auth_mode: row.auth_mode || 'auto',
+    username: row.username || 'admin',
     has_password: Boolean(row.password_enc),
-    pon_ports: row.pon_ports,
-    onu_list_path: row.onu_list_path,
-    pon_list_path: row.pon_list_path,
-    login_path: row.login_path,
-    enabled: Boolean(row.enabled),
-    auto_sync_enabled: Boolean(row.auto_sync_enabled),
+    pon_ports: row.pon_ports || '0/1/1,0/1/2',
+    onu_list_path: row.onu_list_path || '/onuConfigOnuList.asp',
+    pon_list_path: row.pon_list_path || '/onuConfigPonList.asp',
+    login_path: row.login_path || '',
+    enabled: Boolean(row.enabled ?? 1),
+    auto_sync_enabled: Boolean(row.auto_sync_enabled ?? 1),
     sync_interval_minutes: Number(row.sync_interval_minutes || 5),
     timeout_ms: Number(row.timeout_ms || 12000),
     rx_low_threshold: Number(row.rx_low_threshold ?? -25),
     rx_too_low_threshold: Number(row.rx_too_low_threshold ?? -27),
     rx_too_strong_threshold: Number(row.rx_too_strong_threshold ?? -8),
-    last_sync_at: row.last_sync_at,
-    last_sync_status: row.last_sync_status,
-    last_sync_message: row.last_sync_message,
+    last_sync_at: row.last_sync_at || null,
+    last_sync_status: row.last_sync_status || 'untested',
+    last_sync_message: row.last_sync_message || '',
     last_sync_duration_ms: Number(row.last_sync_duration_ms || 0),
     total_onus: Number(row.total_onus || 0),
     online_onus: Number(row.online_onus || 0),
@@ -240,7 +240,22 @@ router.delete('/billing/olts/:id', requirePermission('settings:manage'), async (
 
 router.post('/billing/olts/:id/test', requirePermission('settings:manage'), async (req: AuthenticatedRequest, res) => {
   const id = Number(req.params.id);
-  const result = await testOltConnection(id);
+  const b = req.body || {};
+  const override: Partial<OltDeviceRow> | undefined =
+    b && typeof b === 'object' && Object.keys(b).length > 0
+      ? {
+          host: b.host !== undefined ? String(b.host || '').trim() : undefined,
+          auth_mode: b.auth_mode !== undefined ? sanitizeAuthMode(b.auth_mode) : undefined,
+          username: b.username !== undefined ? String(b.username || '').trim() : undefined,
+          password_enc: b.password && String(b.password).length > 0 ? encryptSecret(String(b.password)) : undefined,
+          pon_ports: b.pon_ports !== undefined ? parsePonPortList(b.pon_ports).join(',') : undefined,
+          onu_list_path: b.onu_list_path !== undefined ? sanitizeOltPath(b.onu_list_path, '/onuConfigOnuList.asp') : undefined,
+          pon_list_path: b.pon_list_path !== undefined ? sanitizeOltPath(b.pon_list_path, '/onuConfigPonList.asp') : undefined,
+          login_path: b.login_path !== undefined ? (b.login_path ? sanitizeOltPath(String(b.login_path), '') : '') : undefined,
+          timeout_ms: b.timeout_ms !== undefined ? Math.max(3000, Math.min(30000, Number(b.timeout_ms || 12000))) : undefined,
+        }
+      : undefined;
+  const result = await testOltConnection(id, override);
   await writeAuditLog(req, 'TEST_OLT', 'olt_device', id, result.message.slice(0, 200));
   res.json(result);
 });

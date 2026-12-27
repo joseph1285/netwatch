@@ -239,7 +239,11 @@ export function OltMonitorView() {
   });
 
   const testMut = useMutation({
-    mutationFn: (id: number) => apiFetch<OltTestResult>(`/api/billing/olts/${id}/test`, { method: 'POST' }),
+    mutationFn: (id: number) =>
+      apiFetch<OltTestResult>(`/api/billing/olts/${id}/test`, {
+        method: 'POST',
+        body: JSON.stringify(form),
+      }),
     onSuccess: (res) => {
       setTestResult(res);
       void qc.invalidateQueries({ queryKey: ['billing-olts'] });
@@ -321,22 +325,22 @@ export function OltMonitorView() {
   const openManageEdit = (olt: OltDevice) => {
     setEditingId(olt.id);
     setForm({
-      name: olt.name,
-      host: olt.host,
-      auth_mode: olt.auth_mode,
-      username: olt.username,
+      name: olt.name || 'HISFOCUS EPON Utama',
+      host: olt.host || 'http://10.5.50.254',
+      auth_mode: olt.auth_mode || 'auto',
+      username: olt.username || 'admin',
       password: '',
-      pon_ports: olt.pon_ports,
-      onu_list_path: olt.onu_list_path,
-      pon_list_path: olt.pon_list_path,
-      login_path: olt.login_path,
-      enabled: olt.enabled,
-      auto_sync_enabled: olt.auto_sync_enabled,
-      sync_interval_minutes: olt.sync_interval_minutes,
-      timeout_ms: olt.timeout_ms,
-      rx_low_threshold: olt.rx_low_threshold,
-      rx_too_low_threshold: olt.rx_too_low_threshold,
-      rx_too_strong_threshold: olt.rx_too_strong_threshold,
+      pon_ports: olt.pon_ports || '0/1/1,0/1/2',
+      onu_list_path: olt.onu_list_path || '/onuConfigOnuList.asp',
+      pon_list_path: olt.pon_list_path || '/onuConfigPonList.asp',
+      login_path: olt.login_path || '',
+      enabled: olt.enabled ?? true,
+      auto_sync_enabled: olt.auto_sync_enabled ?? true,
+      sync_interval_minutes: olt.sync_interval_minutes || 5,
+      timeout_ms: olt.timeout_ms || 12000,
+      rx_low_threshold: olt.rx_low_threshold ?? -25,
+      rx_too_low_threshold: olt.rx_too_low_threshold ?? -27,
+      rx_too_strong_threshold: olt.rx_too_strong_threshold ?? -8,
     });
     setTestResult(null);
     setConfirmDeleteId(null);

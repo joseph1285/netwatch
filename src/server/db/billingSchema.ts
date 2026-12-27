@@ -908,7 +908,7 @@ export function initBillingSqliteTables(sqliteDb: DatabaseSync): void {
     CREATE TABLE IF NOT EXISTS olt_onus (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       olt_id INTEGER NOT NULL REFERENCES olt_devices(id) ON DELETE CASCADE,
-      pon_port TEXT NOT NULL,
+      pon_port TEXT NOT NULL DEFAULT '',
       onu_id TEXT NOT NULL,
       name TEXT NOT NULL DEFAULT '',
       mac_address TEXT NOT NULL DEFAULT '',
@@ -927,6 +927,66 @@ export function initBillingSqliteTables(sqliteDb: DatabaseSync): void {
       updated_at TEXT NOT NULL DEFAULT (datetime('now')),
       UNIQUE(olt_id, onu_id)
     );
+  `);
+
+  // Safe migrations if an older olt_devices / olt_onus table already existed on the server
+  ensureCol('olt_devices', 'vendor', "TEXT NOT NULL DEFAULT 'hisfocus_epon'");
+  ensureCol('olt_devices', 'host', "TEXT NOT NULL DEFAULT ''");
+  ensureCol('olt_devices', 'auth_mode', "TEXT NOT NULL DEFAULT 'auto'");
+  ensureCol('olt_devices', 'username', "TEXT NOT NULL DEFAULT 'admin'");
+  ensureCol('olt_devices', 'password_enc', "TEXT NOT NULL DEFAULT ''");
+  ensureCol('olt_devices', 'pon_ports', "TEXT NOT NULL DEFAULT '0/1/1,0/1/2'");
+  ensureCol('olt_devices', 'onu_list_path', "TEXT NOT NULL DEFAULT '/onuConfigOnuList.asp'");
+  ensureCol('olt_devices', 'pon_list_path', "TEXT NOT NULL DEFAULT '/onuConfigPonList.asp'");
+  ensureCol('olt_devices', 'login_path', "TEXT NOT NULL DEFAULT ''");
+  ensureCol('olt_devices', 'enabled', 'INTEGER NOT NULL DEFAULT 1');
+  ensureCol('olt_devices', 'auto_sync_enabled', 'INTEGER NOT NULL DEFAULT 1');
+  ensureCol('olt_devices', 'sync_interval_minutes', 'INTEGER NOT NULL DEFAULT 5');
+  ensureCol('olt_devices', 'timeout_ms', 'INTEGER NOT NULL DEFAULT 12000');
+  ensureCol('olt_devices', 'rx_low_threshold', 'REAL NOT NULL DEFAULT -25');
+  ensureCol('olt_devices', 'rx_too_low_threshold', 'REAL NOT NULL DEFAULT -27');
+  ensureCol('olt_devices', 'rx_too_strong_threshold', 'REAL NOT NULL DEFAULT -8');
+  ensureCol('olt_devices', 'last_sync_at', 'TEXT');
+  ensureCol('olt_devices', 'last_sync_status', "TEXT NOT NULL DEFAULT 'untested'");
+  ensureCol('olt_devices', 'last_sync_message', "TEXT NOT NULL DEFAULT ''");
+  ensureCol('olt_devices', 'last_sync_duration_ms', 'INTEGER NOT NULL DEFAULT 0');
+  ensureCol('olt_devices', 'total_onus', 'INTEGER NOT NULL DEFAULT 0');
+  ensureCol('olt_devices', 'online_onus', 'INTEGER NOT NULL DEFAULT 0');
+  ensureCol('olt_devices', 'offline_onus', 'INTEGER NOT NULL DEFAULT 0');
+
+  ensureCol('olt_onus', 'pon_port', "TEXT NOT NULL DEFAULT ''");
+  ensureCol('olt_onus', 'name', "TEXT NOT NULL DEFAULT ''");
+  ensureCol('olt_onus', 'mac_address', "TEXT NOT NULL DEFAULT ''");
+  ensureCol('olt_onus', 'status', "TEXT NOT NULL DEFAULT 'unknown'");
+  ensureCol('olt_onus', 'status_raw', "TEXT NOT NULL DEFAULT ''");
+  ensureCol('olt_onus', 'version', "TEXT NOT NULL DEFAULT ''");
+  ensureCol('olt_onus', 'chip_id', "TEXT NOT NULL DEFAULT ''");
+  ensureCol('olt_onus', 'port_number', "TEXT NOT NULL DEFAULT ''");
+  ensureCol('olt_onus', 'distance_m', 'REAL');
+  ensureCol('olt_onus', 'temperature_c', 'REAL');
+  ensureCol('olt_onus', 'tx_power_dbm', 'REAL');
+  ensureCol('olt_onus', 'rx_power_dbm', 'REAL');
+  ensureCol('olt_onus', 'signal_quality', "TEXT NOT NULL DEFAULT 'unknown'");
+  ensureCol('olt_onus', 'customer_id', 'INTEGER');
+  ensureCol('olt_onus', 'last_seen_at', 'TEXT');
+
+  // Backfill empty host from any legacy column name (ip_address, ip, url, base_url)
+  try {
+    const legacyOltCols = (sqliteDb.prepare('PRAGMA table_info(olt_devices)').all() as Array<{ name: string }>).map(
+      (c) => c.name
+    );
+    for (const candidate of ['ip_address', 'host_url', 'base_url', 'url', 'ip']) {
+      if (legacyOltCols.includes(candidate)) {
+        sqliteDb.exec(
+          `UPDATE olt_devices SET host = TRIM(${candidate}) WHERE (host IS NULL OR TRIM(host) = '') AND ${candidate} IS NOT NULL AND TRIM(${candidate}) != ''`
+        );
+      }
+    }
+  } catch {
+    // Ignore legacy backfill failures
+  }
+
+  sqliteDb.exec(`
     CREATE INDEX IF NOT EXISTS idx_olt_onus_olt_pon ON olt_onus(olt_id, pon_port);
     CREATE INDEX IF NOT EXISTS idx_olt_onus_mac ON olt_onus(mac_address);
     CREATE INDEX IF NOT EXISTS idx_olt_onus_customer ON olt_onus(customer_id);
