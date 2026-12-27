@@ -105,6 +105,32 @@ interface CustomerOption {
   pppoe_username?: string;
 }
 
+type OnuOperation = 'nonOp' | 'rebootOp' | 'activeOp' | 'noactiveOp' | 'restoreOp';
+
+interface OnuDetailPayload {
+  id: number;
+  oltId: number;
+  oltName: string;
+  onuId: string;
+  ponPort: string;
+  fetchedLive: boolean;
+  error?: string;
+  macAddress: string;
+  name: string;
+  status: string;
+  statusRaw: string;
+  distanceM: number | null;
+  temperatureC: number | null;
+  voltageV: number | null;
+  currentMa: number | null;
+  txPowerDbm: number | null;
+  rxPowerDbm: number | null;
+  customerId: number | null;
+  customerName: string | null;
+  customerCode: string | null;
+  signalQuality: OltOnuRow['signal_quality'];
+}
+
 const EMPTY_FORM = {
   name: 'HISFOCUS EPON Utama',
   host: 'http://10.5.50.254',
@@ -124,18 +150,16 @@ const EMPTY_FORM = {
   rx_too_strong_threshold: -8,
 };
 
-function rxCellStyle(quality: OltOnuRow['signal_quality'], isSelected: boolean): string {
+function rxCellStyle(quality: OltOnuRow['signal_quality']): string {
   switch (quality) {
     case 'good':
-      return isSelected
-        ? 'bg-[#38B900] text-white font-bold'
-        : 'bg-[#38B900] text-[#0c2d00] font-medium';
+      return 'bg-[#38B900] text-white font-semibold';
     case 'low':
-      return 'bg-[#FF82BD] text-[#3a0f25] font-medium';
+      return 'bg-[#FF82BD] text-[#3a0f25] font-semibold';
     case 'too_low':
-      return 'bg-[#FF0000] text-white font-medium';
+      return 'bg-[#FF0000] text-white font-semibold';
     case 'too_strong':
-      return 'bg-[#FFA817] text-[#3b2500] font-medium';
+      return 'bg-[#FFA817] text-[#3b2500] font-semibold';
     default:
       return '';
   }
@@ -195,6 +219,13 @@ export function OltMonitorView() {
   const [linkOnu, setLinkOnu] = useState<OltOnuRow | null>(null);
   const [customerSearch, setCustomerSearch] = useState('');
 
+  // ONU Configuration / Detail modal state (triggered on row click)
+  const [detailOnu, setDetailOnu] = useState<OltOnuRow | null>(null);
+  const [configName, setConfigName] = useState('');
+  const [configOp, setConfigOp] = useState<OnuOperation>('nonOp');
+  const [confirmDangerousOp, setConfirmDangerousOp] = useState(false);
+  const [detailMsg, setDetailMsg] = useState<{ tone: 'ok' | 'err'; text: string } | null>(null);
+
   const { data: olts = [], isLoading: loadingOlts } = useQuery({
     queryKey: ['billing-olts'],
     queryFn: () => apiFetch<OltDevice[]>('/api/billing/olts'),
@@ -230,13 +261,28 @@ export function OltMonitorView() {
     refetchInterval: 15000,
   });
 
-  const { data: custSearchData } = useQuery({
+  const { data: custSearchData, isFetching: searchingCustomers } = useQuery({
     queryKey: ['olt-link-customers', customerSearch],
     queryFn: () =>
       apiFetch<{ items: CustomerOption[] }>(
-        `/api/billing/customers?limit=20&q=${encodeURIComponent(customerSearch.trim())}`
+        `/api/billing/customers?limit=30&search=${encodeURIComponent(customerSearch.trim())}`
       ),
     enabled: Boolean(linkOnu),
+  });
+
+  const {
+    data: onuDetail,
+    isFetching: loadingDetail,
+    refetch: refetchDetail,
+  } = useQuery({
+    queryKey: ['billing-olt-onu-detail', detailOnu?.id],
+    queryFn: async () => {
+      const res = await apiFetch<OnuDetailPayload>(`/api/billing/olts/onus/${detailOnu!.id}/detail`);
+      setConfigName(res.name || detailOnu?.name || '');
+      return res;
+    },
+    enabled: Boolean(detailOnu),
+    staleTime: 0,
   });
 
   const activeOlt = useMemo(() => {
@@ -331,8 +377,53 @@ export function OltMonitorView() {
       setLinkOnu(null);
       setCustomerSearch('');
       void qc.invalidateQueries({ queryKey: ['billing-olt-onus'] });
+      void qc.invalidateQueries({ queryKey: ['billing-olt-onu-detail'] });
     },
   });
+
+  const autoLinkMut = useMutation({
+    mutationFn: () =>
+      apiFetch<{ ok: boolean; linkedCount: number; remainingUnlinked: number }>(
+        '/api/billing/olts/auto-link-customers',
+        { method: 'POST' }
+      ),
+    onSuccess: (res) => {
+      setNotice({
+        tone: 'ok',
+        text: `Auto-kaitkan selesai: ${res.linkedCount} ONU berhasil ditautkan ke pelanggan (sisa belum tertaut: ${res.remainingUnlinked}).`,
+      });
+      void qc.invalidateQueries({ queryKey: ['billing-olt-onus'] });
+    },
+    onError: (err) => setNotice({ tone: 'err', text: err instanceof Error ? err.message : 'Gagal auto-kaitkan pelanggan' }),
+  });
+
+  const saveConfigMut = useMutation({
+    mutationFn: ({ id, name, operation }: { id: number; name: string; operation: OnuOperation }) =>
+      apiFetch<{ ok: boolean; message: string }>(`/api/billing/olts/onus/${id}/config`, {
+        method: 'POST',
+        body: JSON.stringify({ name, operation }),
+      }),
+    onSuccess: (res) => {
+      setDetailMsg({ tone: 'ok', text: res.message });
+      setConfigOp('nonOp');
+      setConfirmDangerousOp(false);
+      void qc.invalidateQueries({ queryKey: ['billing-olt-onus'] });
+      void refetchDetail();
+    },
+    onError: (err) => {
+      setConfirmDangerousOp(false);
+      setDetailMsg({ tone: 'err', text: err instanceof Error ? err.message : 'Gagal mengirim perintah ke OLT' });
+    },
+  });
+
+  const openOnuDetail = (onu: OltOnuRow) => {
+    setSelectedRowId(onu.id);
+    setDetailOnu(onu);
+    setConfigName(onu.name || '');
+    setConfigOp('nonOp');
+    setConfirmDangerousOp(false);
+    setDetailMsg(null);
+  };
 
   const openManageNew = () => {
     setEditingId(null);
@@ -609,42 +700,35 @@ export function OltMonitorView() {
           />
         </Panel>
       ) : (
-        <div className="overflow-hidden rounded-md border border-[#5f86ab] bg-white shadow-sm">
-          {/* Classic HISFOCUS Title Bar */}
-          <div className="flex flex-wrap items-center justify-between gap-2 bg-gradient-to-b from-[#4f84b4] to-[#2e5f8d] px-4 py-2 text-white border-b border-[#254d73]">
+        <div className="overflow-hidden rounded-xl border border-[#E9E2F0] dark:border-[#2B223D] bg-white dark:bg-[#181226] shadow-sm">
+          {/* Theme-matched Title Bar keeping HISFOCUS structure */}
+          <div className="flex flex-wrap items-center justify-between gap-2 bg-[#9333EA] px-4 py-2.5 text-white">
             <div className="flex flex-wrap items-center gap-x-5 gap-y-1">
               <span className="text-sm font-bold tracking-wide">
                 {ponFilter !== 'all' ? `PON ${ponFilter} ONU List` : 'PON ONU List (Semua Port)'}
               </span>
               <span className="text-xs font-semibold flex flex-wrap items-center gap-3 tabular-nums">
-                <span className="text-[#88ddcc]">Total:{summary.total}</span>
-                <span className="text-[#88cc66]">OnLine:{summary.online}</span>
-                <span className="text-[#dddddd]">OffLine:{summary.offline}</span>
+                <span className="text-white/95">Total:{summary.total}</span>
+                <span className="text-emerald-200">OnLine:{summary.online}</span>
+                <span className="text-white/75">OffLine:{summary.offline}</span>
               </span>
             </div>
 
-            <div className="flex items-center gap-1.5">
-              {(() => {
-                const selectedOnu = selectedRowId ? sortedItems.find((r) => r.id === selectedRowId) : null;
-                return selectedOnu ? (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setLinkOnu(selectedOnu);
-                      setCustomerSearch(selectedOnu.name || '');
-                    }}
-                    className="inline-flex items-center gap-1 rounded border border-white/50 bg-[#7c66b8] hover:bg-[#6d56aa] px-2.5 py-1 text-[11px] font-semibold text-white cursor-pointer"
-                    title="Kaitkan ONU terpilih ke pelanggan"
-                  >
-                    <Link2 className="h-3 w-3" />
-                    {selectedOnu.customer_id ? `Ubah Pelanggan (${selectedOnu.onu_id})` : `Kaitkan (${selectedOnu.onu_id})`}
-                  </button>
-                ) : null;
-              })()}
+            <div className="flex flex-wrap items-center gap-1.5">
+              <button
+                type="button"
+                disabled={autoLinkMut.isPending}
+                onClick={() => autoLinkMut.mutate()}
+                className="inline-flex items-center gap-1 rounded-md border border-white/30 bg-white/15 hover:bg-white/25 px-2.5 py-1 text-[11px] font-semibold text-white disabled:opacity-60 cursor-pointer"
+                title="Cocokkan ONU otomatis ke daftar pelanggan berdasarkan MAC, PPPoE, atau nama"
+              >
+                <Link2 className="h-3 w-3" />
+                {autoLinkMut.isPending ? 'Mencocokkan...' : 'Auto-Kaitkan'}
+              </button>
               <button
                 type="button"
                 onClick={() => setPonFilter('all')}
-                className="rounded border border-[#8faac4] bg-gradient-to-b from-[#f8fafc] to-[#dce6f0] px-3 py-1 text-[11px] font-semibold text-[#1e3a5f] hover:from-white hover:to-[#cbd9e6] cursor-pointer"
+                className="rounded-md border border-white/30 bg-white/15 hover:bg-white/25 px-2.5 py-1 text-[11px] font-semibold text-white cursor-pointer"
               >
                 All PON
               </button>
@@ -652,7 +736,7 @@ export function OltMonitorView() {
                 type="button"
                 disabled={syncMut.isPending || !activeOlt}
                 onClick={() => activeOlt && syncMut.mutate(activeOlt.id)}
-                className="inline-flex items-center gap-1 rounded border border-[#8faac4] bg-gradient-to-b from-[#f8fafc] to-[#dce6f0] px-3 py-1 text-[11px] font-semibold text-[#1e3a5f] hover:from-white hover:to-[#cbd9e6] disabled:opacity-60 cursor-pointer"
+                className="inline-flex items-center gap-1 rounded-md border border-white/40 bg-white/20 hover:bg-white/30 px-2.5 py-1 text-[11px] font-semibold text-white disabled:opacity-60 cursor-pointer"
               >
                 <RefreshCw className={`h-3 w-3 ${syncMut.isPending ? 'animate-spin' : ''}`} />
                 Refresh
@@ -660,98 +744,98 @@ export function OltMonitorView() {
             </div>
           </div>
 
-          <div className="overflow-x-auto bg-white">
+          <div className="overflow-x-auto">
             <table className="w-full border-collapse text-[12px]">
               <thead>
-                {/* Exact HISFOCUS 11-column Header Row */}
-                <tr className="bg-gradient-to-b from-[#5d8fb9] to-[#3b6f9d] text-white border-b border-[#8faac4]">
-                  <th className="border-r border-[#8faac4]/60 px-2.5 py-2 text-center font-bold whitespace-nowrap">
+                {/* Exact HISFOCUS 11-column Header Row adapted to active theme */}
+                <tr className="bg-[#F3E8FF]/80 dark:bg-[#241B38] text-[#241B32] dark:text-[#F4EFFA] border-b border-[#E9E2F0] dark:border-[#2B223D]">
+                  <th className="border-r border-[#E9E2F0] dark:border-[#2B223D] px-2.5 py-2 text-center font-bold whitespace-nowrap">
                     <button
                       type="button"
                       onClick={() => toggleSort('onu_id')}
-                      className="inline-flex items-center justify-center gap-1 hover:underline cursor-pointer"
+                      className="inline-flex items-center justify-center gap-1 hover:text-[#7E22CE] dark:hover:text-[#D8B4FE] cursor-pointer"
                     >
                       OnuId {renderSortIcon('onu_id')}
                     </button>
                   </th>
-                  <th className="border-r border-[#8faac4]/60 px-3 py-2 text-center font-bold whitespace-nowrap">
+                  <th className="border-r border-[#E9E2F0] dark:border-[#2B223D] px-3 py-2 text-center font-bold whitespace-nowrap">
                     <button
                       type="button"
                       onClick={() => toggleSort('name')}
-                      className="inline-flex items-center justify-center gap-1 hover:underline cursor-pointer"
+                      className="inline-flex items-center justify-center gap-1 hover:text-[#7E22CE] dark:hover:text-[#D8B4FE] cursor-pointer"
                     >
                       Name {renderSortIcon('name')}
                     </button>
                   </th>
-                  <th className="border-r border-[#8faac4]/60 px-2.5 py-2 text-center font-bold whitespace-nowrap">
+                  <th className="border-r border-[#E9E2F0] dark:border-[#2B223D] px-2.5 py-2 text-center font-bold whitespace-nowrap">
                     MacAddress
                   </th>
-                  <th className="border-r border-[#8faac4]/60 px-2.5 py-2 text-center font-bold whitespace-nowrap">
+                  <th className="border-r border-[#E9E2F0] dark:border-[#2B223D] px-2.5 py-2 text-center font-bold whitespace-nowrap">
                     Status
                   </th>
-                  <th className="border-r border-[#8faac4]/60 px-2.5 py-2 text-center font-bold whitespace-nowrap">
+                  <th className="border-r border-[#E9E2F0] dark:border-[#2B223D] px-2.5 py-2 text-center font-bold whitespace-nowrap">
                     Version
                   </th>
-                  <th className="border-r border-[#8faac4]/60 px-2.5 py-2 text-center font-bold whitespace-nowrap">
+                  <th className="border-r border-[#E9E2F0] dark:border-[#2B223D] px-2.5 py-2 text-center font-bold whitespace-nowrap">
                     ChipId
                   </th>
-                  <th className="border-r border-[#8faac4]/60 px-2 py-2 text-center font-bold whitespace-nowrap">
+                  <th className="border-r border-[#E9E2F0] dark:border-[#2B223D] px-2 py-2 text-center font-bold whitespace-nowrap">
                     PortNumber
                   </th>
-                  <th className="border-r border-[#8faac4]/60 px-2.5 py-2 text-center font-bold whitespace-nowrap">
+                  <th className="border-r border-[#E9E2F0] dark:border-[#2B223D] px-2.5 py-2 text-center font-bold whitespace-nowrap">
                     <button
                       type="button"
                       onClick={() => toggleSort('distance_m')}
-                      className="inline-flex items-center justify-center gap-1 hover:underline cursor-pointer"
+                      className="inline-flex items-center justify-center gap-1 hover:text-[#7E22CE] dark:hover:text-[#D8B4FE] cursor-pointer"
                     >
                       Distance {renderSortIcon('distance_m')}
                     </button>
                   </th>
-                  <th className="border-r border-[#8faac4]/60 px-2.5 py-2 text-center font-bold whitespace-nowrap">
+                  <th className="border-r border-[#E9E2F0] dark:border-[#2B223D] px-2.5 py-2 text-center font-bold whitespace-nowrap">
                     <button
                       type="button"
                       onClick={() => toggleSort('temperature_c')}
-                      className="inline-flex items-center justify-center gap-1 hover:underline cursor-pointer"
+                      className="inline-flex items-center justify-center gap-1 hover:text-[#7E22CE] dark:hover:text-[#D8B4FE] cursor-pointer"
                     >
                       Temperature {renderSortIcon('temperature_c')}
                     </button>
                   </th>
-                  <th className="border-r border-[#8faac4]/60 px-2.5 py-2 text-center font-bold whitespace-nowrap">
+                  <th className="border-r border-[#E9E2F0] dark:border-[#2B223D] px-2.5 py-2 text-center font-bold whitespace-nowrap">
                     TxPower
                   </th>
                   <th className="px-2.5 py-2 text-center font-bold whitespace-nowrap">
                     <button
                       type="button"
                       onClick={() => toggleSort('rx_power_dbm')}
-                      className="inline-flex items-center justify-center gap-1 hover:underline cursor-pointer"
+                      className="inline-flex items-center justify-center gap-1 hover:text-[#7E22CE] dark:hover:text-[#D8B4FE] cursor-pointer"
                     >
                       RxPower {renderSortIcon('rx_power_dbm')}
                     </button>
                   </th>
                 </tr>
 
-                {/* Exact HISFOCUS Legend Strip */}
-                <tr className="bg-[#f7fafc] border-b border-[#cbd5e1] text-[#1e293b]">
+                {/* Legend Strip */}
+                <tr className="bg-[#FAF8FD] dark:bg-[#140F20] border-b border-[#E9E2F0] dark:border-[#2B223D] text-[#766B83] dark:text-[#9D8FB5]">
                   <td colSpan={11} className="px-3 py-1.5">
                     <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
-                      <span className="text-[11px] text-slate-500">
-                        Menampilkan {sortedItems.length} ONU · Klik baris untuk memilih, klik judul kolom untuk mengurutkan
+                      <span>
+                        Menampilkan {sortedItems.length} ONU · Klik baris untuk buka konfigurasi ONU (Reboot / Enable / Disable / Ganti Nama)
                       </span>
-                      <div className="flex flex-wrap items-center gap-4 font-medium">
+                      <div className="flex flex-wrap items-center gap-4 font-medium text-[#241B32] dark:text-[#F4EFFA]">
                         <span className="inline-flex items-center gap-1.5">
-                          <span className="inline-block h-4 w-4 bg-[#FFA817] border border-black/15" />
+                          <span className="inline-block h-3.5 w-3.5 rounded-[2px] bg-[#FFA817]" />
                           Too strong
                         </span>
                         <span className="inline-flex items-center gap-1.5">
-                          <span className="inline-block h-4 w-4 bg-[#FF82BD] border border-black/15" />
+                          <span className="inline-block h-3.5 w-3.5 rounded-[2px] bg-[#FF82BD]" />
                           Low
                         </span>
                         <span className="inline-flex items-center gap-1.5">
-                          <span className="inline-block h-4 w-4 bg-[#FF0000] border border-black/15" />
+                          <span className="inline-block h-3.5 w-3.5 rounded-[2px] bg-[#FF0000]" />
                           Too Low
                         </span>
                         <span className="inline-flex items-center gap-1.5">
-                          <span className="inline-block h-4 w-4 bg-[#38B900] border border-black/15" />
+                          <span className="inline-block h-3.5 w-3.5 rounded-[2px] bg-[#38B900]" />
                           Good
                         </span>
                       </div>
@@ -765,28 +849,24 @@ export function OltMonitorView() {
                   const isOnline = onu.status === 'online' || onu.status === 'up';
                   const isSelected = selectedRowId === onu.id;
                   const rowBg = isSelected
-                    ? 'bg-[#9a84cc] text-white font-semibold'
-                    : isOnline
-                      ? idx % 2 === 0
-                        ? 'bg-[#e7f8e3] text-[#165b33] hover:bg-[#cdeec6]'
-                        : 'bg-[#d5f0cf] text-[#165b33] hover:bg-[#c3e8bb]'
-                      : idx % 2 === 0
-                        ? 'bg-[#f1f5f9] text-[#475569] hover:bg-[#e2e8f0]'
-                        : 'bg-[#e2e8f0] text-[#475569] hover:bg-[#cbd5e1]';
-                  const rxCls = isOnline ? rxCellStyle(onu.signal_quality, isSelected) : '';
-                  const borderCell = isSelected ? 'border-[#b5a3df]' : 'border-white';
+                    ? 'bg-[#F3E8FF] dark:bg-[#9333EA]/25 text-[#241B32] dark:text-[#F4EFFA]'
+                    : idx % 2 === 0
+                      ? 'bg-white dark:bg-[#181226] text-[#241B32] dark:text-[#F4EFFA] hover:bg-[#EFEAF6] dark:hover:bg-[#241B38]'
+                      : 'bg-[#FAF8FD] dark:bg-[#1E1730] text-[#241B32] dark:text-[#F4EFFA] hover:bg-[#EFEAF6] dark:hover:bg-[#241B38]';
+                  const rxCls = isOnline ? rxCellStyle(onu.signal_quality) : '';
+                  const borderCell = 'border-[#F0EBF5] dark:border-[#2B223D]';
 
                   return (
                     <tr
                       key={onu.id}
-                      onClick={() => setSelectedRowId(isSelected ? null : onu.id)}
-                      className={`border-b border-white transition-colors cursor-pointer ${rowBg}`}
+                      onClick={() => openOnuDetail(onu)}
+                      className={`border-b ${borderCell} transition-colors cursor-pointer ${rowBg}`}
                     >
-                      <td className={`border-r ${borderCell} px-2.5 py-1.5 text-center font-mono text-[11px] whitespace-nowrap`}>
+                      <td className={`border-r ${borderCell} px-2.5 py-2 text-center font-mono text-[11px] whitespace-nowrap`}>
                         {onu.onu_id}
                       </td>
-                      <td className={`border-r ${borderCell} px-3 py-1.5 text-center whitespace-nowrap group`}>
-                        <div className="inline-flex items-center gap-1.5">
+                      <td className={`border-r ${borderCell} px-3 py-2 text-center whitespace-nowrap group`}>
+                        <div className="inline-flex items-center gap-1.5 font-medium">
                           <span>{onu.name || '-'}</span>
                           <button
                             type="button"
@@ -796,7 +876,9 @@ export function OltMonitorView() {
                               setCustomerSearch(onu.name || '');
                             }}
                             className={`opacity-0 group-hover:opacity-100 focus:opacity-100 transition-opacity cursor-pointer ${
-                              isSelected ? 'opacity-100 text-white' : 'text-sky-700'
+                              onu.customer_id
+                                ? 'opacity-70 text-[#7E22CE] dark:text-[#D8B4FE]'
+                                : 'text-[#766B83] dark:text-[#9D8FB5] hover:text-[#7E22CE] dark:hover:text-[#D8B4FE]'
                             }`}
                             title={onu.customer_name ? `Tertaut: ${onu.customer_name}` : 'Kaitkan ke pelanggan'}
                           >
@@ -804,37 +886,39 @@ export function OltMonitorView() {
                           </button>
                         </div>
                         {onu.customer_name && (
-                          <div className={`text-[10px] leading-tight ${isSelected ? 'text-white/90' : 'text-sky-700'}`}>
+                          <div className="text-[10px] leading-tight text-[#7E22CE] dark:text-[#D8B4FE]">
                             {onu.customer_name}
                           </div>
                         )}
                       </td>
-                      <td className={`border-r ${borderCell} px-2.5 py-1.5 text-center font-mono text-[11px] whitespace-nowrap`}>
+                      <td className={`border-r ${borderCell} px-2.5 py-2 text-center font-mono text-[11px] whitespace-nowrap text-[#766B83] dark:text-[#9D8FB5]`}>
                         {onu.mac_address || '-'}
                       </td>
-                      <td className={`border-r ${borderCell} px-2.5 py-1.5 text-center whitespace-nowrap ${!isOnline && !isSelected ? 'text-red-700 font-medium' : ''}`}>
+                      <td className={`border-r ${borderCell} px-2.5 py-2 text-center whitespace-nowrap font-semibold ${
+                        isOnline ? 'text-emerald-600 dark:text-emerald-400' : 'text-red-600 dark:text-red-400'
+                      }`}>
                         {onu.status_raw || (isOnline ? 'Up' : 'Offline')}
                       </td>
-                      <td className={`border-r ${borderCell} px-2.5 py-1.5 text-center font-mono text-[11px] whitespace-nowrap`}>
+                      <td className={`border-r ${borderCell} px-2.5 py-2 text-center font-mono text-[11px] whitespace-nowrap text-[#766B83] dark:text-[#9D8FB5]`}>
                         {onu.version || '-'}
                       </td>
-                      <td className={`border-r ${borderCell} px-2.5 py-1.5 text-center font-mono text-[11px] whitespace-nowrap`}>
+                      <td className={`border-r ${borderCell} px-2.5 py-2 text-center font-mono text-[11px] whitespace-nowrap text-[#766B83] dark:text-[#9D8FB5]`}>
                         {onu.chip_id || '-'}
                       </td>
-                      <td className={`border-r ${borderCell} px-2 py-1.5 text-center font-mono text-[11px] whitespace-nowrap`}>
+                      <td className={`border-r ${borderCell} px-2 py-2 text-center font-mono text-[11px] whitespace-nowrap text-[#766B83] dark:text-[#9D8FB5]`}>
                         {onu.port_number || '-'}
                       </td>
-                      <td className={`border-r ${borderCell} px-2.5 py-1.5 text-center font-mono tabular-nums whitespace-nowrap`}>
+                      <td className={`border-r ${borderCell} px-2.5 py-2 text-center font-mono tabular-nums font-medium whitespace-nowrap`}>
                         {onu.distance_m !== null ? Math.round(onu.distance_m) : '-'}
                       </td>
-                      <td className={`border-r ${borderCell} px-2.5 py-1.5 text-center font-mono tabular-nums whitespace-nowrap`}>
+                      <td className={`border-r ${borderCell} px-2.5 py-2 text-center font-mono tabular-nums whitespace-nowrap`}>
                         {onu.temperature_c !== null ? onu.temperature_c.toFixed(2) : '-'}
                       </td>
-                      <td className={`border-r ${borderCell} px-2.5 py-1.5 text-center font-mono tabular-nums whitespace-nowrap`}>
+                      <td className={`border-r ${borderCell} px-2.5 py-2 text-center font-mono tabular-nums whitespace-nowrap`}>
                         {onu.tx_power_dbm !== null ? onu.tx_power_dbm.toFixed(2) : '-'}
                       </td>
                       <td
-                        className={`px-2.5 py-1.5 text-center font-mono tabular-nums whitespace-nowrap ${rxCls}`}
+                        className={`px-2.5 py-2 text-center font-mono tabular-nums whitespace-nowrap ${rxCls}`}
                         title={rxQualityLabel(onu.signal_quality)}
                       >
                         {onu.rx_power_dbm !== null ? onu.rx_power_dbm.toFixed(2) : isOnline ? '--' : '-inf'}
@@ -844,7 +928,7 @@ export function OltMonitorView() {
                 })}
                 {!loadingOnus && sortedItems.length === 0 && (
                   <tr>
-                    <td colSpan={11} className="py-10 text-center text-slate-500 bg-white">
+                    <td colSpan={11} className="py-10 text-center text-[#766B83] dark:text-[#9D8FB5]">
                       Belum ada data ONU yang sesuai filter. Klik <strong>Sinkronkan</strong> untuk menarik data terbaru dari OLT.
                     </td>
                   </tr>
@@ -1111,44 +1195,328 @@ export function OltMonitorView() {
         </div>
       )}
 
+      {/* Modal ONU Configuration (matches HISFOCUS onuConfig.asp in active app theme) */}
+      {detailOnu && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4">
+          <div className="w-full max-w-lg overflow-hidden rounded-xl border border-[#E9E2F0] dark:border-[#2B223D] bg-white dark:bg-[#181226] shadow-2xl">
+            <div className="flex items-center justify-between bg-[#9333EA] px-5 py-3 text-white">
+              <div className="font-semibold text-sm">
+                ONU {detailOnu.onu_id} Configuration
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setDetailOnu(null);
+                  setConfirmDangerousOp(false);
+                  setDetailMsg(null);
+                }}
+                className="text-white/80 hover:text-white cursor-pointer"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="p-4 space-y-3 text-xs">
+              {detailMsg && (
+                <div
+                  className={`rounded-lg border px-3 py-2 text-[11px] ${
+                    detailMsg.tone === 'ok'
+                      ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300'
+                      : 'border-red-500/40 bg-red-500/10 text-red-700 dark:text-red-300'
+                  }`}
+                >
+                  {detailMsg.text}
+                </div>
+              )}
+
+              {onuDetail && !onuDetail.fetchedLive && onuDetail.error && (
+                <div className="rounded-lg border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-[11px] text-amber-700 dark:text-amber-300">
+                  {onuDetail.error}
+                </div>
+              )}
+
+              <div className="overflow-hidden rounded-lg border border-[#E9E2F0] dark:border-[#2B223D]">
+                <table className="w-full border-collapse text-[12px]">
+                  <tbody className="divide-y divide-[#F0EBF5] dark:divide-[#2B223D]">
+                    <tr className="bg-white dark:bg-[#181226]">
+                      <td className="w-[46%] px-3.5 py-2 font-medium text-[#766B83] dark:text-[#9D8FB5] border-r border-[#F0EBF5] dark:border-[#2B223D]">
+                        Mac Address :
+                      </td>
+                      <td className="px-3.5 py-2 font-mono text-[#241B32] dark:text-[#F4EFFA]">
+                        {onuDetail?.macAddress || detailOnu.mac_address || '-'}
+                      </td>
+                    </tr>
+                    <tr className="bg-[#FAF8FD] dark:bg-[#1E1730]">
+                      <td className="px-3.5 py-2 font-medium text-[#766B83] dark:text-[#9D8FB5] border-r border-[#F0EBF5] dark:border-[#2B223D]">
+                        Name :
+                      </td>
+                      <td className="px-3.5 py-1.5">
+                        <Input
+                          value={configName}
+                          maxLength={30}
+                          onChange={(e) => setConfigName(e.target.value)}
+                          placeholder="Nama ONU (maks 30 karakter)"
+                          className="h-8 text-xs"
+                        />
+                      </td>
+                    </tr>
+                    <tr className="bg-white dark:bg-[#181226]">
+                      <td className="px-3.5 py-2 font-medium text-[#766B83] dark:text-[#9D8FB5] border-r border-[#F0EBF5] dark:border-[#2B223D]">
+                        Distance :
+                      </td>
+                      <td className="px-3.5 py-2 font-mono font-semibold text-[#241B32] dark:text-[#F4EFFA]">
+                        {(onuDetail?.distanceM ?? detailOnu.distance_m) !== null
+                          ? `${Math.round(Number(onuDetail?.distanceM ?? detailOnu.distance_m))} m`
+                          : '-'}
+                      </td>
+                    </tr>
+                    <tr className="bg-[#FAF8FD] dark:bg-[#1E1730]">
+                      <td className="px-3.5 py-2 font-medium text-[#766B83] dark:text-[#9D8FB5] border-r border-[#F0EBF5] dark:border-[#2B223D]">
+                        Optic Module Temperature :
+                      </td>
+                      <td className="px-3.5 py-2 font-mono text-[#241B32] dark:text-[#F4EFFA]">
+                        {(onuDetail?.temperatureC ?? detailOnu.temperature_c) !== null
+                          ? `${Number(onuDetail?.temperatureC ?? detailOnu.temperature_c).toFixed(2)} °C`
+                          : '-'}
+                      </td>
+                    </tr>
+                    <tr className="bg-white dark:bg-[#181226]">
+                      <td className="px-3.5 py-2 font-medium text-[#766B83] dark:text-[#9D8FB5] border-r border-[#F0EBF5] dark:border-[#2B223D]">
+                        Optic Module Voltage :
+                      </td>
+                      <td className="px-3.5 py-2 font-mono text-[#241B32] dark:text-[#F4EFFA]">
+                        {onuDetail?.voltageV !== null && onuDetail?.voltageV !== undefined
+                          ? `${onuDetail.voltageV.toFixed(2)} V`
+                          : '-'}
+                      </td>
+                    </tr>
+                    <tr className="bg-[#FAF8FD] dark:bg-[#1E1730]">
+                      <td className="px-3.5 py-2 font-medium text-[#766B83] dark:text-[#9D8FB5] border-r border-[#F0EBF5] dark:border-[#2B223D]">
+                        Optic Module Current :
+                      </td>
+                      <td className="px-3.5 py-2 font-mono text-[#241B32] dark:text-[#F4EFFA]">
+                        {onuDetail?.currentMa !== null && onuDetail?.currentMa !== undefined
+                          ? `${onuDetail.currentMa.toFixed(2)} mA`
+                          : '-'}
+                      </td>
+                    </tr>
+                    <tr className="bg-white dark:bg-[#181226]">
+                      <td className="px-3.5 py-2 font-medium text-[#766B83] dark:text-[#9D8FB5] border-r border-[#F0EBF5] dark:border-[#2B223D]">
+                        Optic Module Tx Power :
+                      </td>
+                      <td className="px-3.5 py-2 font-mono text-[#241B32] dark:text-[#F4EFFA]">
+                        {(onuDetail?.txPowerDbm ?? detailOnu.tx_power_dbm) !== null
+                          ? `${Number(onuDetail?.txPowerDbm ?? detailOnu.tx_power_dbm).toFixed(2)} dBm`
+                          : '-'}
+                      </td>
+                    </tr>
+                    <tr className="bg-[#FAF8FD] dark:bg-[#1E1730]">
+                      <td className="px-3.5 py-2 font-medium text-[#766B83] dark:text-[#9D8FB5] border-r border-[#F0EBF5] dark:border-[#2B223D]">
+                        Optic Module Rx Power :
+                      </td>
+                      <td className="px-3.5 py-2 font-mono">
+                        {(() => {
+                          const rx = onuDetail?.rxPowerDbm ?? detailOnu.rx_power_dbm;
+                          const qual = onuDetail?.signalQuality ?? detailOnu.signal_quality;
+                          const online = (onuDetail?.status ?? detailOnu.status) === 'online' || (onuDetail?.status ?? detailOnu.status) === 'up';
+                          return (
+                            <span
+                              className={`inline-block rounded px-2 py-0.5 font-semibold ${
+                                online ? rxCellStyle(qual) : 'text-[#766B83] dark:text-[#9D8FB5]'
+                              }`}
+                            >
+                              {rx !== null ? `${Number(rx).toFixed(2)} dBm` : online ? '--' : '-inf'}
+                            </span>
+                          );
+                        })()}
+                      </td>
+                    </tr>
+                    <tr className="bg-white dark:bg-[#181226]">
+                      <td className="px-3.5 py-2 font-medium text-[#766B83] dark:text-[#9D8FB5] border-r border-[#F0EBF5] dark:border-[#2B223D]">
+                        Status :
+                      </td>
+                      <td
+                        className={`px-3.5 py-2 font-semibold ${
+                          (onuDetail?.status ?? detailOnu.status) === 'online' ||
+                          (onuDetail?.status ?? detailOnu.status) === 'up'
+                            ? 'text-emerald-600 dark:text-emerald-400'
+                            : 'text-red-600 dark:text-red-400'
+                        }`}
+                      >
+                        {onuDetail?.statusRaw || detailOnu.status_raw || '-'}
+                      </td>
+                    </tr>
+                    <tr className="bg-[#FAF8FD] dark:bg-[#1E1730]">
+                      <td className="px-3.5 py-2 font-medium text-[#766B83] dark:text-[#9D8FB5] border-r border-[#F0EBF5] dark:border-[#2B223D]">
+                        Pelanggan Tertaut :
+                      </td>
+                      <td className="px-3.5 py-2 flex items-center justify-between gap-2">
+                        <span className="truncate text-[#241B32] dark:text-[#F4EFFA]">
+                          {onuDetail?.customerName || detailOnu.customer_name || 'Belum tertaut'}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const target = detailOnu;
+                            setLinkOnu(target);
+                            setCustomerSearch(configName || target.name || '');
+                          }}
+                          className="inline-flex shrink-0 items-center gap-1 rounded border border-[#E9E2F0] dark:border-[#2B223D] bg-white dark:bg-[#181226] px-2 py-0.5 text-[10px] font-medium text-[#7E22CE] dark:text-[#D8B4FE] hover:bg-[#F3E8FF] dark:hover:bg-[#9333EA]/20 cursor-pointer"
+                        >
+                          <Link2 className="h-3 w-3" />
+                          {(onuDetail?.customerId ?? detailOnu.customer_id) ? 'Ubah' : 'Kaitkan'}
+                        </button>
+                      </td>
+                    </tr>
+                    <tr className="bg-white dark:bg-[#181226]">
+                      <td className="px-3.5 py-2 font-medium text-[#766B83] dark:text-[#9D8FB5] border-r border-[#F0EBF5] dark:border-[#2B223D]">
+                        Operation :
+                      </td>
+                      <td className="px-3.5 py-1.5">
+                        <Select
+                          value={configOp}
+                          onChange={(e) => {
+                            setConfigOp(e.target.value as OnuOperation);
+                            setConfirmDangerousOp(false);
+                          }}
+                          className="h-8 text-xs"
+                        >
+                          <option value="nonOp">---</option>
+                          <option value="rebootOp">Reboot</option>
+                          <option value="activeOp">Enable</option>
+                          <option value="noactiveOp">Disable</option>
+                          <option value="restoreOp">Restore</option>
+                        </Select>
+                      </td>
+                    </tr>
+                  </tbody>
+                </table>
+              </div>
+
+              {confirmDangerousOp && (
+                <div className="rounded-lg border border-amber-500/50 bg-amber-500/10 p-2.5 text-[11px] text-amber-800 dark:text-amber-200 flex flex-wrap items-center justify-between gap-2">
+                  <span>
+                    Yakin jalankan perintah <strong>{configOp === 'rebootOp' ? 'Reboot' : configOp === 'noactiveOp' ? 'Disable' : 'Restore'}</strong> ke ONU {detailOnu.onu_id}?
+                  </span>
+                  <div className="flex items-center gap-1.5">
+                    <Button
+                      size="sm"
+                      variant="danger"
+                      disabled={saveConfigMut.isPending}
+                      onClick={() =>
+                        saveConfigMut.mutate({
+                          id: detailOnu.id,
+                          name: configName,
+                          operation: configOp,
+                        })
+                      }
+                    >
+                      Ya, Jalankan
+                    </Button>
+                    <Button size="sm" variant="secondary" onClick={() => setConfirmDangerousOp(false)}>
+                      Batal
+                    </Button>
+                  </div>
+                </div>
+              )}
+
+              <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
+                <Button
+                  size="sm"
+                  disabled={saveConfigMut.isPending || !configName.trim()}
+                  onClick={() => {
+                    if (configOp === 'rebootOp' || configOp === 'noactiveOp' || configOp === 'restoreOp') {
+                      setConfirmDangerousOp(true);
+                      return;
+                    }
+                    saveConfigMut.mutate({
+                      id: detailOnu.id,
+                      name: configName,
+                      operation: configOp,
+                    });
+                  }}
+                >
+                  <Save className="h-3.5 w-3.5" />
+                  {saveConfigMut.isPending ? 'Memproses...' : 'OK'}
+                </Button>
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  disabled={loadingDetail}
+                  onClick={() => {
+                    setDetailMsg(null);
+                    void refetchDetail();
+                  }}
+                >
+                  <RefreshCw className={`h-3.5 w-3.5 ${loadingDetail ? 'animate-spin' : ''}`} />
+                  Refresh
+                </Button>
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  onClick={() => {
+                    setDetailOnu(null);
+                    setConfirmDangerousOp(false);
+                    setDetailMsg(null);
+                  }}
+                >
+                  Return
+                </Button>
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Modal Kaitkan Pelanggan */}
       {linkOnu && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4">
-          <div className="w-full max-w-md rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#0F172A] shadow-2xl">
-            <div className="flex items-center justify-between px-4 py-3 border-b border-slate-200 dark:border-slate-800">
-              <h3 className="font-semibold text-sm">Kaitkan ONU {linkOnu.onu_id}</h3>
-              <button type="button" onClick={() => setLinkOnu(null)} className="text-slate-400 hover:text-slate-600 cursor-pointer">
+        <div className="fixed inset-0 z-[60] flex items-center justify-center bg-black/60 p-4">
+          <div className="w-full max-w-md rounded-xl border border-[#E9E2F0] dark:border-[#2B223D] bg-white dark:bg-[#181226] shadow-2xl">
+            <div className="flex items-center justify-between px-4 py-3 border-b border-[#E9E2F0] dark:border-[#2B223D]">
+              <h3 className="font-semibold text-sm text-[#241B32] dark:text-[#F4EFFA]">Kaitkan ONU {linkOnu.onu_id}</h3>
+              <button type="button" onClick={() => setLinkOnu(null)} className="text-[#766B83] hover:text-[#241B32] dark:text-[#9D8FB5] dark:hover:text-white cursor-pointer">
                 <X className="h-4 w-4" />
               </button>
             </div>
             <div className="p-4 space-y-3 text-xs">
-              <div className="text-slate-500">
-                Nama di OLT: <strong>{linkOnu.name || '-'}</strong> · MAC: <span className="font-mono">{linkOnu.mac_address || '-'}</span>
+              <div className="text-[#766B83] dark:text-[#9D8FB5]">
+                Nama di OLT: <strong className="text-[#241B32] dark:text-[#F4EFFA]">{linkOnu.name || '-'}</strong> · MAC: <span className="font-mono">{linkOnu.mac_address || '-'}</span>
               </div>
-              <Input
-                value={customerSearch}
-                onChange={(e) => setCustomerSearch(e.target.value)}
-                placeholder="Cari nama, kode, atau PPPoE pelanggan..."
-              />
-              <div className="max-h-56 overflow-y-auto divide-y divide-slate-100 dark:divide-slate-800 rounded-lg border border-slate-200 dark:border-slate-800">
-                {(custSearchData?.items || []).map((c) => (
-                  <button
-                    key={c.id}
-                    type="button"
-                    onClick={() => linkCustomerMut.mutate({ onuId: linkOnu.id, customerId: c.id })}
-                    className="w-full text-left px-3 py-2 hover:bg-sky-500/10 flex items-center justify-between cursor-pointer"
-                  >
-                    <div>
-                      <div className="font-medium">{c.full_name}</div>
-                      <div className="text-[10px] text-slate-500 font-mono">
-                        {c.customer_code} {c.pppoe_username ? `· ${c.pppoe_username}` : ''}
+              <div className="relative">
+                <Search className="h-3.5 w-3.5 absolute left-2.5 top-1/2 -translate-y-1/2 text-[#766B83] dark:text-[#9D8FB5]" />
+                <Input
+                  value={customerSearch}
+                  onChange={(e) => setCustomerSearch(e.target.value)}
+                  placeholder="Cari nama, kode, WhatsApp, atau PPPoE pelanggan..."
+                  className="pl-8"
+                  autoFocus
+                />
+              </div>
+              <div className="max-h-60 overflow-y-auto divide-y divide-[#F0EBF5] dark:divide-[#2B223D] rounded-lg border border-[#E9E2F0] dark:border-[#2B223D]">
+                {searchingCustomers && (
+                  <div className="py-5 text-center text-[#766B83] dark:text-[#9D8FB5]">Mencari pelanggan...</div>
+                )}
+                {!searchingCustomers &&
+                  (custSearchData?.items || []).map((c) => (
+                    <button
+                      key={c.id}
+                      type="button"
+                      onClick={() => linkCustomerMut.mutate({ onuId: linkOnu.id, customerId: c.id })}
+                      className="w-full text-left px-3 py-2 hover:bg-[#F3E8FF] dark:hover:bg-[#9333EA]/20 flex items-center justify-between cursor-pointer"
+                    >
+                      <div>
+                        <div className="font-medium text-[#241B32] dark:text-[#F4EFFA]">{c.full_name}</div>
+                        <div className="text-[10px] text-[#766B83] dark:text-[#9D8FB5] font-mono">
+                          {c.customer_code} {c.pppoe_username ? `· ${c.pppoe_username}` : ''}
+                        </div>
                       </div>
-                    </div>
-                    <span className="text-[10px] text-sky-600 dark:text-sky-400">Pilih</span>
-                  </button>
-                ))}
-                {(custSearchData?.items || []).length === 0 && (
-                  <div className="py-6 text-center text-slate-500">Tidak ada pelanggan ditemukan.</div>
+                      <span className="text-[10px] font-semibold text-[#7E22CE] dark:text-[#D8B4FE]">Pilih</span>
+                    </button>
+                  ))}
+                {!searchingCustomers && (custSearchData?.items || []).length === 0 && (
+                  <div className="py-6 text-center text-[#766B83] dark:text-[#9D8FB5]">
+                    Tidak ada pelanggan cocok untuk &ldquo;{customerSearch}&rdquo;.
+                  </div>
                 )}
               </div>
               {linkOnu.customer_id && (

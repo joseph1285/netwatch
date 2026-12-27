@@ -1213,6 +1213,320 @@ export async function syncOltOnusNow(oltId: number): Promise<{
   };
 }
 
+export type OnuConfigOperation = 'nonOp' | 'rebootOp' | 'activeOp' | 'noactiveOp' | 'restoreOp';
+
+export interface OnuDetailResult {
+  ok: boolean;
+  fetchedLive: boolean;
+  onuId: string;
+  ponPort: string;
+  macAddress: string;
+  name: string;
+  status: 'online' | 'offline' | 'unknown';
+  statusRaw: string;
+  version: string;
+  chipId: string;
+  portNumber: string;
+  temperatureC: number | null;
+  voltageV: number | null;
+  currentMa: number | null;
+  txPowerDbm: number | null;
+  rxPowerDbm: number | null;
+  error?: string;
+}
+
+const VALID_ONU_ID_RE = /^\d{1,2}\/\d{1,2}\/\d{1,2}:\d{1,4}$/;
+const VALID_PON_PORT_RE = /^\d{1,2}\/\d{1,2}\/\d{1,2}$/;
+
+async function createOltSession(olt: OltDeviceRow): Promise<{
+  baseUrl: string;
+  timeoutMs: number;
+  session: HttpSessionState;
+  error?: string;
+}> {
+  const baseUrl = normalizeOltBaseUrl(olt.host);
+  const timeoutMs = Math.max(3000, Math.min(30000, Number(olt.timeout_ms || 12000)));
+  const username = String(olt.username || '').trim();
+  const password = olt.password_enc ? decryptSecret(olt.password_enc) : '';
+
+  const session: HttpSessionState = {
+    authHeader:
+      (olt.auth_mode === 'basic' || olt.auth_mode === 'auto') && username
+        ? `Basic ${Buffer.from(`${username}:${password}`).toString('base64')}`
+        : null,
+    cookieHeader: null,
+    authUsed:
+      olt.auth_mode === 'none'
+        ? 'none'
+        : olt.auth_mode === 'form'
+          ? 'form'
+          : 'basic',
+  };
+
+  if (olt.auth_mode === 'form' && username) {
+    const loginRes = await attemptFormLogin(baseUrl, username, password, olt.login_path, timeoutMs);
+    if (loginRes.ok && loginRes.cookieHeader) {
+      session.cookieHeader = loginRes.cookieHeader;
+      session.authHeader = null;
+      session.authUsed = 'form';
+    } else {
+      return {
+        baseUrl,
+        timeoutMs,
+        session,
+        error: 'Login form OLT gagal. Periksa username, password, atau path login OLT.',
+      };
+    }
+  }
+
+  return { baseUrl, timeoutMs, session };
+}
+
+function parseJsNamedArray(html: string, varName: string): string[] {
+  const re = new RegExp(`var\\s+${varName}\\s*=\\s*(?:new\\s+Array\\s*\\(|\\[)([\\s\\S]*?)(?:\\)\\s*;|\\])`, 'i');
+  const m = html.match(re);
+  if (!m) return [];
+  return tokenizeJsValues(m[1]);
+}
+
+export async function fetchOnuDetailFromOlt(
+  olt: OltDeviceRow,
+  ponPort: string,
+  onuId: string
+): Promise<OnuDetailResult> {
+  const empty: OnuDetailResult = {
+    ok: false,
+    fetchedLive: false,
+    onuId,
+    ponPort,
+    macAddress: '',
+    name: '',
+    status: 'unknown',
+    statusRaw: '',
+    version: '',
+    chipId: '',
+    portNumber: '',
+    temperatureC: null,
+    voltageV: null,
+    currentMa: null,
+    txPowerDbm: null,
+    rxPowerDbm: null,
+  };
+
+  if (!VALID_ONU_ID_RE.test(onuId) || !VALID_PON_PORT_RE.test(ponPort)) {
+    return { ...empty, error: 'Format ONU ID atau PON port tidak valid' };
+  }
+
+  try {
+    const { baseUrl, timeoutMs, session, error } = await createOltSession(olt);
+    if (error) return { ...empty, error };
+
+    const username = String(olt.username || '').trim();
+    const password = olt.password_enc ? decryptSecret(olt.password_enc) : '';
+    const url = `${baseUrl}/onuConfig.asp?onuno=${encodeURIComponent(onuId)}&oltponno=${encodeURIComponent(ponPort)}`;
+    let page = await fetchOltPage(url, session, timeoutMs);
+
+    if (
+      olt.auth_mode === 'auto' &&
+      session.authUsed !== 'form' &&
+      (page.status === 401 || page.status === 403 || looksLikeLoginPage(page.text)) &&
+      username
+    ) {
+      const loginRes = await attemptFormLogin(baseUrl, username, password, olt.login_path, timeoutMs);
+      if (loginRes.ok && loginRes.cookieHeader) {
+        session.cookieHeader = loginRes.cookieHeader;
+        session.authHeader = null;
+        session.authUsed = 'form';
+        page = await fetchOltPage(url, session, timeoutMs);
+      }
+    }
+
+    if (page.status < 200 || page.status >= 300) {
+      return { ...empty, error: `OLT merespons HTTP ${page.status}` };
+    }
+    if (looksLikeLoginPage(page.text)) {
+      return { ...empty, error: 'Autentikasi OLT gagal saat membuka detail ONU' };
+    }
+
+    const onuinfo = parseJsNamedArray(page.text, 'onuinfo');
+    const opm = parseJsNamedArray(page.text, 'onuOpmInfo');
+    if (onuinfo.length < 4 && opm.length < 6) {
+      return { ...empty, error: 'Format halaman detail ONU tidak dikenali' };
+    }
+
+    const statusRaw = String(onuinfo[3] || '').trim();
+    return {
+      ok: true,
+      fetchedLive: true,
+      onuId,
+      ponPort,
+      macAddress: normalizeMacAddress(onuinfo[2] || ''),
+      name: String(onuinfo[1] || '').trim().slice(0, 120),
+      status: normalizeStatusValue(statusRaw),
+      statusRaw: statusRaw.slice(0, 40),
+      version: String(onuinfo[4] || '').trim().slice(0, 40),
+      chipId: String(onuinfo[5] || '').trim().slice(0, 40),
+      portNumber: String(onuinfo[6] || '').trim().slice(0, 20),
+      temperatureC: opm.length >= 2 ? parseOptionalNumber(opm[1]) : null,
+      voltageV: opm.length >= 3 ? parseOptionalNumber(opm[2]) : null,
+      currentMa: opm.length >= 4 ? parseOptionalNumber(opm[3]) : null,
+      txPowerDbm: opm.length >= 5 ? parseOptionalNumber(opm[4]) : null,
+      rxPowerDbm: opm.length >= 6 ? parseOptionalNumber(opm[5]) : null,
+    };
+  } catch (err) {
+    return { ...empty, error: err instanceof Error ? err.message : 'Gagal membaca detail ONU dari OLT' };
+  }
+}
+
+export async function applyOnuConfigToOlt(
+  olt: OltDeviceRow,
+  onuId: string,
+  onuName: string,
+  operation: OnuConfigOperation
+): Promise<{ ok: boolean; httpStatus: number; message: string }> {
+  if (!VALID_ONU_ID_RE.test(onuId)) {
+    return { ok: false, httpStatus: 0, message: 'Format ONU ID tidak valid' };
+  }
+  const cleanName = String(onuName || '').trim().slice(0, 30);
+  if (!cleanName) {
+    return { ok: false, httpStatus: 0, message: 'Nama ONU tidak boleh kosong' };
+  }
+  if (/[^a-zA-Z0-9 _.\-()/@#:]/.test(cleanName)) {
+    return { ok: false, httpStatus: 0, message: 'Nama ONU mengandung karakter yang tidak diizinkan oleh OLT' };
+  }
+  const allowedOps: OnuConfigOperation[] = ['nonOp', 'rebootOp', 'activeOp', 'noactiveOp', 'restoreOp'];
+  if (!allowedOps.includes(operation)) {
+    return { ok: false, httpStatus: 0, message: 'Operasi ONU tidak valid' };
+  }
+
+  const { baseUrl, timeoutMs, session, error } = await createOltSession(olt);
+  if (error) return { ok: false, httpStatus: 0, message: error };
+
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/x-www-form-urlencoded',
+    Referer: `${baseUrl}/onuConfig.asp?onuno=${encodeURIComponent(onuId)}&oltponno=${encodeURIComponent(onuId.split(':')[0])}`,
+  };
+  if (session.authHeader) headers.Authorization = session.authHeader;
+  if (session.cookieHeader) headers.Cookie = session.cookieHeader;
+
+  const body = new URLSearchParams({
+    onuId,
+    onuName: cleanName,
+    onuOperation: operation,
+  }).toString();
+
+  const resp = await fetch(`${baseUrl}/goform/setOnu`, {
+    method: 'POST',
+    headers,
+    body,
+    redirect: 'manual',
+    signal: AbortSignal.timeout(Math.min(15000, timeoutMs)),
+  });
+
+  if (resp.status === 401 || resp.status === 403) {
+    return { ok: false, httpStatus: resp.status, message: `Autentikasi OLT ditolak (HTTP ${resp.status})` };
+  }
+  if (resp.status >= 400) {
+    return { ok: false, httpStatus: resp.status, message: `OLT menolak perintah (HTTP ${resp.status})` };
+  }
+
+  const opLabel: Record<OnuConfigOperation, string> = {
+    nonOp: 'Nama ONU diperbarui',
+    rebootOp: 'Perintah Reboot dikirim',
+    activeOp: 'Perintah Enable dikirim',
+    noactiveOp: 'Perintah Disable dikirim',
+    restoreOp: 'Perintah Restore dikirim',
+  };
+  return {
+    ok: true,
+    httpStatus: resp.status,
+    message: `${opLabel[operation]} untuk ONU ${onuId}.`,
+  };
+}
+
+function normalizeMatchKey(raw: string): string {
+  return String(raw || '')
+    .toLowerCase()
+    .replace(/[^a-z0-9]/g, '');
+}
+
+export async function autoLinkOltOnusToCustomers(): Promise<{
+  ok: boolean;
+  linkedCount: number;
+  remainingUnlinked: number;
+}> {
+  const customers = await db.query<{ id: number; full_name: string }>(
+    `SELECT id, full_name FROM customers WHERE COALESCE(is_deleted, 0) = 0`
+  );
+  const byExactName = new Map<string, number>();
+  const byNormName = new Map<string, number | 'ambiguous'>();
+  for (const c of customers) {
+    const exact = String(c.full_name || '').trim().toLowerCase();
+    if (exact && !byExactName.has(exact)) byExactName.set(exact, c.id);
+    const norm = normalizeMatchKey(exact);
+    if (norm.length >= 4) {
+      byNormName.set(norm, byNormName.has(norm) ? 'ambiguous' : c.id);
+    }
+  }
+
+  const byMac = new Map<string, number>();
+  const byPppoe = new Map<string, number>();
+  const services = await db.query<{ customer_id: number; pppoe_username: string; mac_address: string }>(
+    `SELECT customer_id, COALESCE(pppoe_username, '') as pppoe_username, COALESCE(mac_address, '') as mac_address
+     FROM customer_services WHERE customer_id IS NOT NULL`
+  );
+  for (const s of services) {
+    const pp = String(s.pppoe_username || '').trim().toLowerCase();
+    if (pp) byPppoe.set(pp, s.customer_id);
+    const mac = normalizeMacAddress(s.mac_address);
+    if (mac) byMac.set(mac, s.customer_id);
+  }
+  const genieRows = await db.query<{ mac_address: string; customer_id: number }>(
+    `SELECT mac_address, customer_id FROM genieacs_devices WHERE customer_id IS NOT NULL AND mac_address != ''`
+  );
+  for (const g of genieRows) {
+    const mac = normalizeMacAddress(g.mac_address);
+    if (mac) byMac.set(mac, g.customer_id);
+  }
+
+  const unlinked = await db.query<{ id: number; name: string; mac_address: string }>(
+    `SELECT id, name, mac_address FROM olt_onus WHERE customer_id IS NULL`
+  );
+
+  let linkedCount = 0;
+  for (const onu of unlinked) {
+    const macKey = normalizeMacAddress(onu.mac_address);
+    const exactName = String(onu.name || '').trim().toLowerCase();
+    const normName = normalizeMatchKey(exactName);
+
+    let matchedId: number | undefined;
+    if (macKey && byMac.has(macKey)) {
+      matchedId = byMac.get(macKey);
+    } else if (exactName && byPppoe.has(exactName)) {
+      matchedId = byPppoe.get(exactName);
+    } else if (exactName && byExactName.has(exactName)) {
+      matchedId = byExactName.get(exactName);
+    } else if (normName.length >= 4) {
+      const candidate = byNormName.get(normName);
+      if (typeof candidate === 'number') matchedId = candidate;
+    }
+
+    if (matchedId) {
+      await db.run('UPDATE olt_onus SET customer_id = $1, updated_at = CURRENT_TIMESTAMP WHERE id = $2', [
+        matchedId,
+        onu.id,
+      ]);
+      linkedCount += 1;
+    }
+  }
+
+  return {
+    ok: true,
+    linkedCount,
+    remainingUnlinked: Math.max(0, unlinked.length - linkedCount),
+  };
+}
+
 export async function runOltAutoSyncTick(): Promise<void> {
   if (oltSyncInFlight) return;
   oltSyncInFlight = true;

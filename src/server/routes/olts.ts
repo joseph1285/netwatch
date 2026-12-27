@@ -3,6 +3,10 @@ import { db } from '../db/index.ts';
 import { encryptSecret } from '../crypto.ts';
 import { requireAuth, requirePermission, writeAuditLog, type AuthenticatedRequest } from '../middleware/auth.ts';
 import {
+  applyOnuConfigToOlt,
+  autoLinkOltOnusToCustomers,
+  classifyRxSignal,
+  fetchOnuDetailFromOlt,
   normalizeOltBaseUrl,
   parsePonPortList,
   sanitizeOltPath,
@@ -10,6 +14,7 @@ import {
   testOltConnection,
   type OltAuthMode,
   type OltDeviceRow,
+  type OnuConfigOperation,
 } from '../billing/oltClient.ts';
 
 const router = Router();
@@ -368,6 +373,182 @@ router.get('/billing/olts/onus', requirePermission('customers:read'), async (req
       too_strong: Number(summaryRow?.too_strong || 0),
     },
   });
+});
+
+router.post('/billing/olts/auto-link-customers', requirePermission('customers:write'), async (req: AuthenticatedRequest, res) => {
+  const result = await autoLinkOltOnusToCustomers();
+  await writeAuditLog(
+    req,
+    'AUTO_LINK_OLT_ONUS',
+    'olt_onu',
+    'batch',
+    `Auto-kaitkan ${result.linkedCount} ONU ke daftar pelanggan (sisa belum tertaut: ${result.remainingUnlinked})`
+  );
+  res.json(result);
+});
+
+router.get('/billing/olts/onus/:id/detail', requirePermission('customers:read'), async (req, res) => {
+  const id = Number(req.params.id);
+  const onu = await db.queryOne<{
+    id: number;
+    olt_id: number;
+    pon_port: string;
+    onu_id: string;
+    name: string;
+    mac_address: string;
+    status: string;
+    status_raw: string;
+    version: string;
+    chip_id: string;
+    port_number: string;
+    distance_m: number | null;
+    temperature_c: number | null;
+    tx_power_dbm: number | null;
+    rx_power_dbm: number | null;
+    customer_id: number | null;
+    customer_name: string | null;
+    customer_code: string | null;
+  }>(
+    `SELECT o.*, c.full_name as customer_name, c.customer_code
+     FROM olt_onus o
+     LEFT JOIN customers c ON c.id = o.customer_id
+     WHERE o.id = $1`,
+    [id]
+  );
+  if (!onu) {
+    res.status(404).json({ error: 'ONU tidak ditemukan' });
+    return;
+  }
+  const olt = await db.queryOne<OltDeviceRow>('SELECT * FROM olt_devices WHERE id = $1', [onu.olt_id]);
+  if (!olt) {
+    res.status(404).json({ error: 'Perangkat OLT tidak ditemukan' });
+    return;
+  }
+
+  const live = await fetchOnuDetailFromOlt(olt, onu.pon_port, onu.onu_id);
+  if (live.ok && live.fetchedLive) {
+    const thresholds = {
+      rx_low_threshold: Number(olt.rx_low_threshold ?? -24),
+      rx_too_low_threshold: Number(olt.rx_too_low_threshold ?? -26),
+      rx_too_strong_threshold: Number(olt.rx_too_strong_threshold ?? -8),
+    };
+    const quality = classifyRxSignal(live.status, live.rxPowerDbm, thresholds);
+    await db.run(
+      `UPDATE olt_onus SET
+         name = CASE WHEN $1 != '' THEN $1 ELSE name END,
+         mac_address = CASE WHEN $2 != '' THEN $2 ELSE mac_address END,
+         status = $3,
+         status_raw = $4,
+         temperature_c = COALESCE($5, temperature_c),
+         tx_power_dbm = COALESCE($6, tx_power_dbm),
+         rx_power_dbm = $7,
+         signal_quality = $8,
+         updated_at = CURRENT_TIMESTAMP
+       WHERE id = $9`,
+      [
+        live.name,
+        live.macAddress,
+        live.status,
+        live.statusRaw,
+        live.temperatureC,
+        live.txPowerDbm,
+        live.rxPowerDbm,
+        quality,
+        id,
+      ]
+    );
+    res.json({
+      id: onu.id,
+      oltId: onu.olt_id,
+      oltName: olt.name,
+      onuId: onu.onu_id,
+      ponPort: onu.pon_port,
+      fetchedLive: true,
+      macAddress: live.macAddress || onu.mac_address,
+      name: live.name || onu.name,
+      status: live.status,
+      statusRaw: live.statusRaw || onu.status_raw,
+      distanceM: onu.distance_m,
+      temperatureC: live.temperatureC ?? onu.temperature_c,
+      voltageV: live.voltageV,
+      currentMa: live.currentMa,
+      txPowerDbm: live.txPowerDbm ?? onu.tx_power_dbm,
+      rxPowerDbm: live.rxPowerDbm,
+      customerId: onu.customer_id,
+      customerName: onu.customer_name,
+      customerCode: onu.customer_code,
+      signalQuality: quality,
+    });
+    return;
+  }
+
+  res.json({
+    id: onu.id,
+    oltId: onu.olt_id,
+    oltName: olt.name,
+    onuId: onu.onu_id,
+    ponPort: onu.pon_port,
+    fetchedLive: false,
+    error: live.error || 'Tidak dapat menghubungi OLT secara langsung, menampilkan data cache.',
+    macAddress: onu.mac_address,
+    name: onu.name,
+    status: onu.status,
+    statusRaw: onu.status_raw,
+    distanceM: onu.distance_m,
+    temperatureC: onu.temperature_c,
+    voltageV: null,
+    currentMa: null,
+    txPowerDbm: onu.tx_power_dbm,
+    rxPowerDbm: onu.rx_power_dbm,
+    customerId: onu.customer_id,
+    customerName: onu.customer_name,
+    customerCode: onu.customer_code,
+    signalQuality: classifyRxSignal(onu.status, onu.rx_power_dbm, {
+      rx_low_threshold: Number(olt.rx_low_threshold ?? -24),
+      rx_too_low_threshold: Number(olt.rx_too_low_threshold ?? -26),
+      rx_too_strong_threshold: Number(olt.rx_too_strong_threshold ?? -8),
+    }),
+  });
+});
+
+router.post('/billing/olts/onus/:id/config', requirePermission('customers:write'), async (req: AuthenticatedRequest, res) => {
+  const id = Number(req.params.id);
+  const onu = await db.queryOne<{ id: number; olt_id: number; onu_id: string; name: string }>(
+    'SELECT id, olt_id, onu_id, name FROM olt_onus WHERE id = $1',
+    [id]
+  );
+  if (!onu) {
+    res.status(404).json({ error: 'ONU tidak ditemukan' });
+    return;
+  }
+  const olt = await db.queryOne<OltDeviceRow>('SELECT * FROM olt_devices WHERE id = $1', [onu.olt_id]);
+  if (!olt) {
+    res.status(404).json({ error: 'Perangkat OLT tidak ditemukan' });
+    return;
+  }
+
+  const nextName = String(req.body?.name ?? onu.name).trim();
+  const rawOp = String(req.body?.operation || 'nonOp').trim() as OnuConfigOperation;
+  const result = await applyOnuConfigToOlt(olt, onu.onu_id, nextName, rawOp);
+  if (!result.ok) {
+    res.status(400).json({ error: result.message });
+    return;
+  }
+
+  if (nextName && nextName !== onu.name) {
+    await db.run('UPDATE olt_onus SET name = $1, updated_at = CURRENT_TIMESTAMP WHERE id = $2', [
+      nextName.slice(0, 120),
+      id,
+    ]);
+  }
+  await writeAuditLog(
+    req,
+    'CONFIG_OLT_ONU',
+    'olt_onu',
+    id,
+    `Konfigurasi ONU ${onu.onu_id}: nama="${nextName}", operasi="${rawOp}"`
+  );
+  res.json(result);
 });
 
 router.post('/billing/olts/onus/:id/link-customer', requirePermission('customers:write'), async (req: AuthenticatedRequest, res) => {
