@@ -139,10 +139,6 @@ const KHALIFA_BILLING_MENUS: BillingMenuItem[] = [
       { id: 'billing-packages', label: 'Manajemen Paket', icon: Package },
       { id: 'billing-fiber-odc', label: 'ODC & ODP Fiber', icon: Network },
       { id: 'billing-fiber-map', label: 'Peta Jaringan Satelit', icon: MapPin },
-      { id: 'billing-genieacs', label: 'GenieACS / ONT', icon: Wifi },
-      { id: 'billing-olt', label: 'OLT / PON Monitor', icon: Radio },
-      { id: 'billing-ont-gateway', label: 'Remote ONT Gateway', icon: Globe },
-      { id: 'billing-issue-reports', label: 'Laporan Gangguan', icon: AlertCircle },
     ],
   },
   {
@@ -214,19 +210,33 @@ const KHALIFA_BILLING_MENUS: BillingMenuItem[] = [
   },
 ];
 
-const NOC_NAV_ITEMS: Array<{
-  id: NavSection;
-  label: string;
-  icon: React.ComponentType<{ className?: string }>;
-}> = [
-  { id: 'dashboard', label: 'Network Overview', icon: Activity },
-  { id: 'devices', label: 'Monitoring Perangkat', icon: Server },
-  { id: 'pppoe', label: 'Monitor PPPoE', icon: Users },
-  { id: 'latency', label: 'Latensi DNS & Sosmed', icon: Globe },
-  { id: 'topology', label: 'Topologi Jaringan', icon: Network },
-  { id: 'alerts', label: 'Alert & Aturan', icon: Bell },
-  { id: 'admin', label: 'Admin NOC & Audit', icon: Shield },
+const NOC_MENU_ITEMS: BillingMenuItem[] = [
+  { key: 'noc-dashboard', id: 'dashboard', label: 'Network Overview', icon: Activity },
+  {
+    key: 'monitoring-jaringan',
+    label: 'Monitoring Jaringan',
+    icon: Server,
+    children: [
+      { id: 'devices', label: 'Monitoring Perangkat', icon: Server },
+      { id: 'pppoe', label: 'Monitor PPPoE', icon: Users },
+      { id: 'latency', label: 'Latensi DNS & Sosmed', icon: Globe },
+      { id: 'topology', label: 'Topologi Jaringan', icon: Network },
+      { id: 'alerts', label: 'Alert & Aturan', icon: Bell },
+      { id: 'admin', label: 'Admin NOC & Audit', icon: Shield },
+    ],
+  },
+  { key: 'noc-genieacs', id: 'billing-genieacs', label: 'GenieACS / ONT', icon: Wifi },
+  { key: 'noc-olt', id: 'billing-olt', label: 'OLT / PON Monitor', icon: Radio },
+  { key: 'noc-ont-gateway', id: 'billing-ont-gateway', label: 'Remote ONT Gateway', icon: Globe },
+  { key: 'noc-issue-reports', id: 'billing-issue-reports', label: 'Laporan Gangguan', icon: AlertCircle },
 ];
+
+const NOC_MOVED_BILLING_ROUTES = new Set<NavSection>([
+  'billing-genieacs',
+  'billing-olt',
+  'billing-ont-gateway',
+  'billing-issue-reports',
+]);
 
 const NAV_BREADCRUMBS: Record<NavSection, { group: string; label: string }> = {
   'billing-dashboard-utama': { group: 'Billing & ISP', label: 'Ringkasan Billing' },
@@ -237,10 +247,10 @@ const NAV_BREADCRUMBS: Record<NavSection, { group: string; label: string }> = {
   'billing-packages': { group: 'Pelanggan & Paket', label: 'Manajemen Paket' },
   'billing-fiber-odc': { group: 'Pelanggan & Paket', label: 'ODC & ODP Fiber' },
   'billing-fiber-map': { group: 'Pelanggan & Paket', label: 'Peta Jaringan Satelit' },
-  'billing-genieacs': { group: 'Pelanggan & Paket', label: 'GenieACS / ONT' },
-  'billing-olt': { group: 'Pelanggan & Paket', label: 'OLT / PON Monitor' },
-  'billing-ont-gateway': { group: 'Pelanggan & Paket', label: 'Remote ONT Gateway' },
-  'billing-issue-reports': { group: 'Pelanggan & Paket', label: 'Laporan Gangguan' },
+  'billing-genieacs': { group: 'Monitoring NOC', label: 'GenieACS / ONT' },
+  'billing-olt': { group: 'Monitoring NOC', label: 'OLT / PON Monitor' },
+  'billing-ont-gateway': { group: 'Monitoring NOC', label: 'Remote ONT Gateway' },
+  'billing-issue-reports': { group: 'Monitoring NOC', label: 'Laporan Gangguan' },
   'billing-invoices': { group: 'Billing & ISP', label: 'Invoice' },
   'billing-payments': { group: 'Pembayaran & Keuangan', label: 'Pembayaran' },
   'billing-finance': { group: 'Pembayaran & Keuangan', label: 'Keuangan & Laporan' },
@@ -297,6 +307,7 @@ function NetWatchWorkspace() {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [openGroups, setOpenGroups] = useState<Record<string, boolean>>({
     noc: true,
+    'monitoring-jaringan': false,
     billingRoot: true,
     'pelanggan-paket': false,
     'pembayaran-keuangan': false,
@@ -316,7 +327,7 @@ function NetWatchWorkspace() {
   }
 
   const isSuperAdmin = user.roles.includes('super_admin');
-  const isBillingRoute = activeNav.startsWith('billing-');
+  const isBillingRoute = activeNav.startsWith('billing-') && !NOC_MOVED_BILLING_ROUTES.has(activeNav);
 
   const handleLogout = async () => {
     try {
@@ -335,7 +346,7 @@ function NetWatchWorkspace() {
 
   const selectRoute = (nav: NavSection) => {
     setActiveNav(nav);
-    if (nav.startsWith('billing-')) {
+    if (nav.startsWith('billing-') && !NOC_MOVED_BILLING_ROUTES.has(nav)) {
       setOpenGroups((prev) => ({ ...prev, billingRoot: true }));
     }
     setMobileMenuOpen(false);
@@ -366,37 +377,121 @@ function NetWatchWorkspace() {
         </div>
       )}
 
-      {NOC_NAV_ITEMS.map((item) => {
+      {NOC_MENU_ITEMS.map((item) => {
         const Icon = item.icon;
-        const active = activeNav === item.id;
-        return (
-          <button
-            key={item.id}
-            type="button"
-            title={item.label}
-            onClick={() => selectRoute(item.id)}
-            className={`w-full flex items-center ${
-              collapsed ? 'justify-center px-2' : 'justify-between px-3'
-            } py-2 rounded-xl text-[13px] font-medium transition-colors cursor-pointer ${
-              active
-                ? 'bg-[#F3E8FF] dark:bg-[#9333EA]/20 text-[#7E22CE] dark:text-[#E9D5FF]'
-                : 'text-[#766B83] dark:text-[#B5A8C9] hover:bg-[#F7F5FA] dark:hover:bg-[#241B38] hover:text-[#241B32] dark:hover:text-white'
-            }`}
-          >
-            <span className="flex items-center gap-2.5 min-w-0">
-              <Icon
-                className={`h-4 w-4 shrink-0 ${
-                  active ? 'text-[#9333EA] dark:text-[#C084FC]' : 'text-[#766B83] dark:text-[#9D8FB5]'
-                }`}
-              />
-              {!collapsed && <span className="truncate">{item.label}</span>}
-            </span>
-            {!collapsed && item.id === 'alerts' && activeAlerts.length > 0 && (
-              <span className="font-mono tabular-nums text-[11px] font-semibold px-1.5 py-0.5 rounded-full bg-rose-100 text-[#DC2626] dark:bg-rose-500/20 dark:text-rose-300">
-                {activeAlerts.length}
+        const hasChildren = Boolean(item.children?.length);
+
+        if (!hasChildren && item.id) {
+          const active = activeNav === item.id;
+          return (
+            <button
+              key={item.key}
+              type="button"
+              title={item.label}
+              onClick={() => selectRoute(item.id!)}
+              className={`w-full flex items-center ${
+                collapsed ? 'justify-center px-2' : 'justify-between px-3'
+              } py-2 rounded-xl text-[13px] font-medium transition-colors cursor-pointer ${
+                active
+                  ? 'bg-[#F3E8FF] dark:bg-[#9333EA]/20 text-[#7E22CE] dark:text-[#E9D5FF]'
+                  : 'text-[#766B83] dark:text-[#B5A8C9] hover:bg-[#F7F5FA] dark:hover:bg-[#241B38] hover:text-[#241B32] dark:hover:text-white'
+              }`}
+            >
+              <span className="flex items-center gap-2.5 min-w-0">
+                <Icon
+                  className={`h-4 w-4 shrink-0 ${
+                    active ? 'text-[#9333EA] dark:text-[#C084FC]' : 'text-[#766B83] dark:text-[#9D8FB5]'
+                  }`}
+                />
+                {!collapsed && <span className="truncate">{item.label}</span>}
               </span>
+            </button>
+          );
+        }
+
+        const childActive = Boolean(item.children?.some((c) => c.id === activeNav));
+        const isOpen = openGroups[item.key] || childActive;
+        const showGroupAlertBadge = item.key === 'monitoring-jaringan' && activeAlerts.length > 0 && !isOpen;
+
+        return (
+          <div key={item.key} className="space-y-0.5">
+            <button
+              type="button"
+              title={item.label}
+              onClick={() => {
+                if (collapsed) {
+                  selectRoute(item.children?.[0]?.id || 'devices');
+                } else {
+                  toggleGroup(item.key);
+                }
+              }}
+              className={`w-full flex items-center ${
+                collapsed ? 'justify-center px-2' : 'justify-between px-3'
+              } py-2 rounded-xl text-[13px] font-medium transition-colors cursor-pointer ${
+                childActive
+                  ? 'bg-[#F3E8FF]/60 dark:bg-[#9333EA]/10 text-[#7E22CE] dark:text-[#E9D5FF]'
+                  : 'text-[#766B83] dark:text-[#B5A8C9] hover:bg-[#F7F5FA] dark:hover:bg-[#241B38] hover:text-[#241B32] dark:hover:text-white'
+              }`}
+            >
+              <span className="flex items-center gap-2.5 min-w-0">
+                <Icon
+                  className={`h-4 w-4 shrink-0 ${
+                    childActive ? 'text-[#9333EA] dark:text-[#C084FC]' : 'text-[#766B83] dark:text-[#9D8FB5]'
+                  }`}
+                />
+                {!collapsed && <span className="truncate">{item.label}</span>}
+              </span>
+              {!collapsed && (
+                <span className="flex items-center gap-1.5 shrink-0">
+                  {showGroupAlertBadge && (
+                    <span className="font-mono tabular-nums text-[10px] font-semibold px-1.5 py-0.5 rounded-full bg-rose-100 text-[#DC2626] dark:bg-rose-500/20 dark:text-rose-300">
+                      {activeAlerts.length}
+                    </span>
+                  )}
+                  {isOpen ? (
+                    <ChevronDown className="h-3.5 w-3.5 text-[#766B83]" />
+                  ) : (
+                    <ChevronRight className="h-3.5 w-3.5 text-[#766B83]" />
+                  )}
+                </span>
+              )}
+            </button>
+
+            {!collapsed && isOpen && item.children && (
+              <div className="ml-4 pl-2.5 border-l border-[#E9E2F0] dark:border-[#2B223D] space-y-0.5 py-0.5">
+                {item.children.map((sub) => {
+                  const SubIcon = sub.icon;
+                  const subActive = activeNav === sub.id;
+                  return (
+                    <button
+                      key={sub.id}
+                      type="button"
+                      onClick={() => selectRoute(sub.id)}
+                      className={`w-full flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-xl text-xs font-medium transition-colors cursor-pointer ${
+                        subActive
+                          ? 'bg-[#F3E8FF] dark:bg-[#9333EA]/20 text-[#7E22CE] dark:text-[#E9D5FF]'
+                          : 'text-[#766B83] dark:text-[#B5A8C9] hover:bg-[#F7F5FA] dark:hover:bg-[#241B38] hover:text-[#241B32] dark:hover:text-white'
+                      }`}
+                    >
+                      <span className="flex items-center gap-2 min-w-0">
+                        <SubIcon
+                          className={`h-3.5 w-3.5 shrink-0 ${
+                            subActive ? 'text-[#9333EA] dark:text-[#C084FC]' : ''
+                          }`}
+                        />
+                        <span className="truncate">{sub.label}</span>
+                      </span>
+                      {sub.id === 'alerts' && activeAlerts.length > 0 && (
+                        <span className="font-mono tabular-nums text-[10px] font-semibold px-1.5 py-0.5 rounded-full bg-rose-100 text-[#DC2626] dark:bg-rose-500/20 dark:text-rose-300 shrink-0">
+                          {activeAlerts.length}
+                        </span>
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
             )}
-          </button>
+          </div>
         );
       })}
 
