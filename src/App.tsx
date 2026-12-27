@@ -528,11 +528,11 @@ function NetWatchWorkspace() {
     <div className="min-h-screen flex bg-[#F7F5FA] dark:bg-[#100C18] text-[#241B32] dark:text-[#F4EFFA]">
       {/* Desktop Soft Sidebar */}
       <aside
-        className={`hidden lg:flex lg:flex-col shrink-0 bg-white dark:bg-[#181226] border-r border-[#E9E2F0] dark:border-[#2B223D] transition-all duration-200 ${
+        className={`hidden lg:flex lg:flex-col lg:sticky lg:top-0 lg:h-screen shrink-0 bg-white dark:bg-[#181226] border-r border-[#E9E2F0] dark:border-[#2B223D] transition-all duration-200 ${
           sidebarCollapsed ? 'lg:w-[76px]' : 'lg:w-64'
         }`}
       >
-        <div className="h-14 px-3.5 flex items-center justify-between border-b border-[#E9E2F0] dark:border-[#2B223D]">
+        <div className="h-14 px-3.5 shrink-0 flex items-center justify-between border-b border-[#E9E2F0] dark:border-[#2B223D]">
           {isBillingRoute ? (
             <KhalifaLogo
               collapsed={sidebarCollapsed}
