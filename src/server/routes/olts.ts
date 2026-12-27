@@ -32,8 +32,8 @@ function serializeOlt(row: OltDeviceRow) {
     auto_sync_enabled: Boolean(row.auto_sync_enabled ?? 1),
     sync_interval_minutes: Number(row.sync_interval_minutes || 5),
     timeout_ms: Number(row.timeout_ms || 12000),
-    rx_low_threshold: Number(row.rx_low_threshold ?? -25),
-    rx_too_low_threshold: Number(row.rx_too_low_threshold ?? -27),
+    rx_low_threshold: Number(row.rx_low_threshold ?? -24),
+    rx_too_low_threshold: Number(row.rx_too_low_threshold ?? -26),
     rx_too_strong_threshold: Number(row.rx_too_strong_threshold ?? -8),
     last_sync_at: row.last_sync_at || null,
     last_sync_status: row.last_sync_status || 'untested',
@@ -84,8 +84,8 @@ router.post('/billing/olts', requirePermission('settings:manage'), async (req: A
   const autoSync = b.auto_sync_enabled === false || b.auto_sync_enabled === 0 ? 0 : 1;
   const syncInterval = Math.max(1, Math.min(120, Number(b.sync_interval_minutes || 5)));
   const timeoutMs = Math.max(3000, Math.min(30000, Number(b.timeout_ms || 12000)));
-  const rxLow = Number.isFinite(Number(b.rx_low_threshold)) ? Number(b.rx_low_threshold) : -25;
-  const rxTooLow = Number.isFinite(Number(b.rx_too_low_threshold)) ? Number(b.rx_too_low_threshold) : -27;
+  const rxLow = Number.isFinite(Number(b.rx_low_threshold)) ? Number(b.rx_low_threshold) : -24;
+  const rxTooLow = Number.isFinite(Number(b.rx_too_low_threshold)) ? Number(b.rx_too_low_threshold) : -26;
   const rxTooStrong = Number.isFinite(Number(b.rx_too_strong_threshold)) ? Number(b.rx_too_strong_threshold) : -8;
 
   const ins = await db.run(
@@ -286,9 +286,9 @@ router.get('/billing/olts/onus', requirePermission('customers:read'), async (req
     conditions.push(`o.pon_port = $${params.length}`);
   }
   if (status === 'up' || status === 'online') {
-    conditions.push(`o.status = 'up'`);
+    conditions.push(`o.status IN ('online', 'up')`);
   } else if (status === 'down' || status === 'offline') {
-    conditions.push(`o.status != 'up'`);
+    conditions.push(`o.status NOT IN ('online', 'up')`);
   }
   if (['good', 'low', 'too_low', 'too_strong', 'offline'].includes(signal)) {
     params.push(signal);
@@ -338,8 +338,8 @@ router.get('/billing/olts/onus', requirePermission('customers:read'), async (req
   }>(
     `SELECT
        COUNT(*) as total,
-       SUM(CASE WHEN status = 'up' THEN 1 ELSE 0 END) as online,
-       SUM(CASE WHEN status != 'up' THEN 1 ELSE 0 END) as offline,
+       SUM(CASE WHEN status IN ('online', 'up') THEN 1 ELSE 0 END) as online,
+       SUM(CASE WHEN status NOT IN ('online', 'up') THEN 1 ELSE 0 END) as offline,
        SUM(CASE WHEN signal_quality = 'good' THEN 1 ELSE 0 END) as good,
        SUM(CASE WHEN signal_quality = 'low' THEN 1 ELSE 0 END) as low,
        SUM(CASE WHEN signal_quality = 'too_low' THEN 1 ELSE 0 END) as too_low,

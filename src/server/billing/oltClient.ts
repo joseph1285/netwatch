@@ -39,7 +39,7 @@ export interface ParsedOnuRow {
   onu_id: string;
   name: string;
   mac_address: string;
-  status: 'up' | 'down' | 'unknown';
+  status: 'online' | 'offline' | 'unknown';
   status_raw: string;
   version: string;
   chip_id: string;
@@ -149,11 +149,11 @@ export function classifyRxSignal(
   rxPowerDbm: number | null,
   thresholds: { rx_low_threshold: number; rx_too_low_threshold: number; rx_too_strong_threshold: number }
 ): OltSignalQuality {
-  if (status !== 'up') return 'offline';
+  if (status !== 'online' && status !== 'up') return 'offline';
   if (rxPowerDbm === null || !Number.isFinite(rxPowerDbm)) return 'unknown';
   if (rxPowerDbm > thresholds.rx_too_strong_threshold) return 'too_strong';
-  if (rxPowerDbm <= thresholds.rx_too_low_threshold) return 'too_low';
-  if (rxPowerDbm <= thresholds.rx_low_threshold) return 'low';
+  if (rxPowerDbm < thresholds.rx_too_low_threshold) return 'too_low';
+  if (rxPowerDbm < thresholds.rx_low_threshold) return 'low';
   return 'good';
 }
 
@@ -188,7 +188,7 @@ function stripTagsToText(html: string): string {
 
 function parseOptionalNumber(raw: string | undefined): number | null {
   const s = String(raw || '').trim();
-  if (!s || /^(-+|n\/a|na|null|none|inf|--)$/i.test(s)) return null;
+  if (!s || /^(-+|n\/a|na|null|none|-?inf|--)$/i.test(s)) return null;
   const m = s.match(/-?\d+(?:\.\d+)?/);
   if (!m) return null;
   const n = Number(m[0]);
@@ -223,10 +223,10 @@ export function extractPonPortsFromHtml(html: string): string[] {
   return Array.from(found).sort();
 }
 
-function normalizeStatusValue(statusRaw: string): 'up' | 'down' | 'unknown' {
+function normalizeStatusValue(statusRaw: string): 'online' | 'offline' | 'unknown' {
   const s = String(statusRaw || '').trim().toLowerCase();
   if (!s) return 'unknown';
-  if (s === 'up' || s === 'online' || s === 'active' || s === '1' || s === 'linkup' || s === 'true') return 'up';
+  if (s === 'up' || s === 'online' || s === 'active' || s === '1' || s === 'linkup' || s === 'true') return 'online';
   if (
     s.includes('down') ||
     s.includes('off') ||
@@ -236,7 +236,7 @@ function normalizeStatusValue(statusRaw: string): 'up' | 'down' | 'unknown' {
     s === '0' ||
     s === 'false'
   ) {
-    return 'down';
+    return 'offline';
   }
   return 'unknown';
 }
@@ -268,7 +268,38 @@ function tokenizeJsValues(raw: string): string[] {
   return tokens;
 }
 
-function buildOnuFromSlice(slice: string[], fallbackPonPort: string): ParsedOnuRow | null {
+interface DistanceTransform {
+  mul: number;
+  sub: number;
+}
+
+function extractDistanceTransform(html: string): DistanceTransform | null {
+  // Matches HISFOCUS firmware:
+  // var distance=(ponOnuTable[i*13+12]*1.6393);
+  // distance = (distance>157)?(distance-157):1;
+  const mulMatch = html.match(/ponOnuTable\s*\[\s*i\s*\*\s*\d+\s*\+\s*\d+\s*\]\s*\*\s*([\d.]+)/i);
+  if (!mulMatch) return null;
+  const mul = Number(mulMatch[1]);
+  if (!Number.isFinite(mul) || mul <= 0 || mul > 100) return null;
+  const subMatch = html.match(/distance\s*>\s*[\d.]+\s*\)\s*\?\s*\(\s*distance\s*-\s*([\d.]+)\s*\)/i);
+  const sub = subMatch ? Number(subMatch[1]) : 0;
+  if (!Number.isFinite(sub) || sub < 0 || sub > 10000) return { mul, sub: 0 };
+  return { mul, sub };
+}
+
+function applyDistanceTransform(raw: number | null, transform?: DistanceTransform | null): number | null {
+  if (raw === null || !Number.isFinite(raw)) return null;
+  if (!transform) return raw;
+  const scaled = raw * transform.mul;
+  const adjusted = transform.sub > 0 ? (scaled > transform.sub ? scaled - transform.sub : 1) : scaled;
+  return Math.round(adjusted);
+}
+
+function buildOnuFromSlice(
+  slice: string[],
+  fallbackPonPort: string,
+  distTransform?: DistanceTransform | null
+): ParsedOnuRow | null {
   if (slice.length < 4) return null;
   const onuIdMatch = String(slice[0] || '').trim().match(/^(\d{1,2}\/\d{1,2}\/\d{1,2}):(\d{1,4})$/);
   if (!onuIdMatch) return null;
@@ -295,37 +326,40 @@ function buildOnuFromSlice(slice: string[], fallbackPonPort: string): ParsedOnuR
   const statusRaw = slice[statusIdx] || '';
   const status = normalizeStatusValue(statusRaw);
 
-  // Classic HISFOCUS 11-column order:
-  // [0]=OnuId, [1]=Name, [2]=MacAddress, [3]=Status, [4]=Version, [5]=ChipId, [6]=PortNumber,
-  // [7]=Distance, [8]=Temperature, [9]=TxPower, [10]=RxPower
   const afterStatus = statusIdx + 1;
   const version = (slice[afterStatus] || '').slice(0, 40);
   const chipId = (slice[afterStatus + 1] || '').slice(0, 40);
   const portNumber = (slice[afterStatus + 2] || '').slice(0, 20);
 
-  let distanceIdx = afterStatus + 3;
-  let tempIdx = afterStatus + 4;
-  let txIdx = afterStatus + 5;
-  let rxIdx = afterStatus + 6;
-
-  // If the slice has more than 11 items and trailing items look like numeric optics, inspect tail safely
-  if (slice.length > afterStatus + 7) {
-    const tailLen = slice.length;
-    const candRx = parseOptionalNumber(slice[tailLen - 1]);
-    const candTx = parseOptionalNumber(slice[tailLen - 2]);
-    if (
-      (parseOptionalNumber(slice[rxIdx]) === null || (candRx !== null && candRx < -3 && candRx > -45)) &&
-      candTx !== null &&
-      candTx >= -5 &&
-      candTx <= 12
-    ) {
-      rxIdx = tailLen - 1;
-      txIdx = tailLen - 2;
-      tempIdx = tailLen - 3;
-      distanceIdx = tailLen - 4;
-    }
+  // HISFOCUS 13-element ponOnuTable format:
+  // [0]=OnuId, [1]=Name, [2]=MacAddress, [3]=Status, [4]=Version, [5]=ChipId, [6]=PortNumber,
+  // [7]=Temperature, [8]=Voltage, [9]=BiasCurrent, [10]=TxPower, [11]=RxPower, [12]=RawDistance
+  const remainingCount = slice.length - (afterStatus + 3);
+  if (remainingCount >= 6) {
+    const tempVal = parseOptionalNumber(slice[afterStatus + 3]);
+    const txVal = parseOptionalNumber(slice[afterStatus + 6]);
+    const rxVal = parseOptionalNumber(slice[afterStatus + 7]);
+    const rawDist = parseOptionalNumber(slice[afterStatus + 8]);
+    return {
+      pon_port: ponPort,
+      onu_id: onuId,
+      name,
+      mac_address: mac,
+      status,
+      status_raw: statusRaw.slice(0, 40),
+      version,
+      chip_id: chipId,
+      port_number: portNumber,
+      distance_m: applyDistanceTransform(rawDist, distTransform),
+      temperature_c: tempVal,
+      tx_power_dbm: txVal,
+      rx_power_dbm: rxVal,
+    };
   }
 
+  // Fallback classic 11-column order:
+  // [0]=OnuId, [1]=Name, [2]=MacAddress, [3]=Status, [4]=Version, [5]=ChipId, [6]=PortNumber,
+  // [7]=Distance, [8]=Temperature, [9]=TxPower, [10]=RxPower
   return {
     pon_port: ponPort,
     onu_id: onuId,
@@ -336,10 +370,10 @@ function buildOnuFromSlice(slice: string[], fallbackPonPort: string): ParsedOnuR
     version,
     chip_id: chipId,
     port_number: portNumber,
-    distance_m: parseOptionalNumber(slice[distanceIdx]),
-    temperature_c: parseOptionalNumber(slice[tempIdx]),
-    tx_power_dbm: parseOptionalNumber(slice[txIdx]),
-    rx_power_dbm: parseOptionalNumber(slice[rxIdx]),
+    distance_m: parseOptionalNumber(slice[afterStatus + 3]),
+    temperature_c: parseOptionalNumber(slice[afterStatus + 4]),
+    tx_power_dbm: parseOptionalNumber(slice[afterStatus + 5]),
+    rx_power_dbm: parseOptionalNumber(slice[afterStatus + 6]),
   };
 }
 
@@ -442,6 +476,8 @@ function parseOnusFromScripts(html: string, fallbackPonPort: string): ParsedOnuR
   const combined = scripts.join('\n');
   if (!combined) return [];
 
+  const distTransform = extractDistanceTransform(combined);
+
   // Strategy B: HTML strings embedded inside JS (e.g. document.write("<tr><td>0/1/1:1..."))
   if (/<td\b/i.test(combined)) {
     const unescaped = combined.replace(/\\'/g, "'").replace(/\\"/g, '"').replace(/\\\//g, '/');
@@ -459,7 +495,7 @@ function parseOnusFromScripts(html: string, fallbackPonPort: string): ParsedOnuR
     const seen = new Set<string>();
     for (const chunk of nestedMatches) {
       const tokens = tokenizeJsValues(chunk);
-      const parsed = buildOnuFromSlice(tokens, fallbackPonPort);
+      const parsed = buildOnuFromSlice(tokens, fallbackPonPort, distTransform);
       if (parsed && !seen.has(parsed.onu_id)) {
         seen.add(parsed.onu_id);
         onus.push(parsed);
@@ -468,7 +504,7 @@ function parseOnusFromScripts(html: string, fallbackPonPort: string): ParsedOnuR
     if (onus.length > 0) return onus;
   }
 
-  // Strategy D: Flat JS array (most common HISFOCUS/HiOSO format: new Array('0/1/1:1','Name','mac','Up',...))
+  // Strategy D: Flat JS array (most common HISFOCUS/HiOSO format: ponOnuTable = new Array('0/1/1:1','Name','mac','Up',...))
   const arrayBlocks: string[] = [];
   const newArrayRe = /(?:new\s+Array\s*\(|=\s*\[)([\s\S]*?)(?:\)\s*;|\])/gi;
   let am: RegExpExecArray | null;
@@ -489,7 +525,7 @@ function parseOnusFromScripts(html: string, fallbackPonPort: string): ParsedOnuR
     }
     if (idIndices.length === 0) continue;
 
-    // Infer typical stride between consecutive ONU IDs (e.g. 11 for classic HISFOCUS)
+    // Infer typical stride between consecutive ONU IDs (13 for HISFOCUS 2P1G ponOnuTable, 11 for older variants)
     const diffs: number[] = [];
     for (let k = 1; k < idIndices.length; k++) {
       const d = idIndices[k] - idIndices[k - 1];
@@ -498,15 +534,15 @@ function parseOnusFromScripts(html: string, fallbackPonPort: string): ParsedOnuR
     const avgStride =
       diffs.length > 0
         ? Math.round(diffs.sort((a, b) => a - b)[Math.floor(diffs.length / 2)])
-        : 11;
+        : 13;
 
     const onus: ParsedOnuRow[] = [];
     const seen = new Set<string>();
     for (let k = 0; k < idIndices.length; k++) {
       const start = idIndices[k];
       const next = k + 1 < idIndices.length ? idIndices[k + 1] : Math.min(tokens.length, start + avgStride);
-      const end = Math.min(next, start + Math.max(avgStride, 11));
-      const parsed = buildOnuFromSlice(tokens.slice(start, end), fallbackPonPort);
+      const end = Math.min(next, start + Math.max(avgStride, 13));
+      const parsed = buildOnuFromSlice(tokens.slice(start, end), fallbackPonPort, distTransform);
       if (parsed && !seen.has(parsed.onu_id)) {
         seen.add(parsed.onu_id);
         onus.push(parsed);
@@ -841,7 +877,7 @@ export async function fetchAllPonOnusFromOlt(olt: OltDeviceRow): Promise<{
       }
 
       const parsed = parseHisfocusOnuListHtml(page.text, ponPort);
-      const onlineCount = parsed.onus.filter((o) => o.status === 'up').length;
+      const onlineCount = parsed.onus.filter((o) => o.status === 'online').length;
       const offlineCount = parsed.onus.length - onlineCount;
 
       if (parsed.onus.length > 0) anySuccess = true;
@@ -883,7 +919,7 @@ export async function fetchAllPonOnusFromOlt(olt: OltDeviceRow): Promise<{
 
   const durationMs = Date.now() - startedAt;
   const totalOnus = allOnus.length;
-  const onlineOnus = allOnus.filter((o) => o.status === 'up').length;
+  const onlineOnus = allOnus.filter((o) => o.status === 'online').length;
   const offlineOnus = totalOnus - onlineOnus;
 
   if (anySuccess) {
@@ -956,7 +992,7 @@ export async function testOltConnection(
 
   const res = await fetchAllPonOnusFromOlt(olt);
   const totalOnus = res.allOnus.length;
-  const onlineOnus = res.allOnus.filter((o) => o.status === 'up').length;
+  const onlineOnus = res.allOnus.filter((o) => o.status === 'online').length;
   const offlineOnus = totalOnus - onlineOnus;
 
   await db.run(
@@ -1066,8 +1102,8 @@ export async function syncOltOnusNow(oltId: number): Promise<{
   }
 
   const thresholds = {
-    rx_low_threshold: Number(olt.rx_low_threshold ?? -25),
-    rx_too_low_threshold: Number(olt.rx_too_low_threshold ?? -27),
+    rx_low_threshold: Number(olt.rx_low_threshold ?? -24),
+    rx_too_low_threshold: Number(olt.rx_too_low_threshold ?? -26),
     rx_too_strong_threshold: Number(olt.rx_too_strong_threshold ?? -8),
   };
 
@@ -1106,7 +1142,7 @@ export async function syncOltOnusNow(oltId: number): Promise<{
           rx_power_dbm = excluded.rx_power_dbm,
           signal_quality = excluded.signal_quality,
           customer_id = COALESCE(olt_onus.customer_id, excluded.customer_id),
-          last_seen_at = CASE WHEN excluded.status = 'up' THEN excluded.last_seen_at ELSE olt_onus.last_seen_at END,
+          last_seen_at = CASE WHEN excluded.status = 'online' THEN excluded.last_seen_at ELSE olt_onus.last_seen_at END,
           updated_at = CURRENT_TIMESTAMP`,
         [
           olt.id,
@@ -1125,7 +1161,7 @@ export async function syncOltOnusNow(oltId: number): Promise<{
           onu.rx_power_dbm,
           quality,
           matchedCustId,
-          onu.status === 'up' ? nowIso : null,
+          onu.status === 'online' ? nowIso : null,
         ]
       );
     }
@@ -1145,7 +1181,7 @@ export async function syncOltOnusNow(oltId: number): Promise<{
   });
 
   const stats = await db.queryOne<{ total: number; online: number }>(
-    `SELECT COUNT(*) as total, SUM(CASE WHEN status = 'up' THEN 1 ELSE 0 END) as online
+    `SELECT COUNT(*) as total, SUM(CASE WHEN status = 'online' THEN 1 ELSE 0 END) as online
      FROM olt_onus WHERE olt_id = $1`,
     [olt.id]
   );

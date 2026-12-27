@@ -891,8 +891,8 @@ export function initBillingSqliteTables(sqliteDb: DatabaseSync): void {
       auto_sync_enabled INTEGER NOT NULL DEFAULT 1,
       sync_interval_minutes INTEGER NOT NULL DEFAULT 5,
       timeout_ms INTEGER NOT NULL DEFAULT 12000,
-      rx_low_threshold REAL NOT NULL DEFAULT -25,
-      rx_too_low_threshold REAL NOT NULL DEFAULT -27,
+      rx_low_threshold REAL NOT NULL DEFAULT -24,
+      rx_too_low_threshold REAL NOT NULL DEFAULT -26,
       rx_too_strong_threshold REAL NOT NULL DEFAULT -8,
       last_sync_at TEXT,
       last_sync_status TEXT NOT NULL DEFAULT 'untested',
@@ -943,8 +943,8 @@ export function initBillingSqliteTables(sqliteDb: DatabaseSync): void {
   ensureCol('olt_devices', 'auto_sync_enabled', 'INTEGER NOT NULL DEFAULT 1');
   ensureCol('olt_devices', 'sync_interval_minutes', 'INTEGER NOT NULL DEFAULT 5');
   ensureCol('olt_devices', 'timeout_ms', 'INTEGER NOT NULL DEFAULT 12000');
-  ensureCol('olt_devices', 'rx_low_threshold', 'REAL NOT NULL DEFAULT -25');
-  ensureCol('olt_devices', 'rx_too_low_threshold', 'REAL NOT NULL DEFAULT -27');
+  ensureCol('olt_devices', 'rx_low_threshold', 'REAL NOT NULL DEFAULT -24');
+  ensureCol('olt_devices', 'rx_too_low_threshold', 'REAL NOT NULL DEFAULT -26');
   ensureCol('olt_devices', 'rx_too_strong_threshold', 'REAL NOT NULL DEFAULT -8');
   ensureCol('olt_devices', 'last_sync_at', 'TEXT');
   ensureCol('olt_devices', 'last_sync_status', "TEXT NOT NULL DEFAULT 'untested'");
@@ -986,7 +986,73 @@ export function initBillingSqliteTables(sqliteDb: DatabaseSync): void {
     // Ignore legacy backfill failures
   }
 
+  // If an older olt_onus table has legacy CHECK constraints or missing UNIQUE(olt_id, onu_id), recreate cleanly
+  try {
+    const tableSqlRow = sqliteDb
+      .prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'olt_onus'")
+      .get() as { sql?: string } | undefined;
+    const tableSql = String(tableSqlRow?.sql || '');
+    const hasLegacyCheck = /\bCHECK\s*\(/i.test(tableSql);
+    const hasUniqueOltOnu = /UNIQUE\s*\(\s*olt_id\s*,\s*onu_id\s*\)/i.test(tableSql);
+    if (tableSql && (hasLegacyCheck || !hasUniqueOltOnu)) {
+      let savedLinks: Array<{ olt_id: number; onu_id: string; customer_id: number }> = [];
+      try {
+        savedLinks = sqliteDb
+          .prepare('SELECT olt_id, onu_id, customer_id FROM olt_onus WHERE customer_id IS NOT NULL')
+          .all() as Array<{ olt_id: number; onu_id: string; customer_id: number }>;
+      } catch {
+        savedLinks = [];
+      }
+      sqliteDb.exec(`
+        DROP TABLE IF EXISTS olt_onus;
+        CREATE TABLE olt_onus (
+          id INTEGER PRIMARY KEY AUTOINCREMENT,
+          olt_id INTEGER NOT NULL REFERENCES olt_devices(id) ON DELETE CASCADE,
+          pon_port TEXT NOT NULL DEFAULT '',
+          onu_id TEXT NOT NULL,
+          name TEXT NOT NULL DEFAULT '',
+          mac_address TEXT NOT NULL DEFAULT '',
+          status TEXT NOT NULL DEFAULT 'unknown',
+          status_raw TEXT NOT NULL DEFAULT '',
+          version TEXT NOT NULL DEFAULT '',
+          chip_id TEXT NOT NULL DEFAULT '',
+          port_number TEXT NOT NULL DEFAULT '',
+          distance_m REAL,
+          temperature_c REAL,
+          tx_power_dbm REAL,
+          rx_power_dbm REAL,
+          signal_quality TEXT NOT NULL DEFAULT 'unknown',
+          customer_id INTEGER REFERENCES customers(id) ON DELETE SET NULL,
+          last_seen_at TEXT,
+          updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+          UNIQUE(olt_id, onu_id)
+        );
+      `);
+      if (savedLinks.length > 0) {
+        const insLink = sqliteDb.prepare(
+          'INSERT OR IGNORE INTO olt_onus (olt_id, onu_id, customer_id) VALUES (?, ?, ?)'
+        );
+        for (const l of savedLinks) {
+          insLink.run(l.olt_id, l.onu_id, l.customer_id);
+        }
+      }
+    }
+  } catch {
+    // Ignore legacy rebuild failures
+  }
+
+  // Normalize any previously stored 'up'/'down' statuses to 'online'/'offline'
+  try {
+    sqliteDb.exec(`
+      UPDATE olt_onus SET status = 'online' WHERE LOWER(status) = 'up';
+      UPDATE olt_onus SET status = 'offline' WHERE LOWER(status) = 'down';
+    `);
+  } catch {
+    // Ignore
+  }
+
   sqliteDb.exec(`
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_olt_onus_unique_olt_onu ON olt_onus(olt_id, onu_id);
     CREATE INDEX IF NOT EXISTS idx_olt_onus_olt_pon ON olt_onus(olt_id, pon_port);
     CREATE INDEX IF NOT EXISTS idx_olt_onus_mac ON olt_onus(mac_address);
     CREATE INDEX IF NOT EXISTS idx_olt_onus_customer ON olt_onus(customer_id);
