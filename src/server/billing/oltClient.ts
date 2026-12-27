@@ -223,19 +223,127 @@ export function extractPonPortsFromHtml(html: string): string[] {
   return Array.from(found).sort();
 }
 
-export function parseHisfocusOnuListHtml(
-  html: string,
-  fallbackPonPort: string
-): { onus: ParsedOnuRow[]; summaryReported?: { total?: number; online?: number; offline?: number } } {
-  const summaryMatch = html.match(/Total\s*:\s*(\d+)[\s\S]{0,60}?OnLine\s*:\s*(\d+)[\s\S]{0,60}?OffLine\s*:\s*(\d+)/i);
-  const summaryReported = summaryMatch
-    ? {
-        total: Number(summaryMatch[1]),
-        online: Number(summaryMatch[2]),
-        offline: Number(summaryMatch[3]),
-      }
-    : undefined;
+function normalizeStatusValue(statusRaw: string): 'up' | 'down' | 'unknown' {
+  const s = String(statusRaw || '').trim().toLowerCase();
+  if (!s) return 'unknown';
+  if (s === 'up' || s === 'online' || s === 'active' || s === '1' || s === 'linkup' || s === 'true') return 'up';
+  if (
+    s.includes('down') ||
+    s.includes('off') ||
+    s.includes('los') ||
+    s.includes('dereg') ||
+    s.includes('power') ||
+    s === '0' ||
+    s === 'false'
+  ) {
+    return 'down';
+  }
+  return 'unknown';
+}
 
+function isMacLike(val: string): boolean {
+  const s = String(val || '').trim();
+  return (
+    /^[0-9a-f]{2}(?::[0-9a-f]{2}){5}$/i.test(s) ||
+    /^[0-9a-f]{2}(?:-[0-9a-f]{2}){5}$/i.test(s) ||
+    /^[0-9a-f]{4}\.[0-9a-f]{4}\.[0-9a-f]{4}$/i.test(s)
+  );
+}
+
+function tokenizeJsValues(raw: string): string[] {
+  const tokens: string[] = [];
+  const re = /'((?:\\.|[^'\\])*)'|"((?:\\.|[^"\\])*)"|(-?\d+(?:\.\d+)?)|(\bnull\b|\bundefined\b)/g;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(raw)) !== null) {
+    if (m[1] !== undefined) {
+      tokens.push(m[1].replace(/\\'/g, "'").replace(/\\\\/g, '\\').trim());
+    } else if (m[2] !== undefined) {
+      tokens.push(m[2].replace(/\\"/g, '"').replace(/\\\\/g, '\\').trim());
+    } else if (m[3] !== undefined) {
+      tokens.push(m[3].trim());
+    } else {
+      tokens.push('');
+    }
+  }
+  return tokens;
+}
+
+function buildOnuFromSlice(slice: string[], fallbackPonPort: string): ParsedOnuRow | null {
+  if (slice.length < 4) return null;
+  const onuIdMatch = String(slice[0] || '').trim().match(/^(\d{1,2}\/\d{1,2}\/\d{1,2}):(\d{1,4})$/);
+  if (!onuIdMatch) return null;
+  const onuId = `${onuIdMatch[1]}:${onuIdMatch[2]}`;
+  const ponPort = onuIdMatch[1] || fallbackPonPort;
+
+  // Find MAC index (normally index 2: [onuId, name, mac, status, ...])
+  let macIdx = slice.findIndex((c, idx) => idx >= 1 && idx <= 4 && isMacLike(c));
+  if (macIdx < 0) macIdx = 2;
+
+  const name = (macIdx >= 2 ? slice[macIdx - 1] : slice[1] || '').slice(0, 120);
+  const mac = normalizeMacAddress(slice[macIdx] || '');
+
+  // Status right after MAC (or find status keyword near macIdx)
+  let statusIdx = macIdx + 1;
+  if (
+    statusIdx < slice.length &&
+    normalizeStatusValue(slice[statusIdx]) === 'unknown' &&
+    statusIdx + 1 < slice.length &&
+    normalizeStatusValue(slice[statusIdx + 1]) !== 'unknown'
+  ) {
+    statusIdx += 1;
+  }
+  const statusRaw = slice[statusIdx] || '';
+  const status = normalizeStatusValue(statusRaw);
+
+  // Classic HISFOCUS 11-column order:
+  // [0]=OnuId, [1]=Name, [2]=MacAddress, [3]=Status, [4]=Version, [5]=ChipId, [6]=PortNumber,
+  // [7]=Distance, [8]=Temperature, [9]=TxPower, [10]=RxPower
+  const afterStatus = statusIdx + 1;
+  const version = (slice[afterStatus] || '').slice(0, 40);
+  const chipId = (slice[afterStatus + 1] || '').slice(0, 40);
+  const portNumber = (slice[afterStatus + 2] || '').slice(0, 20);
+
+  let distanceIdx = afterStatus + 3;
+  let tempIdx = afterStatus + 4;
+  let txIdx = afterStatus + 5;
+  let rxIdx = afterStatus + 6;
+
+  // If the slice has more than 11 items and trailing items look like numeric optics, inspect tail safely
+  if (slice.length > afterStatus + 7) {
+    const tailLen = slice.length;
+    const candRx = parseOptionalNumber(slice[tailLen - 1]);
+    const candTx = parseOptionalNumber(slice[tailLen - 2]);
+    if (
+      (parseOptionalNumber(slice[rxIdx]) === null || (candRx !== null && candRx < -3 && candRx > -45)) &&
+      candTx !== null &&
+      candTx >= -5 &&
+      candTx <= 12
+    ) {
+      rxIdx = tailLen - 1;
+      txIdx = tailLen - 2;
+      tempIdx = tailLen - 3;
+      distanceIdx = tailLen - 4;
+    }
+  }
+
+  return {
+    pon_port: ponPort,
+    onu_id: onuId,
+    name,
+    mac_address: mac,
+    status,
+    status_raw: statusRaw.slice(0, 40),
+    version,
+    chip_id: chipId,
+    port_number: portNumber,
+    distance_m: parseOptionalNumber(slice[distanceIdx]),
+    temperature_c: parseOptionalNumber(slice[tempIdx]),
+    tx_power_dbm: parseOptionalNumber(slice[txIdx]),
+    rx_power_dbm: parseOptionalNumber(slice[rxIdx]),
+  };
+}
+
+function parseOnusFromStaticHtmlTables(html: string, fallbackPonPort: string): ParsedOnuRow[] {
   const rowRe = /<tr\b[^>]*>([\s\S]*?)<\/tr>/gi;
   const cellRe = /<(?:td|th)\b[^>]*>([\s\S]*?)<\/(?:td|th)>/gi;
 
@@ -303,23 +411,13 @@ export function parseHisfocusOnuListHtml(
       return idx >= 0 && idx < cells.length ? cells[idx] : '';
     };
 
-    const name = getCell('name', 1).slice(0, 120);
-    const mac = normalizeMacAddress(getCell('mac_address', 2));
     const statusRaw = getCell('status', 3);
-    const statusLower = statusRaw.toLowerCase();
-    const status: 'up' | 'down' | 'unknown' =
-      statusLower === 'up' || statusLower === 'online' || statusLower === 'active'
-        ? 'up'
-        : statusLower.includes('down') || statusLower.includes('off') || statusLower.includes('los') || statusLower === 'dereg'
-          ? 'down'
-          : 'unknown';
-
     onus.push({
       pon_port: onuIdMatch[1] || fallbackPonPort,
       onu_id: onuId,
-      name,
-      mac_address: mac,
-      status,
+      name: getCell('name', 1).slice(0, 120),
+      mac_address: normalizeMacAddress(getCell('mac_address', 2)),
+      status: normalizeStatusValue(statusRaw),
       status_raw: statusRaw.slice(0, 40),
       version: getCell('version', 4).slice(0, 40),
       chip_id: getCell('chip_id', 5).slice(0, 40),
@@ -331,7 +429,141 @@ export function parseHisfocusOnuListHtml(
     });
   }
 
-  return { onus, summaryReported };
+  return onus;
+}
+
+function parseOnusFromScripts(html: string, fallbackPonPort: string): ParsedOnuRow[] {
+  const scriptRe = /<script\b[^>]*>([\s\S]*?)<\/script>/gi;
+  const scripts: string[] = [];
+  let sm: RegExpExecArray | null;
+  while ((sm = scriptRe.exec(html)) !== null) {
+    if (sm[1] && sm[1].trim()) scripts.push(sm[1]);
+  }
+  const combined = scripts.join('\n');
+  if (!combined) return [];
+
+  // Strategy B: HTML strings embedded inside JS (e.g. document.write("<tr><td>0/1/1:1..."))
+  if (/<td\b/i.test(combined)) {
+    const unescaped = combined.replace(/\\'/g, "'").replace(/\\"/g, '"').replace(/\\\//g, '/');
+    const fromHtml = parseOnusFromStaticHtmlTables(unescaped, fallbackPonPort);
+    if (fromHtml.length > 0) return fromHtml;
+  }
+
+  const onuIdRe = /^(\d{1,2}\/\d{1,2}\/\d{1,2}):(\d{1,4})$/;
+
+  // Strategy C: Nested JS arrays e.g. var list = [['0/1/1:1','Name',...], ...]
+  const nestedRe = /\[\s*['"]\d{1,2}\/\d{1,2}\/\d{1,2}:\d{1,4}['"][^\[\]]*\]/g;
+  const nestedMatches = combined.match(nestedRe);
+  if (nestedMatches && nestedMatches.length > 0) {
+    const onus: ParsedOnuRow[] = [];
+    const seen = new Set<string>();
+    for (const chunk of nestedMatches) {
+      const tokens = tokenizeJsValues(chunk);
+      const parsed = buildOnuFromSlice(tokens, fallbackPonPort);
+      if (parsed && !seen.has(parsed.onu_id)) {
+        seen.add(parsed.onu_id);
+        onus.push(parsed);
+      }
+    }
+    if (onus.length > 0) return onus;
+  }
+
+  // Strategy D: Flat JS array (most common HISFOCUS/HiOSO format: new Array('0/1/1:1','Name','mac','Up',...))
+  const arrayBlocks: string[] = [];
+  const newArrayRe = /(?:new\s+Array\s*\(|=\s*\[)([\s\S]*?)(?:\)\s*;|\])/gi;
+  let am: RegExpExecArray | null;
+  while ((am = newArrayRe.exec(combined)) !== null) {
+    if (/\d{1,2}\/\d{1,2}\/\d{1,2}:\d{1,4}/.test(am[1])) {
+      arrayBlocks.push(am[1]);
+    }
+  }
+  const sourceBlocks = arrayBlocks.length > 0 ? arrayBlocks : [combined];
+
+  for (const block of sourceBlocks) {
+    const tokens = tokenizeJsValues(block);
+    const idIndices: number[] = [];
+    for (let i = 0; i < tokens.length; i++) {
+      if (onuIdRe.test(tokens[i])) {
+        idIndices.push(i);
+      }
+    }
+    if (idIndices.length === 0) continue;
+
+    // Infer typical stride between consecutive ONU IDs (e.g. 11 for classic HISFOCUS)
+    const diffs: number[] = [];
+    for (let k = 1; k < idIndices.length; k++) {
+      const d = idIndices[k] - idIndices[k - 1];
+      if (d >= 4 && d <= 25) diffs.push(d);
+    }
+    const avgStride =
+      diffs.length > 0
+        ? Math.round(diffs.sort((a, b) => a - b)[Math.floor(diffs.length / 2)])
+        : 11;
+
+    const onus: ParsedOnuRow[] = [];
+    const seen = new Set<string>();
+    for (let k = 0; k < idIndices.length; k++) {
+      const start = idIndices[k];
+      const next = k + 1 < idIndices.length ? idIndices[k + 1] : Math.min(tokens.length, start + avgStride);
+      const end = Math.min(next, start + Math.max(avgStride, 11));
+      const parsed = buildOnuFromSlice(tokens.slice(start, end), fallbackPonPort);
+      if (parsed && !seen.has(parsed.onu_id)) {
+        seen.add(parsed.onu_id);
+        onus.push(parsed);
+      }
+    }
+    if (onus.length > 0) return onus;
+  }
+
+  return [];
+}
+
+function buildDiagnosticSnippet(html: string): string {
+  const scriptMatches = Array.from(html.matchAll(/<script\b[^>]*>([\s\S]*?)<\/script>/gi)).map((m) => m[1] || '');
+  const withOnu = scriptMatches.find((s) => /\d{1,2}\/\d{1,2}\/\d{1,2}:\d{1,4}/.test(s));
+  if (withOnu) {
+    const idx = withOnu.search(/\d{1,2}\/\d{1,2}\/\d{1,2}:\d{1,4}/);
+    const start = Math.max(0, idx - 60);
+    return `[script] ${withOnu.slice(start, start + 260).replace(/\s+/g, ' ').trim()}`;
+  }
+  const withArray = scriptMatches.find((s) => /array|onu|pon|write\s*\(/i.test(s) && s.trim().length > 20);
+  if (withArray) {
+    const idx = withArray.search(/array|onu|pon|write\s*\(/i);
+    const start = Math.max(0, idx - 30);
+    return `[script] ${withArray.slice(start, start + 240).replace(/\s+/g, ' ').trim()}`;
+  }
+  const plain = stripTagsToText(html).slice(0, 220);
+  return `${plain}${scriptMatches.length > 0 ? ` (scripts: ${scriptMatches.length})` : ''}`;
+}
+
+export function parseHisfocusOnuListHtml(
+  html: string,
+  fallbackPonPort: string
+): { onus: ParsedOnuRow[]; summaryReported?: { total?: number; online?: number; offline?: number } } {
+  const summaryMatch =
+    html.match(/Total\s*:\s*(\d+)[\s\S]{0,80}?OnLine\s*:\s*(\d+)[\s\S]{0,80}?OffLine\s*:\s*(\d+)/i) ||
+    html.match(/var\s+total\s*=\s*(\d+)[\s\S]{0,120}?online\s*=\s*(\d+)[\s\S]{0,120}?offline\s*=\s*(\d+)/i);
+  const summaryReported = summaryMatch
+    ? {
+        total: Number(summaryMatch[1]),
+        online: Number(summaryMatch[2]),
+        offline: Number(summaryMatch[3]),
+      }
+    : undefined;
+
+  // 1. Classic static HTML table rows
+  const fromTable = parseOnusFromStaticHtmlTables(html, fallbackPonPort);
+  if (fromTable.length > 0) {
+    return { onus: fromTable, summaryReported };
+  }
+
+  // 2. JavaScript-rendered table rows (very common on HISFOCUS / HiOSO EPON firmware)
+  const fromScripts = parseOnusFromScripts(html, fallbackPonPort);
+  if (fromScripts.length > 0) {
+    return { onus: fromScripts, summaryReported };
+  }
+
+  return { onus: [], summaryReported };
 }
 
 async function readResponseTextLimited(resp: Response): Promise<string> {
@@ -632,7 +864,7 @@ export async function fetchAllPonOnusFromOlt(olt: OltDeviceRow): Promise<{
           parsed.onus.length === 0
             ? 'Halaman terbuka tetapi tidak ada baris ONU (format 0/1/1:1) yang terdeteksi.'
             : undefined,
-        snippet: parsed.onus.length === 0 ? stripTagsToText(page.text).slice(0, 240) : undefined,
+        snippet: parsed.onus.length === 0 ? buildDiagnosticSnippet(page.text) : undefined,
       });
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Gagal terhubung ke OLT';
