@@ -304,7 +304,8 @@ router.get('/billing/olts/onus', requirePermission('customers:read'), async (req
 
   const whereSql = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
   const items = await db.query(
-    `SELECT o.*, d.name as olt_name, c.full_name as customer_name, c.customer_code, c.pppoe_username
+    `SELECT o.*, d.name as olt_name, c.full_name as customer_name, c.customer_code,
+       (SELECT cs.pppoe_username FROM customer_services cs WHERE cs.customer_id = c.id ORDER BY cs.is_active DESC, cs.id DESC LIMIT 1) as pppoe_username
      FROM olt_onus o
      JOIN olt_devices d ON d.id = o.olt_id
      LEFT JOIN customers c ON c.id = o.customer_id

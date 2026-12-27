@@ -1038,19 +1038,28 @@ export async function syncOltOnusNow(oltId: number): Promise<{
     };
   }
 
-  // Build customer auto-match maps (name -> customer_id, genieacs mac -> customer_id)
-  const customers = await db.query<{ id: number; full_name: string; pppoe_username: string }>(
-    `SELECT id, full_name, COALESCE(pppoe_username, '') as pppoe_username FROM customers`
+  // Build customer auto-match maps (name/pppoe -> customer_id, genieacs/service mac -> customer_id)
+  const customers = await db.query<{ id: number; full_name: string }>(
+    `SELECT id, full_name FROM customers WHERE COALESCE(is_deleted, 0) = 0`
   );
   const customerByName = new Map<string, number>();
   for (const c of customers) {
     if (c.full_name?.trim()) customerByName.set(c.full_name.trim().toLowerCase(), c.id);
-    if (c.pppoe_username?.trim()) customerByName.set(c.pppoe_username.trim().toLowerCase(), c.id);
+  }
+  const customerByMac = new Map<string, number>();
+  const serviceRows = await db.query<{ customer_id: number; pppoe_username: string; mac_address: string }>(
+    `SELECT customer_id, COALESCE(pppoe_username, '') as pppoe_username, COALESCE(mac_address, '') as mac_address
+     FROM customer_services
+     WHERE customer_id IS NOT NULL`
+  );
+  for (const s of serviceRows) {
+    if (s.pppoe_username?.trim()) customerByName.set(s.pppoe_username.trim().toLowerCase(), s.customer_id);
+    const sm = normalizeMacAddress(s.mac_address);
+    if (sm) customerByMac.set(sm, s.customer_id);
   }
   const genieMacRows = await db.query<{ mac_address: string; customer_id: number }>(
     `SELECT mac_address, customer_id FROM genieacs_devices WHERE customer_id IS NOT NULL AND mac_address != ''`
   );
-  const customerByMac = new Map<string, number>();
   for (const g of genieMacRows) {
     const nm = normalizeMacAddress(g.mac_address);
     if (nm) customerByMac.set(nm, g.customer_id);
