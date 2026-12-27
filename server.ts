@@ -26,6 +26,7 @@ import systemUpdateRoutes from './src/server/routes/systemUpdate.ts';
 import fiberRoutes, { fiberTileProxyRouter } from './src/server/routes/fiber.ts';
 import genieacsRoutes from './src/server/routes/genieacs.ts';
 import oltsRoutes from './src/server/routes/olts.ts';
+import { ontGatewayApiRouter, ontGatewayProxyRouter } from './src/server/routes/ontGateway.ts';
 import portalRoutes from './src/server/routes/portal.ts';
 import branchPortalRoutes from './src/server/routes/branchPortal.ts';
 import billingBranchesRoutes from './src/server/routes/billingBranches.ts';
@@ -39,6 +40,8 @@ async function bootstrap(): Promise<void> {
 
   const app = express();
   app.set('trust proxy', 1);
+  // Mount opaque-token ONT reverse proxy before express.json() so raw form/multipart bodies pass intact
+  app.use('/ont-remote', ontGatewayProxyRouter);
   app.use(express.json({ limit: '5mb' }));
 
   const httpServer = http.createServer(app);
@@ -123,6 +126,7 @@ async function bootstrap(): Promise<void> {
   app.use('/api', wrapRouterAsync(fiberRoutes));
   app.use('/api', wrapRouterAsync(genieacsRoutes));
   app.use('/api', wrapRouterAsync(oltsRoutes));
+  app.use('/api', wrapRouterAsync(ontGatewayApiRouter));
   app.use('/api', wrapRouterAsync(billingHotspotRoutes));
   app.use('/api', wrapRouterAsync(dashboardWidgetsRoutes));
   app.use(wrapRouterAsync(hotspotPublicRouter));

@@ -1061,6 +1061,32 @@ export function initBillingSqliteTables(sqliteDb: DatabaseSync): void {
   sqliteDb.exec('CREATE INDEX IF NOT EXISTS idx_wa_messages_idempotency ON whatsapp_messages(idempotency_key);');
   sqliteDb.exec('CREATE INDEX IF NOT EXISTS idx_wa_messages_payment ON whatsapp_messages(payment_id);');
 
+  // Remote ONT Gateway settings (SOCKS5 port 1080 + HTTP/HTTPS modem proxy)
+  sqliteDb.exec(`
+    CREATE TABLE IF NOT EXISTS ont_gateway_settings (
+      id INTEGER PRIMARY KEY CHECK (id = 1),
+      enabled INTEGER NOT NULL DEFAULT 0,
+      mode TEXT NOT NULL DEFAULT 'socks5',
+      socks_host TEXT NOT NULL DEFAULT '',
+      socks_port INTEGER NOT NULL DEFAULT 1080,
+      socks_username TEXT NOT NULL DEFAULT '',
+      socks_password_enc TEXT NOT NULL DEFAULT '',
+      allowed_server_ip TEXT NOT NULL DEFAULT '172.16.16.15',
+      default_protocol TEXT NOT NULL DEFAULT 'http',
+      default_port INTEGER NOT NULL DEFAULT 80,
+      default_https_port INTEGER NOT NULL DEFAULT 443,
+      allowed_cidrs TEXT NOT NULL DEFAULT '10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,100.64.0.0/10',
+      session_ttl_minutes INTEGER NOT NULL DEFAULT 30,
+      allow_insecure_tls INTEGER NOT NULL DEFAULT 1,
+      timeout_ms INTEGER NOT NULL DEFAULT 12000,
+      last_test_at TEXT,
+      last_test_status TEXT NOT NULL DEFAULT 'untested',
+      last_test_message TEXT NOT NULL DEFAULT '',
+      updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+    INSERT OR IGNORE INTO ont_gateway_settings (id) VALUES (1);
+  `);
+
   // GenieACS enhanced config, device telemetry, ODC/ODP mapping & activity history
   ensureCol('genieacs_config', 'auth_method', "TEXT NOT NULL DEFAULT 'none'");
   ensureCol('genieacs_config', 'auto_sync_enabled', 'INTEGER NOT NULL DEFAULT 0');

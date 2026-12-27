@@ -73,6 +73,7 @@ import { FiberInfraView } from './components/billing/FiberInfraView';
 import { FiberMapView } from './components/billing/FiberMapView';
 import { GenieAcsView } from './components/billing/GenieAcsView';
 import { OltMonitorView } from './components/billing/OltMonitorView';
+import { OntGatewayView } from './components/billing/OntGatewayView';
 import { IssueReportsView } from './components/billing/IssueReportsView';
 import { HotspotDashboardView } from './components/billing/hotspot/HotspotDashboardView';
 import { HotspotProfilesView } from './components/billing/hotspot/HotspotProfilesView';
@@ -140,6 +141,7 @@ const KHALIFA_BILLING_MENUS: BillingMenuItem[] = [
       { id: 'billing-fiber-map', label: 'Peta Jaringan Satelit', icon: MapPin },
       { id: 'billing-genieacs', label: 'GenieACS / ONT', icon: Wifi },
       { id: 'billing-olt', label: 'OLT / PON Monitor', icon: Radio },
+      { id: 'billing-ont-gateway', label: 'Remote ONT Gateway', icon: Globe },
       { id: 'billing-issue-reports', label: 'Laporan Gangguan', icon: AlertCircle },
     ],
   },
@@ -237,6 +239,7 @@ const NAV_BREADCRUMBS: Record<NavSection, { group: string; label: string }> = {
   'billing-fiber-map': { group: 'Pelanggan & Paket', label: 'Peta Jaringan Satelit' },
   'billing-genieacs': { group: 'Pelanggan & Paket', label: 'GenieACS / ONT' },
   'billing-olt': { group: 'Pelanggan & Paket', label: 'OLT / PON Monitor' },
+  'billing-ont-gateway': { group: 'Pelanggan & Paket', label: 'Remote ONT Gateway' },
   'billing-issue-reports': { group: 'Pelanggan & Paket', label: 'Laporan Gangguan' },
   'billing-invoices': { group: 'Billing & ISP', label: 'Invoice' },
   'billing-payments': { group: 'Pembayaran & Keuangan', label: 'Pembayaran' },
@@ -893,6 +896,7 @@ function NetWatchWorkspace() {
             {activeNav === 'billing-fiber-map' && <FiberMapView />}
             {activeNav === 'billing-genieacs' && <GenieAcsView />}
             {activeNav === 'billing-olt' && <OltMonitorView />}
+            {activeNav === 'billing-ont-gateway' && <OntGatewayView />}
             {activeNav === 'billing-issue-reports' && <IssueReportsView />}
             {activeNav === 'billing-invoices' && <InvoicesView />}
             {activeNav === 'billing-payments' && <PaymentsFinanceView mode="payments" />}

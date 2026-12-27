@@ -7,6 +7,7 @@ import {
   CheckCircle2,
   Eye,
   EyeOff,
+  Globe,
   Info,
   Link2,
   MapPin,
@@ -29,6 +30,7 @@ import { formatTanggalIndo } from '../../lib/billingFormat';
 import { useAppStore } from '../../store/authStore';
 import { Button, EmptyState, Input, Panel, Select } from '../ui';
 import { BillingStatusBadge } from './BillingStatus';
+import { OntRemoteModal } from './OntRemoteModal';
 
 interface GenieConfig {
   id: number;
@@ -291,6 +293,11 @@ export function GenieAcsView() {
   // Modals state
   const [detailDeviceId, setDetailDeviceId] = useState<number | null>(null);
   const [detailLivePull, setDetailLivePull] = useState(false);
+  const [remoteTarget, setRemoteTarget] = useState<{ open: boolean; ip: string; label: string }>({
+    open: false,
+    ip: '',
+    label: '',
+  });
 
   const [configModalDevice, setConfigModalDevice] = useState<GenieDevice | null>(null);
   const [refreshObjectName, setRefreshObjectName] = useState('InternetGatewayDevice.');
@@ -1086,6 +1093,22 @@ export function GenieAcsView() {
                             >
                               <Info className="h-3.5 w-3.5 text-slate-600 dark:text-slate-300" />
                             </Button>
+                            {d.ip_address && (
+                              <Button
+                                variant="ghost"
+                                size="sm"
+                                onClick={() =>
+                                  setRemoteTarget({
+                                    open: true,
+                                    ip: d.ip_address || '',
+                                    label: d.customer_name || d.pppoe_username || d.ip_address || '',
+                                  })
+                                }
+                                title={`Remote Web ONT (${d.ip_address})`}
+                              >
+                                <Globe className="h-3.5 w-3.5 text-[#9333EA] dark:text-[#C084FC]" />
+                              </Button>
+                            )}
                             {canWriteDevices && (
                               <Button
                                 variant="ghost"
@@ -2593,6 +2616,13 @@ export function GenieAcsView() {
           </Panel>
         </div>
       )}
+
+      <OntRemoteModal
+        open={remoteTarget.open}
+        ip={remoteTarget.ip}
+        label={remoteTarget.label}
+        onClose={() => setRemoteTarget((prev) => ({ ...prev, open: false }))}
+      />
     </div>
   );
 }

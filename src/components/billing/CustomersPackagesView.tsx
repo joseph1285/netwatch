@@ -7,6 +7,7 @@ import {
   Edit3,
   Eye,
   EyeOff,
+  Globe,
   KeyRound,
   Lock,
   MapPin,
@@ -41,6 +42,7 @@ import { CustomerImportModal } from './CustomerImportModal';
 import { useBranding } from '../../lib/useBranding';
 import { isValidCoordinatePair, MapCoordinatePickerModal } from '../MapCoordinatePickerModal';
 import { MikrotikUsernameAutocomplete } from './MikrotikUsernameAutocomplete';
+import { OntRemoteModal } from './OntRemoteModal';
 
 interface PackageItem {
   id: number;
@@ -476,6 +478,11 @@ export function CustomersPackagesView({
   // --- CUSTOMER DETAIL ---
   const [revealedPassword, setRevealedPassword] = useState<string | null>(null);
   const [portalPinInput, setPortalPinInput] = useState('');
+  const [remoteTarget, setRemoteTarget] = useState<{ open: boolean; ip: string; label: string }>({
+    open: false,
+    ip: '',
+    label: '',
+  });
 
   const setPortalPinMutation = useMutation({
     mutationFn: ({ id, pin }: { id: number; pin: string }) =>
@@ -1513,7 +1520,26 @@ export function CustomersPackagesView({
                     </button>
                   )}
                 </div>
-                <div><span className="text-[#766B83] dark:text-slate-400">IP / MAC:</span> <span className="font-mono">{cust.ip_address || '-'} / {cust.mac_address || '-'}</span></div>
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="text-[#766B83] dark:text-slate-400">IP / MAC:</span>{' '}
+                  <span className="font-mono">{cust.ip_address || '-'} / {cust.mac_address || '-'}</span>
+                  {cust.ip_address && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setRemoteTarget({
+                          open: true,
+                          ip: cust.ip_address || '',
+                          label: cust.full_name || cust.customer_code,
+                        })
+                      }
+                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded-lg bg-[#F3E8FF] dark:bg-[#9333EA]/20 text-[#7E22CE] dark:text-[#D8B4FE] hover:bg-[#E9D5FF] dark:hover:bg-[#9333EA]/30 text-[11px] font-medium cursor-pointer"
+                    >
+                      <Globe className="h-3 w-3" />
+                      Remote Modem
+                    </button>
+                  )}
+                </div>
                 <div><span className="text-[#766B83] dark:text-slate-400">Router / ID:</span> <span className="font-mono">{cust.router_name || 'Default'} ({cust.mikrotik_id || '-'})</span></div>
               </Panel>
 
@@ -1680,6 +1706,13 @@ export function CustomersPackagesView({
             </div>
           </>
         )}
+
+        <OntRemoteModal
+          open={remoteTarget.open}
+          ip={remoteTarget.ip}
+          label={remoteTarget.label}
+          onClose={() => setRemoteTarget((prev) => ({ ...prev, open: false }))}
+        />
       </div>
     );
   }
