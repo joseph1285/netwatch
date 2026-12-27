@@ -874,6 +874,64 @@ export function initBillingSqliteTables(sqliteDb: DatabaseSync): void {
     'rate_limited_types_json',
     `TEXT NOT NULL DEFAULT '["invoice","pre_isolir","outage"]'`
   );
+  sqliteDb.exec(`
+    CREATE TABLE IF NOT EXISTS olt_devices (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      name TEXT NOT NULL,
+      vendor TEXT NOT NULL DEFAULT 'hisfocus_epon',
+      host TEXT NOT NULL,
+      auth_mode TEXT NOT NULL DEFAULT 'auto',
+      username TEXT NOT NULL DEFAULT 'admin',
+      password_enc TEXT NOT NULL DEFAULT '',
+      pon_ports TEXT NOT NULL DEFAULT '0/1/1,0/1/2',
+      onu_list_path TEXT NOT NULL DEFAULT '/onuConfigOnuList.asp',
+      pon_list_path TEXT NOT NULL DEFAULT '/onuConfigPonList.asp',
+      login_path TEXT NOT NULL DEFAULT '',
+      enabled INTEGER NOT NULL DEFAULT 1,
+      auto_sync_enabled INTEGER NOT NULL DEFAULT 1,
+      sync_interval_minutes INTEGER NOT NULL DEFAULT 5,
+      timeout_ms INTEGER NOT NULL DEFAULT 12000,
+      rx_low_threshold REAL NOT NULL DEFAULT -25,
+      rx_too_low_threshold REAL NOT NULL DEFAULT -27,
+      rx_too_strong_threshold REAL NOT NULL DEFAULT -8,
+      last_sync_at TEXT,
+      last_sync_status TEXT NOT NULL DEFAULT 'untested',
+      last_sync_message TEXT NOT NULL DEFAULT '',
+      last_sync_duration_ms INTEGER NOT NULL DEFAULT 0,
+      total_onus INTEGER NOT NULL DEFAULT 0,
+      online_onus INTEGER NOT NULL DEFAULT 0,
+      offline_onus INTEGER NOT NULL DEFAULT 0,
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+
+    CREATE TABLE IF NOT EXISTS olt_onus (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      olt_id INTEGER NOT NULL REFERENCES olt_devices(id) ON DELETE CASCADE,
+      pon_port TEXT NOT NULL,
+      onu_id TEXT NOT NULL,
+      name TEXT NOT NULL DEFAULT '',
+      mac_address TEXT NOT NULL DEFAULT '',
+      status TEXT NOT NULL DEFAULT 'unknown',
+      status_raw TEXT NOT NULL DEFAULT '',
+      version TEXT NOT NULL DEFAULT '',
+      chip_id TEXT NOT NULL DEFAULT '',
+      port_number TEXT NOT NULL DEFAULT '',
+      distance_m REAL,
+      temperature_c REAL,
+      tx_power_dbm REAL,
+      rx_power_dbm REAL,
+      signal_quality TEXT NOT NULL DEFAULT 'unknown',
+      customer_id INTEGER REFERENCES customers(id) ON DELETE SET NULL,
+      last_seen_at TEXT,
+      updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+      UNIQUE(olt_id, onu_id)
+    );
+    CREATE INDEX IF NOT EXISTS idx_olt_onus_olt_pon ON olt_onus(olt_id, pon_port);
+    CREATE INDEX IF NOT EXISTS idx_olt_onus_mac ON olt_onus(mac_address);
+    CREATE INDEX IF NOT EXISTS idx_olt_onus_customer ON olt_onus(customer_id);
+  `);
+
   sqliteDb.exec('CREATE INDEX IF NOT EXISTS idx_wa_messages_idempotency ON whatsapp_messages(idempotency_key);');
   sqliteDb.exec('CREATE INDEX IF NOT EXISTS idx_wa_messages_payment ON whatsapp_messages(payment_id);');
 

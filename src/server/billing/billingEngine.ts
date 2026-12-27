@@ -14,6 +14,7 @@ import {
   renderWaTemplate,
 } from './whatsappGateway.ts';
 import { runGenieAcsAutoSyncTick } from './genieacsClient.ts';
+import { runOltAutoSyncTick } from './oltClient.ts';
 import { runCustomerOfflineAlertTick } from './customerOfflineNotifier.ts';
 
 let billingIo: SocketIOServer | null = null;
@@ -1637,6 +1638,9 @@ async function runScheduledBillingAndIsolirTick(): Promise<void> {
 
     // 3. Scheduled GenieACS Auto-Sync (respects auto_sync_enabled & sync_interval_minutes)
     void runGenieAcsAutoSyncTick();
+
+    // 4. Scheduled OLT / PON Auto-Sync (HISFOCUS EPON Web HTTP)
+    void runOltAutoSyncTick();
   } catch (err) {
     console.error('[Billing Scheduler] Error:', err);
   }
