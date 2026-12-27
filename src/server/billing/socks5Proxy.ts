@@ -473,10 +473,10 @@ function rewriteModemUrls(
       /(content\s*=\s*["'][^"']*url\s*=\s*)\/(?!\/|ont-remote\/)/gi,
       `$1${prefix}/`
     );
-    // Rewrite inline location redirects in modem scripts
+    // Rewrite inline location redirects in modem scripts (window.*, document.*, or bare location.*)
     out = out.replace(
-      /((?:window|top|self|parent|document)\.(?:location(?:\.href)?|replace)\s*(?:=|\()\s*)(["'])\/(?!\/|ont-remote\/)/gi,
-      `$1$2${prefix}/`
+      /(^|[^.\w$])((?:(?:window|top|self|parent|document)\.)?location(?:\.href)?\s*=\s*|(?:(?:window|top|self|parent|document)\.)?location\.(?:replace|assign)\s*\(\s*)(["'])\/(?!\/|ont-remote\/)/gi,
+      `$1$2$3${prefix}/`
     );
 
     // Inject lightweight fetch/XHR path-prefix shim so modem AJAX logins work through the session prefix
@@ -494,8 +494,8 @@ function rewriteModemUrls(
     );
   } else if (lowerCt.includes('javascript') || lowerCt.includes('ecmascript')) {
     out = out.replace(
-      /((?:window|top|self|parent|document)\.(?:location(?:\.href)?|replace)\s*(?:=|\()\s*)(["'])\/(?!\/|ont-remote\/)/gi,
-      `$1$2${prefix}/`
+      /(^|[^.\w$])((?:(?:window|top|self|parent|document)\.)?location(?:\.href)?\s*=\s*|(?:(?:window|top|self|parent|document)\.)?location\.(?:replace|assign)\s*\(\s*)(["'])\/(?!\/|ont-remote\/)/gi,
+      `$1$2$3${prefix}/`
     );
   }
 

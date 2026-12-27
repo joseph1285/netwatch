@@ -60,6 +60,7 @@ export default defineConfig(() => {
             /^\/api\//,
             /^\/socket\.io\//,
             /^\/uploads\//,
+            /^\/ont-remote(\/|$)/,
             /^\/manifest.*\.webmanifest$/,
             /^\/cabang(\/|$)/,
             /^\/portal(\/|$)/,
@@ -97,6 +98,10 @@ export default defineConfig(() => {
             },
             {
               urlPattern: /^\/api\/.*/i,
+              handler: 'NetworkOnly',
+            },
+            {
+              urlPattern: /^\/ont-remote(\/.*)?$/i,
               handler: 'NetworkOnly',
             },
             {
