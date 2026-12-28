@@ -198,7 +198,7 @@ export const OntRemoteModal: React.FC<OntRemoteModalProps> = ({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-[#0F0A1A]/70 backdrop-blur-[2px] p-2 sm:p-4"
+      className="fixed inset-0 z-[60] flex items-center justify-center bg-[#0F0A1A]/70 backdrop-blur-[2px] p-2 sm:p-4"
       role="dialog"
       aria-modal="true"
       aria-label={`Remote ONT ${label || ip}`}
@@ -397,7 +397,46 @@ export const OntRemoteModal: React.FC<OntRemoteModalProps> = ({
             </div>
           )}
 
-          {session && !error && (
+          {session && !error && detachedToTab && (
+            <div className="absolute inset-0 flex items-center justify-center p-6">
+              <div className="max-w-md w-full rounded-2xl border border-[#E9E2F0] dark:border-[#2B223D] bg-white dark:bg-[#1E1730] p-6 text-center space-y-3 shadow-sm">
+                <div className="mx-auto h-11 w-11 rounded-2xl bg-[#F3E8FF] dark:bg-[#9333EA]/20 text-[#9333EA] dark:text-[#D8B4FE] flex items-center justify-center">
+                  <ExternalLink className="h-5 w-5" />
+                </div>
+                <h3 className="text-sm font-semibold text-[#241B32] dark:text-[#F4EFFA]">
+                  Remote Dibuka di Tab Baru
+                </h3>
+                <p className="text-xs text-[#766B83] dark:text-[#B5A8C9] leading-relaxed">
+                  Koneksi dari jendela ini dilepas sementara agar modem tidak kelebihan koneksi.
+                  Sesi di tab baru tetap aktif sampai Anda menutupnya atau waktu sesi habis.
+                </p>
+                <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
+                  <a
+                    href={session.url}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-[#9333EA] hover:bg-[#7E22CE] text-white text-xs font-medium"
+                  >
+                    <ExternalLink className="h-3.5 w-3.5" />
+                    Buka Tab Baru Lagi
+                  </a>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      detachedRef.current = false;
+                      setDetachedToTab(false);
+                      setIframeKey((k) => k + 1);
+                    }}
+                    className="px-3 py-1.5 rounded-xl border border-[#E9E2F0] dark:border-[#2B223D] bg-[#FAF8FD] dark:bg-[#140F20] text-xs font-medium text-[#241B32] dark:text-[#F4EFFA] cursor-pointer"
+                  >
+                    Tampilkan di Sini
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {session && !error && !detachedToTab && (
             <iframe
               key={`${session.token}-${iframeKey}`}
               src={session.url}

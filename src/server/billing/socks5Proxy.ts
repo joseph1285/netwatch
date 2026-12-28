@@ -582,6 +582,7 @@ export async function proxyHttpRequestOverGateway(params: {
     fwdHeaders[k] = v;
   }
   fwdHeaders.Host = targetHostHeader;
+  fwdHeaders.Connection = 'close';
   fwdHeaders['Accept-Encoding'] = 'identity';
   if (params.requestHeaders.referer && typeof params.requestHeaders.referer === 'string') {
     const base = `${params.protocol}://${targetHostHeader}`;
@@ -746,6 +747,7 @@ export async function proxyHttpRequestOverGateway(params: {
       if (settled) return;
       settled = true;
       req.destroy();
+      baseSocket?.destroy();
       reject(new Error(`Timeout menunggu respons dari modem ${params.targetIp}:${params.targetPort}`));
     });
 
