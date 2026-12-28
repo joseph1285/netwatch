@@ -180,7 +180,7 @@ interface QuickCashAccount {
 const BILLING_WIDGET_DEFAULTS: DashboardWidgetConfigItem[] = [
   { id: 'customerPaymentShortcut', title: 'Pintasan Pembayaran Pelanggan', group: 'Operasional Billing', visible: true, order: 0, size: 'full', allowedSizes: ['md', 'lg', 'full'] },
   { id: 'customerKpis', title: 'KPI Status Pelanggan', group: 'Statistik Utama', visible: true, order: 1, size: 'full', allowedSizes: ['full'] },
-  { id: 'mikrotikCustomerStatus', title: 'Status Pelanggan Online & Offline (Tertaut MikroTik)', group: 'Statistik Utama', visible: true, order: 2, size: 'full', allowedSizes: ['md', 'lg', 'full'] },
+  { id: 'mikrotikCustomerStatus', title: 'Status Pelanggan', group: 'Statistik Utama', visible: true, order: 2, size: 'full', allowedSizes: ['md', 'lg', 'full'] },
   { id: 'billingKpis', title: 'KPI Keuangan & Invoice', group: 'Statistik Utama', visible: true, order: 3, size: 'full', allowedSizes: ['full'] },
   { id: 'serviceIntegrations', title: 'Status Integrasi Layanan (MikroTik, WhatsApp, FreeRADIUS)', group: 'Integrasi & Infrastruktur', visible: true, order: 4, size: 'full', allowedSizes: ['full'] },
   { id: 'monthlyRevenueChart', title: 'Grafik Pendapatan Bulanan (IDR)', group: 'Grafik Finansial', visible: true, order: 5, size: 'md', allowedSizes: ['md', 'lg', 'full'] },

@@ -80,7 +80,7 @@ export const MikrotikCustomerStatusWidget: React.FC<{
           <div className="flex flex-wrap items-center gap-2">
             <Users className="h-4 w-4 text-[#9333EA]" />
             <h3 className="text-sm font-semibold text-[#241B32] dark:text-[#F4EFFA]">
-              Status Pelanggan Tertaut MikroTik
+              Status Pelanggan
             </h3>
           </div>
           <p className="text-xs text-[#766B83] dark:text-[#9D8FB5] mt-0.5">
@@ -110,7 +110,7 @@ export const MikrotikCustomerStatusWidget: React.FC<{
           <div className="rounded-xl border border-[#E9E2F0] dark:border-[#2B223D] bg-white dark:bg-[#181226] px-4 py-3 flex items-center justify-between">
             <div>
               <div className="text-[11px] font-medium text-[#766B83] dark:text-[#9D8FB5]">
-                Total Tertaut MikroTik
+                Total Pelanggan Aktif
               </div>
               <div className="text-xl font-bold font-mono tabular-nums text-[#241B32] dark:text-[#F4EFFA] mt-0.5">
                 {loading ? '...' : total}

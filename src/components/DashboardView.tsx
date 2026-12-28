@@ -155,7 +155,7 @@ const DEFAULT_NETWORK_WIDGETS: DashboardWidgetConfigItem[] = [
   { id: 'kpiHotspotActive', title: 'KPI: Hotspot Aktif', group: 'KPI Utama', visible: true, order: 3, size: 'sm', allowedSizes: ['sm', 'md'] },
   { id: 'kpiMikrotikTotal', title: 'KPI: Total MikroTik', group: 'KPI Utama', visible: true, order: 4, size: 'sm', allowedSizes: ['sm', 'md'] },
   { id: 'kpiStaticIpOnline', title: 'KPI: IP Static Online', group: 'KPI Utama', visible: false, order: 5, size: 'sm', allowedSizes: ['sm', 'md'] },
-  { id: 'mikrotikCustomerStatus', title: 'Status Pelanggan Online & Offline (Tertaut MikroTik)', group: 'Perangkat & Latensi', visible: true, order: 6, size: 'full', allowedSizes: ['md', 'lg', 'full'] },
+  { id: 'mikrotikCustomerStatus', title: 'Status Pelanggan', group: 'Perangkat & Latensi', visible: true, order: 6, size: 'full', allowedSizes: ['md', 'lg', 'full'] },
   { id: 'staticIpOverview', title: 'Ringkasan Pelanggan IP Static (MikroTik)', group: 'Perangkat & Latensi', visible: true, order: 7, size: 'full', allowedSizes: ['md', 'lg', 'full'] },
   { id: 'hotspotActiveOverview', title: 'User Hotspot Aktif (MikroTik)', group: 'Perangkat & Latensi', visible: true, order: 8, size: 'full', allowedSizes: ['md', 'lg', 'full'] },
   { id: 'mikrotikInterfaceTraffic', title: 'Monitor Trafik Interface MikroTik (ether1–ether10)', group: 'Grafik Jaringan', visible: true, order: 9, size: 'full', allowedSizes: ['md', 'lg', 'full'] },
