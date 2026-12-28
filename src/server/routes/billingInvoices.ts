@@ -4,6 +4,7 @@ import { requireAuth, requirePermission, writeAuditLog, type AuthenticatedReques
 import { generateInvoicesForPeriod, getBillingSettings, refreshCustomerPaymentStatus } from '../billing/billingEngine.ts';
 import { getWhatsAppSessionInfo } from '../billing/whatsappGateway.ts';
 import { getRadiusStatus } from '../billing/radiusAdapter.ts';
+import { getMikrotikLinkedCustomerStats } from '../billing/mikrotikCustomerStats.ts';
 
 const router = Router();
 router.use(requireAuth);
@@ -150,6 +151,7 @@ router.get('/billing/dashboard', requirePermission('billing:read'), async (req, 
 
   const waSession = await getWhatsAppSessionInfo();
   const radiusStatus = await getRadiusStatus();
+  const mikrotikCustomers = await getMikrotikLinkedCustomerStats();
 
   res.json({
     period: currentPeriod,
@@ -160,6 +162,7 @@ router.get('/billing/dashboard', requirePermission('billing:read'), async (req, 
       isolated: Number(custSummary?.isolated_customers || 0),
       offline: Number(custSummary?.offline_customers || 0),
     },
+    mikrotikCustomers,
     billing: {
       invoicesThisMonth: Number(invSummary?.invoices_this_month || 0),
       billedThisMonth: Number(invSummary?.billed_this_month || 0),

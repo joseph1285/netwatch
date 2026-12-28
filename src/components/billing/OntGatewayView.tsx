@@ -4,6 +4,7 @@ import {
   Check,
   CheckCircle2,
   Copy,
+  ExternalLink,
   Globe,
   Loader2,
   RefreshCw,
@@ -896,6 +897,16 @@ export const OntGatewayView: React.FC = () => {
                       Oleh {s.username} · {s.hits} req
                     </span>
                     <div className="inline-flex items-center gap-1.5">
+                      <a
+                        href={`/ont-remote/${s.token}/`}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-[#9333EA] hover:bg-[#7E22CE] text-white text-[11px] font-medium cursor-pointer"
+                        title="Buka di tab baru / browser default HP"
+                      >
+                        <ExternalLink className="h-3 w-3" />
+                        Tab Baru
+                      </a>
                       <button
                         type="button"
                         onClick={() => openRemote(s.targetIp, s.label, s.protocol, s.port)}

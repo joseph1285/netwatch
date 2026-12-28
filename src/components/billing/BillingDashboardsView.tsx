@@ -43,6 +43,10 @@ import {
   type DashboardWidgetConfigItem,
   type WidgetSize,
 } from '../WidgetCustomizerModal';
+import {
+  MikrotikCustomerStatusWidget,
+  type MikrotikLinkedCustomerData,
+} from './MikrotikCustomerStatusWidget';
 
 interface DashboardData {
   period: string;
@@ -53,6 +57,7 @@ interface DashboardData {
     isolated: number;
     offline: number;
   };
+  mikrotikCustomers?: MikrotikLinkedCustomerData;
   billing: {
     invoicesThisMonth: number;
     billedThisMonth: number;
@@ -175,14 +180,15 @@ interface QuickCashAccount {
 const BILLING_WIDGET_DEFAULTS: DashboardWidgetConfigItem[] = [
   { id: 'customerPaymentShortcut', title: 'Pintasan Pembayaran Pelanggan', group: 'Operasional Billing', visible: true, order: 0, size: 'full', allowedSizes: ['md', 'lg', 'full'] },
   { id: 'customerKpis', title: 'KPI Status Pelanggan', group: 'Statistik Utama', visible: true, order: 1, size: 'full', allowedSizes: ['full'] },
-  { id: 'billingKpis', title: 'KPI Keuangan & Invoice', group: 'Statistik Utama', visible: true, order: 2, size: 'full', allowedSizes: ['full'] },
-  { id: 'serviceIntegrations', title: 'Status Integrasi Layanan (MikroTik, WhatsApp, FreeRADIUS)', group: 'Integrasi & Infrastruktur', visible: true, order: 3, size: 'full', allowedSizes: ['full'] },
-  { id: 'monthlyRevenueChart', title: 'Grafik Pendapatan Bulanan (IDR)', group: 'Grafik Finansial', visible: true, order: 4, size: 'md', allowedSizes: ['md', 'lg', 'full'] },
-  { id: 'customerGrowthChart', title: 'Grafik Pertumbuhan Pelanggan', group: 'Grafik Finansial', visible: true, order: 5, size: 'md', allowedSizes: ['md', 'lg', 'full'] },
-  { id: 'recentPayments', title: 'Aktivitas Pembayaran Terbaru', group: 'Daftar & Pemantauan', visible: true, order: 6, size: 'md', allowedSizes: ['md', 'lg', 'full'] },
-  { id: 'overdueCustomers', title: 'Pelanggan Terlambat Membayar', group: 'Daftar & Pemantauan', visible: true, order: 7, size: 'md', allowedSizes: ['md', 'lg', 'full'] },
-  { id: 'approachingDue', title: 'Pelanggan Akan Jatuh Tempo', group: 'Daftar & Pemantauan', visible: true, order: 8, size: 'md', allowedSizes: ['md', 'lg', 'full'] },
-  { id: 'systemAlerts', title: 'Notifikasi Gangguan Sistem', group: 'Daftar & Pemantauan', visible: true, order: 9, size: 'md', allowedSizes: ['md', 'lg', 'full'] },
+  { id: 'mikrotikCustomerStatus', title: 'Status Pelanggan Online & Offline (Tertaut MikroTik)', group: 'Statistik Utama', visible: true, order: 2, size: 'full', allowedSizes: ['md', 'lg', 'full'] },
+  { id: 'billingKpis', title: 'KPI Keuangan & Invoice', group: 'Statistik Utama', visible: true, order: 3, size: 'full', allowedSizes: ['full'] },
+  { id: 'serviceIntegrations', title: 'Status Integrasi Layanan (MikroTik, WhatsApp, FreeRADIUS)', group: 'Integrasi & Infrastruktur', visible: true, order: 4, size: 'full', allowedSizes: ['full'] },
+  { id: 'monthlyRevenueChart', title: 'Grafik Pendapatan Bulanan (IDR)', group: 'Grafik Finansial', visible: true, order: 5, size: 'md', allowedSizes: ['md', 'lg', 'full'] },
+  { id: 'customerGrowthChart', title: 'Grafik Pertumbuhan Pelanggan', group: 'Grafik Finansial', visible: true, order: 6, size: 'md', allowedSizes: ['md', 'lg', 'full'] },
+  { id: 'recentPayments', title: 'Aktivitas Pembayaran Terbaru', group: 'Daftar & Pemantauan', visible: true, order: 7, size: 'md', allowedSizes: ['md', 'lg', 'full'] },
+  { id: 'overdueCustomers', title: 'Pelanggan Terlambat Membayar', group: 'Daftar & Pemantauan', visible: true, order: 8, size: 'md', allowedSizes: ['md', 'lg', 'full'] },
+  { id: 'approachingDue', title: 'Pelanggan Akan Jatuh Tempo', group: 'Daftar & Pemantauan', visible: true, order: 9, size: 'md', allowedSizes: ['md', 'lg', 'full'] },
+  { id: 'systemAlerts', title: 'Notifikasi Gangguan Sistem', group: 'Daftar & Pemantauan', visible: true, order: 10, size: 'md', allowedSizes: ['md', 'lg', 'full'] },
 ];
 
 function sizeToColSpan(size: WidgetSize): string {
@@ -1240,6 +1246,13 @@ export function BillingDashboardsView({ mode }: { mode: 'utama' | 'billing' }) {
         return renderCustomerPaymentShortcut();
       case 'customerKpis':
         return renderCustomerKpis();
+      case 'mikrotikCustomerStatus':
+        return (
+          <MikrotikCustomerStatusWidget
+            data={data?.mikrotikCustomers}
+            loading={isLoading}
+          />
+        );
       case 'billingKpis':
         return renderBillingKpis();
       case 'serviceIntegrations':
@@ -1354,6 +1367,10 @@ export function BillingDashboardsView({ mode }: { mode: 'utama' | 'billing' }) {
       ) : (
         <>
           {renderCustomerKpis()}
+          <MikrotikCustomerStatusWidget
+            data={data?.mikrotikCustomers}
+            loading={isLoading}
+          />
           {renderBillingKpis()}
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
             {renderMonthlyRevenueChart()}

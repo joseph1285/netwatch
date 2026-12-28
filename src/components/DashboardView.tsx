@@ -43,6 +43,10 @@ import {
   HotspotActiveOverviewWidget,
   type HotspotActiveWidgetPreference,
 } from './HotspotActiveOverviewWidget';
+import {
+  MikrotikCustomerStatusWidget,
+  type MikrotikLinkedCustomerData,
+} from './billing/MikrotikCustomerStatusWidget';
 
 interface OverviewResponse {
   range: string;
@@ -95,6 +99,7 @@ interface OverviewResponse {
       router_name: string;
     }>;
   };
+  mikrotikCustomersSummary?: MikrotikLinkedCustomerData;
   series: Array<{
     time: string;
     rxBps: number;
@@ -150,14 +155,15 @@ const DEFAULT_NETWORK_WIDGETS: DashboardWidgetConfigItem[] = [
   { id: 'kpiHotspotActive', title: 'KPI: Hotspot Aktif', group: 'KPI Utama', visible: true, order: 3, size: 'sm', allowedSizes: ['sm', 'md'] },
   { id: 'kpiMikrotikTotal', title: 'KPI: Total MikroTik', group: 'KPI Utama', visible: true, order: 4, size: 'sm', allowedSizes: ['sm', 'md'] },
   { id: 'kpiStaticIpOnline', title: 'KPI: IP Static Online', group: 'KPI Utama', visible: false, order: 5, size: 'sm', allowedSizes: ['sm', 'md'] },
-  { id: 'staticIpOverview', title: 'Ringkasan Pelanggan IP Static (MikroTik)', group: 'Perangkat & Latensi', visible: true, order: 6, size: 'full', allowedSizes: ['md', 'lg', 'full'] },
-  { id: 'hotspotActiveOverview', title: 'User Hotspot Aktif (MikroTik)', group: 'Perangkat & Latensi', visible: true, order: 7, size: 'full', allowedSizes: ['md', 'lg', 'full'] },
-  { id: 'mikrotikInterfaceTraffic', title: 'Monitor Trafik Interface MikroTik (ether1–ether10)', group: 'Grafik Jaringan', visible: true, order: 8, size: 'full', allowedSizes: ['md', 'lg', 'full'] },
-  { id: 'networkHealthOverview', title: 'Status Perangkat Jaringan', group: 'Perangkat & Latensi', visible: true, order: 9, size: 'full', allowedSizes: ['md', 'lg', 'full'] },
-  { id: 'externalLatency', title: 'Latensi DNS & Platform Populer', group: 'Perangkat & Latensi', visible: true, order: 10, size: 'full', allowedSizes: ['md', 'lg', 'full'] },
-  { id: 'serverPerformance', title: 'Performa Server Linux', group: 'Ringkasan Sistem', visible: true, order: 11, size: 'md', allowedSizes: ['md', 'full'] },
-  { id: 'alertSummary', title: 'Ringkasan Alert Aktif', group: 'Ringkasan Sistem', visible: true, order: 12, size: 'md', allowedSizes: ['md', 'full'] },
-  { id: 'quickAccess', title: 'Akses Cepat Operasional', group: 'Panel Operasional', visible: false, order: 13, size: 'full', allowedSizes: ['md', 'lg', 'full'] },
+  { id: 'mikrotikCustomerStatus', title: 'Status Pelanggan Online & Offline (Tertaut MikroTik)', group: 'Perangkat & Latensi', visible: true, order: 6, size: 'full', allowedSizes: ['md', 'lg', 'full'] },
+  { id: 'staticIpOverview', title: 'Ringkasan Pelanggan IP Static (MikroTik)', group: 'Perangkat & Latensi', visible: true, order: 7, size: 'full', allowedSizes: ['md', 'lg', 'full'] },
+  { id: 'hotspotActiveOverview', title: 'User Hotspot Aktif (MikroTik)', group: 'Perangkat & Latensi', visible: true, order: 8, size: 'full', allowedSizes: ['md', 'lg', 'full'] },
+  { id: 'mikrotikInterfaceTraffic', title: 'Monitor Trafik Interface MikroTik (ether1–ether10)', group: 'Grafik Jaringan', visible: true, order: 9, size: 'full', allowedSizes: ['md', 'lg', 'full'] },
+  { id: 'networkHealthOverview', title: 'Status Perangkat Jaringan', group: 'Perangkat & Latensi', visible: true, order: 10, size: 'full', allowedSizes: ['md', 'lg', 'full'] },
+  { id: 'externalLatency', title: 'Latensi DNS & Platform Populer', group: 'Perangkat & Latensi', visible: true, order: 11, size: 'full', allowedSizes: ['md', 'lg', 'full'] },
+  { id: 'serverPerformance', title: 'Performa Server Linux', group: 'Ringkasan Sistem', visible: true, order: 12, size: 'md', allowedSizes: ['md', 'full'] },
+  { id: 'alertSummary', title: 'Ringkasan Alert Aktif', group: 'Ringkasan Sistem', visible: true, order: 13, size: 'md', allowedSizes: ['md', 'full'] },
+  { id: 'quickAccess', title: 'Akses Cepat Operasional', group: 'Panel Operasional', visible: false, order: 14, size: 'full', allowedSizes: ['md', 'lg', 'full'] },
 ];
 
 const TIME_RANGES: Array<{ value: TimeRange; label: string }> = [
@@ -514,6 +520,13 @@ export function DashboardView() {
             icon={<Wifi className="h-5 w-5" />}
             tone={(sip?.onlineUsers ?? 0) > 0 ? 'success' : 'neutral'}
             onClick={() => setActiveNav('billing-customers')}
+          />
+        );
+      case 'mikrotikCustomerStatus':
+        return (
+          <MikrotikCustomerStatusWidget
+            data={data?.mikrotikCustomersSummary}
+            loading={isLoading}
           />
         );
       case 'staticIpOverview': {

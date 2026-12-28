@@ -12,6 +12,7 @@ import {
   getLastStaticIpSyncAt,
   syncStaticIpCustomersMikrotikStatus,
 } from '../billing/mikrotikBillingAdapter.ts';
+import { getMikrotikLinkedCustomerStats } from '../billing/mikrotikCustomerStats.ts';
 
 const router = Router();
 router.use(requireAuth);
@@ -276,6 +277,8 @@ router.get('/monitoring/overview', async (req, res) => {
       // Billing tables may not exist in standalone telemetry contexts
     }
 
+    const mikrotikCustomersSummary = await getMikrotikLinkedCustomerStats();
+
     res.json({
       range,
       bucketSeconds: bucketSec,
@@ -307,6 +310,7 @@ router.get('/monitoring/overview', async (req, res) => {
       },
       pppoeSummary,
       staticIpSummary,
+      mikrotikCustomersSummary,
       series,
       devices,
     });

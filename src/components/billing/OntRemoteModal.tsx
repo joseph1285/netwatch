@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   AlertTriangle,
+  ExternalLink,
   Globe,
   Loader2,
   Lock,
@@ -56,7 +57,9 @@ export const OntRemoteModal: React.FC<OntRemoteModalProps> = ({
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [iframeKey, setIframeKey] = useState(0);
+  const [detachedToTab, setDetachedToTab] = useState(false);
   const activeTokenRef = useRef<string | null>(null);
+  const detachedRef = useRef(false);
 
   const revokeSession = useCallback(
     async (sessionToken: string | null) => {
@@ -79,8 +82,11 @@ export const OntRemoteModal: React.FC<OntRemoteModalProps> = ({
       setError(null);
 
       const prevToken = activeTokenRef.current;
+      const wasDetached = detachedRef.current;
       activeTokenRef.current = null;
-      if (prevToken) {
+      detachedRef.current = false;
+      setDetachedToTab(false);
+      if (prevToken && !wasDetached) {
         void revokeSession(prevToken);
       }
 
@@ -109,11 +115,15 @@ export const OntRemoteModal: React.FC<OntRemoteModalProps> = ({
 
   useEffect(() => {
     if (!open) {
-      if (activeTokenRef.current) {
+      if (activeTokenRef.current && !detachedRef.current) {
         const tok = activeTokenRef.current;
         activeTokenRef.current = null;
         void revokeSession(tok);
+      } else {
+        activeTokenRef.current = null;
       }
+      detachedRef.current = false;
+      setDetachedToTab(false);
       setSession(null);
       setError(null);
       return;
@@ -125,10 +135,12 @@ export const OntRemoteModal: React.FC<OntRemoteModalProps> = ({
     void createSession(initProto, initPort);
 
     return () => {
-      if (activeTokenRef.current) {
+      if (activeTokenRef.current && !detachedRef.current) {
         const tok = activeTokenRef.current;
         activeTokenRef.current = null;
         void revokeSession(tok);
+      } else {
+        activeTokenRef.current = null;
       }
     };
   }, [open, ip, defaultProtocol, defaultPort, createSession, revokeSession]);
@@ -163,12 +175,19 @@ export const OntRemoteModal: React.FC<OntRemoteModalProps> = ({
   };
 
   const handleClose = () => {
-    if (activeTokenRef.current) {
+    if (activeTokenRef.current && !detachedRef.current) {
       const tok = activeTokenRef.current;
       activeTokenRef.current = null;
       void revokeSession(tok);
+    } else {
+      activeTokenRef.current = null;
     }
     onClose();
+  };
+
+  const handleOpenExternal = () => {
+    detachedRef.current = true;
+    setDetachedToTab(true);
   };
 
   const isNotConfiguredError = Boolean(
@@ -277,17 +296,58 @@ export const OntRemoteModal: React.FC<OntRemoteModalProps> = ({
               <span className="hidden sm:inline">Muat Ulang</span>
             </button>
 
+            {session && !error && (
+              <a
+                href={session.url}
+                target="_blank"
+                rel="noopener noreferrer"
+                onClick={handleOpenExternal}
+                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-xl bg-[#9333EA] hover:bg-[#7E22CE] text-xs font-medium text-white cursor-pointer"
+                title="Buka di tab baru browser / browser default HP"
+              >
+                <ExternalLink className="h-3.5 w-3.5" />
+                <span>Tab Baru</span>
+              </a>
+            )}
+
             <button
               type="button"
               onClick={handleClose}
-              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl bg-rose-600 hover:bg-rose-700 text-xs font-medium text-white cursor-pointer"
-              title="Tutup & putus sesi remote"
+              className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded-xl text-xs font-medium text-white cursor-pointer ${
+                detachedToTab ? 'bg-slate-600 hover:bg-slate-700' : 'bg-rose-600 hover:bg-rose-700'
+              }`}
+              title={
+                detachedToTab
+                  ? 'Tutup modal (sesi di tab baru tetap aktif)'
+                  : 'Tutup & putus sesi remote'
+              }
             >
               <X className="h-3.5 w-3.5" />
-              <span>Tutup Sesi</span>
+              <span>{detachedToTab ? 'Tutup' : 'Tutup Sesi'}</span>
             </button>
           </div>
         </div>
+
+        {/* Mobile Quick External Browser Bar */}
+        {session && !error && (
+          <div className="sm:hidden px-3 py-2 border-b border-[#E9E2F0] dark:border-[#2B223D] bg-[#F3E8FF]/70 dark:bg-[#9333EA]/15 flex items-center justify-between gap-2 text-[11px] shrink-0">
+            <span className="text-[#5B21B6] dark:text-[#E9D5FF] leading-tight">
+              {detachedToTab
+                ? 'Sesi tetap aktif di tab baru. Klik Tutup jika sudah beralih.'
+                : 'Lebih lega di layar HP?'}
+            </span>
+            <a
+              href={session.url}
+              target="_blank"
+              rel="noopener noreferrer"
+              onClick={handleOpenExternal}
+              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-[#9333EA] text-white font-medium shrink-0"
+            >
+              <ExternalLink className="h-3 w-3" />
+              Buka Browser
+            </a>
+          </div>
+        )}
 
         {/* Viewer Body */}
         <div className="flex-1 relative bg-[#F7F5FA] dark:bg-[#120D1D] min-h-0">
