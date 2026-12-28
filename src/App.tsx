@@ -1054,7 +1054,7 @@ function NetWatchWorkspace() {
           { id: 'dashboard' as NavSection, label: 'Overview', icon: Activity },
           { id: 'billing-dashboard-utama' as NavSection, label: 'Billing', icon: LayoutDashboard },
           { id: 'billing-customers' as NavSection, label: 'Pelanggan', icon: Users },
-          { id: 'billing-finance' as NavSection, label: 'Keuangan', icon: Wallet },
+          { id: 'billing-olt' as NavSection, label: 'OLT / PON', icon: Radio },
         ].map((item) => {
           const Icon = item.icon;
           const active = activeNav === item.id;
