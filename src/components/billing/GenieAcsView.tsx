@@ -11,6 +11,7 @@ import {
   Info,
   Link2,
   MapPin,
+  MoreVertical,
   Plus,
   Power,
   Radio,
@@ -298,6 +299,7 @@ export function GenieAcsView() {
     ip: '',
     label: '',
   });
+  const [mobileActionDevice, setMobileActionDevice] = useState<GenieDevice | null>(null);
 
   const [configModalDevice, setConfigModalDevice] = useState<GenieDevice | null>(null);
   const [refreshObjectName, setRefreshObjectName] = useState('InternetGatewayDevice.');
@@ -1036,7 +1038,7 @@ export function GenieAcsView() {
                         User Konek <ArrowUpDown className="h-3 w-3" />
                       </button>
                     </th>
-                    <th className="px-3 py-3 text-right font-medium sticky right-0 bg-slate-50 dark:bg-slate-900/95">Aksi</th>
+                    <th className="px-2 md:px-3 py-3 text-right font-medium sticky right-0 bg-slate-50 dark:bg-slate-900/95">Aksi</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100 dark:divide-slate-800/70">
@@ -1080,8 +1082,19 @@ export function GenieAcsView() {
                             ? d.wifi_clients_count
                             : <span className="text-slate-400">-</span>}
                         </td>
-                        <td className="px-3 py-2.5 text-right sticky right-0 bg-white dark:bg-[#0F172A]">
-                          <div className="inline-flex items-center gap-0.5">
+                        <td className="px-2 md:px-3 py-2.5 text-right sticky right-0 bg-white dark:bg-[#0F172A]">
+                          <div className="md:hidden inline-flex items-center">
+                            <Button
+                              variant="ghost"
+                              size="sm"
+                              onClick={() => setMobileActionDevice(d)}
+                              title="Menu Aksi ONT"
+                              aria-label="Menu Aksi ONT"
+                            >
+                              <MoreVertical className="h-4 w-4 text-slate-600 dark:text-slate-300" />
+                            </Button>
+                          </div>
+                          <div className="hidden md:inline-flex items-center gap-0.5">
                             <Button
                               variant="ghost"
                               size="sm"
@@ -2614,6 +2627,158 @@ export function GenieAcsView() {
               </Button>
             </div>
           </Panel>
+        </div>
+      )}
+
+      {mobileActionDevice && (
+        <div
+          className="fixed inset-0 z-50 md:hidden flex items-end sm:items-center justify-center bg-slate-950/60 backdrop-blur-[1px] p-2 sm:p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Menu Aksi ONT"
+          onClick={() => setMobileActionDevice(null)}
+        >
+          <div
+            className="w-full max-w-sm rounded-2xl border border-[#E9E2F0] dark:border-[#2B223D] bg-white dark:bg-[#181226] shadow-2xl overflow-hidden"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="px-4 py-3 border-b border-[#E9E2F0] dark:border-[#2B223D] bg-[#FAF8FD] dark:bg-[#1E1730] flex items-center justify-between gap-2">
+              <div className="min-w-0">
+                <div className="text-sm font-semibold text-[#241B32] dark:text-[#F4EFFA] truncate">
+                  {mobileActionDevice.customer_name ||
+                    mobileActionDevice.pppoe_username ||
+                    mobileActionDevice.serial_number ||
+                    'Perangkat ONT'}
+                </div>
+                <div className="text-[11px] font-mono text-[#766B83] dark:text-[#9D8FB5] truncate">
+                  {mobileActionDevice.ip_address || mobileActionDevice.serial_number || '-'}
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setMobileActionDevice(null)}
+                className="p-1.5 rounded-xl border border-[#E9E2F0] dark:border-[#2B223D] bg-white dark:bg-[#140F20] text-[#766B83] dark:text-[#9D8FB5] cursor-pointer"
+                aria-label="Tutup"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="p-2 divide-y divide-[#F1ECF7] dark:divide-[#241B38]">
+              <button
+                type="button"
+                onClick={() => {
+                  const dev = mobileActionDevice;
+                  setMobileActionDevice(null);
+                  setDetailLivePull(false);
+                  setDetailDeviceId(dev.id);
+                }}
+                className="w-full px-3 py-2.5 flex items-center gap-3 text-left text-xs font-medium text-[#241B32] dark:text-[#F4EFFA] hover:bg-[#FAF8FD] dark:hover:bg-[#201733] rounded-xl cursor-pointer"
+              >
+                <Info className="h-4 w-4 text-slate-500 dark:text-slate-300 shrink-0" />
+                <span>Detail Perangkat ONT</span>
+              </button>
+
+              {mobileActionDevice.ip_address && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const dev = mobileActionDevice;
+                    setMobileActionDevice(null);
+                    setRemoteTarget({
+                      open: true,
+                      ip: dev.ip_address || '',
+                      label: dev.customer_name || dev.pppoe_username || dev.ip_address || '',
+                    });
+                  }}
+                  className="w-full px-3 py-2.5 flex items-center gap-3 text-left text-xs font-medium text-[#7E22CE] dark:text-[#D8B4FE] hover:bg-[#F3E8FF]/60 dark:hover:bg-[#9333EA]/15 rounded-xl cursor-pointer"
+                >
+                  <Globe className="h-4 w-4 text-[#9333EA] dark:text-[#C084FC] shrink-0" />
+                  <span>Remote Web ONT ({mobileActionDevice.ip_address})</span>
+                </button>
+              )}
+
+              {canWriteDevices && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const dev = mobileActionDevice;
+                    setMobileActionDevice(null);
+                    setDetailLivePull(false);
+                    setConfigModalDevice(dev);
+                  }}
+                  className="w-full px-3 py-2.5 flex items-center gap-3 text-left text-xs font-medium text-[#241B32] dark:text-[#F4EFFA] hover:bg-[#FAF8FD] dark:hover:bg-[#201733] rounded-xl cursor-pointer"
+                >
+                  <Sliders className="h-4 w-4 text-indigo-500 shrink-0" />
+                  <span>Konfigurasi Parameter TR-069</span>
+                </button>
+              )}
+
+              {canWriteCustomers && (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const dev = mobileActionDevice;
+                      setMobileActionDevice(null);
+                      setDetailLivePull(false);
+                      setWifiModalDevice(dev);
+                      setWifiForm({
+                        interfaceIndex: 1,
+                        ssid: dev.wifi_ssid || '',
+                        wifiPassword: '',
+                        securityMode: '',
+                      });
+                      setShowWifiPass(false);
+                    }}
+                    className="w-full px-3 py-2.5 flex items-center gap-3 text-left text-xs font-medium text-[#241B32] dark:text-[#F4EFFA] hover:bg-[#FAF8FD] dark:hover:bg-[#201733] rounded-xl cursor-pointer"
+                  >
+                    <Wifi className="h-4 w-4 text-sky-500 shrink-0" />
+                    <span>Edit SSID &amp; Password WiFi</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const dev = mobileActionDevice;
+                      setMobileActionDevice(null);
+                      setTagModalDevice(dev);
+                      setTagForm({
+                        customerId: dev.customer_id ? String(dev.customer_id) : '',
+                        deviceTag: dev.device_tag || '',
+                        locationNote: dev.location_note || '',
+                        odcId: dev.resolved_odc_id ? String(dev.resolved_odc_id) : '',
+                        odpId: dev.resolved_odp_id ? String(dev.resolved_odp_id) : '',
+                        odpPort: dev.resolved_odp_port || '',
+                        syncTagToGenieAcs: true,
+                        syncToCustomer: true,
+                      });
+                    }}
+                    className="w-full px-3 py-2.5 flex items-center gap-3 text-left text-xs font-medium text-[#241B32] dark:text-[#F4EFFA] hover:bg-[#FAF8FD] dark:hover:bg-[#201733] rounded-xl cursor-pointer"
+                  >
+                    <Link2 className="h-4 w-4 text-emerald-500 shrink-0" />
+                    <span>Edit Tag, ODP &amp; Pelanggan</span>
+                  </button>
+                </>
+              )}
+
+              {canWriteDevices && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const dev = mobileActionDevice;
+                    setMobileActionDevice(null);
+                    setRebootModalDevice(dev);
+                    setForceReboot(false);
+                  }}
+                  className="w-full px-3 py-2.5 flex items-center gap-3 text-left text-xs font-medium text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/30 rounded-xl cursor-pointer"
+                >
+                  <Power className="h-4 w-4 text-rose-500 shrink-0" />
+                  <span>Restart ONT</span>
+                </button>
+              )}
+            </div>
+          </div>
         </div>
       )}
 
