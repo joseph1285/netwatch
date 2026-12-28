@@ -47,6 +47,11 @@ import {
   MikrotikCustomerStatusWidget,
   type MikrotikLinkedCustomerData,
 } from './billing/MikrotikCustomerStatusWidget';
+import {
+  KpiDetailModal,
+  type HotspotSessionItem,
+  type KpiModalType,
+} from './KpiDetailModal';
 
 interface OverviewResponse {
   range: string;
@@ -223,6 +228,7 @@ export function DashboardView() {
 
   const [showCustomize, setShowCustomize] = useState(false);
   const [staticFilter, setStaticFilter] = useState<'all' | 'online' | 'offline'>('all');
+  const [activeKpiModal, setActiveKpiModal] = useState<KpiModalType | null>(null);
 
   const canReadBilling =
     user?.roles.includes('super_admin') || user?.permissions.includes('billing:read');
@@ -356,7 +362,7 @@ export function DashboardView() {
       apiFetch<{
         routerId: number;
         routerName: string;
-        sessions: Array<unknown>;
+        sessions: HotspotSessionItem[];
       }>(`/api/billing/hotspot/active?routerId=${kpiHotspotRouterId}`),
     enabled: Boolean(canReadHotspot && kpiHotspotEnabled && kpiHotspotRouterId),
     refetchInterval: 10000,
@@ -471,7 +477,7 @@ export function DashboardView() {
             subtitle={`Dari ${pp?.totalUsers ?? 0} total secret`}
             icon={<Wifi className="h-5 w-5" />}
             tone="success"
-            onClick={() => setActiveNav('pppoe')}
+            onClick={() => setActiveKpiModal('pppoe-active')}
           />
         );
       case 'kpiPppoeOffline':
@@ -482,7 +488,7 @@ export function DashboardView() {
             subtitle="Sesi tidak aktif / terputus"
             icon={<WifiOff className="h-5 w-5" />}
             tone={(pp?.inactiveUsers ?? 0) > 0 ? 'warning' : 'neutral'}
-            onClick={() => setActiveNav('pppoe')}
+            onClick={() => setActiveKpiModal('pppoe-offline')}
           />
         );
       case 'kpiHotspotActive':
@@ -497,7 +503,7 @@ export function DashboardView() {
             }
             icon={<Activity className="h-5 w-5" />}
             tone={(hotspotActiveData?.sessions?.length ?? 0) > 0 ? 'info' : 'neutral'}
-            onClick={() => setActiveNav('billing-hotspot-active')}
+            onClick={() => setActiveKpiModal('hotspot-active')}
           />
         );
       case 'kpiMikrotikTotal':
@@ -519,7 +525,7 @@ export function DashboardView() {
             subtitle={`Offline: ${sip?.offlineUsers ?? 0} · Total ${sip?.totalUsers ?? 0} IP Static`}
             icon={<Wifi className="h-5 w-5" />}
             tone={(sip?.onlineUsers ?? 0) > 0 ? 'success' : 'neutral'}
-            onClick={() => setActiveNav('billing-customers')}
+            onClick={() => setActiveKpiModal('static-ip')}
           />
         );
       case 'mikrotikCustomerStatus':
@@ -1185,6 +1191,14 @@ export function DashboardView() {
         resetting={resetWidgetsMutation.isPending}
         onSave={(next) => saveWidgetsMutation.mutate(next)}
         onReset={() => resetWidgetsMutation.mutate()}
+      />
+
+      <KpiDetailModal
+        type={activeKpiModal}
+        onClose={() => setActiveKpiModal(null)}
+        staticIpCustomers={sip?.customers || []}
+        hotspotSessions={hotspotActiveData?.sessions || []}
+        hotspotRouterName={hotspotActiveData?.routerName || ''}
       />
     </div>
   );
