@@ -321,6 +321,8 @@ router.get('/cabang/customers', requireBranchAuth, async (req: BranchAuthenticat
   const items = await db.query(
     `SELECT c.id, c.customer_code, c.full_name, c.address, c.area, c.whatsapp_number,
             c.installation_date, c.due_day, c.status, c.payment_status, c.connection_status,
+            COALESCE(c.customer_category, 'utama') as customer_category,
+            COALESCE(c.reseller_share_amount, 0) as reseller_share_amount,
             COALESCE(cs.service_type, 'pppoe') as service_type,
             COALESCE(cs.pppoe_username, '') as pppoe_username,
             COALESCE(cs.ip_address, '') as ip_address,

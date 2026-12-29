@@ -93,6 +93,8 @@ interface BranchCustomerRow {
   status: string;
   payment_status: string;
   connection_status: string;
+  customer_category?: 'utama' | 'reseller';
+  reseller_share_amount?: number;
   service_type: 'pppoe' | 'static_ip' | 'hotspot';
   pppoe_username: string;
   ip_address: string;
@@ -1313,7 +1315,14 @@ export function BranchPortalView() {
           {selectedPayCustomer && (
             <div className="rounded-xl border border-[#E9E2F0] dark:border-[#2C2240] bg-[#FAF8FD] dark:bg-[#1E1730] p-3 flex items-center justify-between gap-2">
               <div>
-                <div className="font-semibold">{selectedPayCustomer.package_name || 'Paket Internet'}</div>
+                <div className="font-semibold flex flex-wrap items-center gap-1.5">
+                  <span>{selectedPayCustomer.package_name || 'Paket Internet'}</span>
+                  {selectedPayCustomer.customer_category === 'reseller' && (
+                    <span className="inline-flex items-center rounded-md bg-amber-100 dark:bg-amber-500/20 text-amber-800 dark:text-amber-300 px-1.5 py-0.5 text-[10px] font-semibold">
+                      Reseller · Pot. {formatRupiah(Number(selectedPayCustomer.reseller_share_amount || 0))}
+                    </span>
+                  )}
+                </div>
                 <div className="text-[11px] text-[#766B83]">
                   Sisa tagihan saat ini: <span className="font-mono font-semibold">{formatRupiah(selectedPayCustomer.total_unpaid)}</span>
                 </div>
@@ -1380,19 +1389,29 @@ export function BranchPortalView() {
             const numericPayAmount = Math.max(0, Math.round(Number(payAmount || 0)));
             if (numericPayAmount <= 0) return null;
             const configuredFee = Math.max(0, Math.round(Number(branch.fee_amount || 0)));
-            const previewBranchFee = Math.min(numericPayAmount, configuredFee);
+            const configuredCustomerShare =
+              selectedPayCustomer?.customer_category === 'reseller'
+                ? Math.max(0, Math.round(Number(selectedPayCustomer.reseller_share_amount || 0)))
+                : 0;
+            const usingResellerShare = configuredCustomerShare > 0;
+            const effectiveShareFee = usingResellerShare ? configuredCustomerShare : configuredFee;
+            const previewBranchFee = Math.min(numericPayAmount, effectiveShareFee);
             const previewHqDeposit = Math.max(0, numericPayAmount - previewBranchFee);
             return (
               <div className="rounded-xl border border-[#D8B4FE] dark:border-[#3A2D54] bg-[#FAF5FF] dark:bg-[#1E1730] p-3 space-y-1.5">
                 <div className="text-[11px] font-semibold text-[#7E22CE] dark:text-[#D8B4FE]">
-                  Rincian Pembagian Otomatis (Pola A)
+                  {usingResellerShare
+                    ? 'Rincian Pembagian Otomatis (Potongan Reseller Pelanggan)'
+                    : 'Rincian Pembagian Otomatis (Pola A)'}
                 </div>
                 <div className="flex items-center justify-between text-xs">
                   <span className="text-[#766B83] dark:text-slate-300">Pelunasan Tagihan Pelanggan</span>
                   <span className="font-mono font-semibold">{formatRupiah(numericPayAmount)}</span>
                 </div>
                 <div className="flex items-center justify-between text-xs">
-                  <span className="text-[#766B83] dark:text-slate-300">Pemasukan Cabang (Fee Tetap)</span>
+                  <span className="text-[#766B83] dark:text-slate-300">
+                    {usingResellerShare ? 'Bagian Reseller (Per Pelanggan)' : 'Pemasukan Cabang (Fee Tetap)'}
+                  </span>
                   <span className="font-mono font-semibold text-[#7E22CE] dark:text-[#D8B4FE]">
                     {formatRupiah(previewBranchFee)}
                   </span>
