@@ -49,6 +49,7 @@ export interface CustomerPortalConfig {
   allow_issue_report: boolean;
   issue_report_telegram_enabled: boolean;
   issue_report_whatsapp_enabled: boolean;
+  wifi_change_whatsapp_enabled: boolean;
   reboot_cooldown_seconds: number;
 }
 
@@ -84,6 +85,7 @@ const DEFAULT_FORM: CustomerPortalConfig = {
   allow_issue_report: true,
   issue_report_telegram_enabled: true,
   issue_report_whatsapp_enabled: true,
+  wifi_change_whatsapp_enabled: true,
   reboot_cooldown_seconds: 60,
 };
 
@@ -116,6 +118,8 @@ function stripDefaults(data: PortalSettingsResponse): CustomerPortalConfig {
       data.issue_report_telegram_enabled !== undefined ? Boolean(data.issue_report_telegram_enabled) : true,
     issue_report_whatsapp_enabled:
       data.issue_report_whatsapp_enabled !== undefined ? Boolean(data.issue_report_whatsapp_enabled) : true,
+    wifi_change_whatsapp_enabled:
+      data.wifi_change_whatsapp_enabled !== undefined ? Boolean(data.wifi_change_whatsapp_enabled) : true,
     reboot_cooldown_seconds: Number(data.reboot_cooldown_seconds || 60),
   };
 }
@@ -132,6 +136,7 @@ const FEATURE_TOGGLES: Array<{
     | 'allow_issue_report'
     | 'issue_report_telegram_enabled'
     | 'issue_report_whatsapp_enabled'
+    | 'wifi_change_whatsapp_enabled'
   >;
   label: string;
   description: string;
@@ -180,6 +185,11 @@ const FEATURE_TOGGLES: Array<{
     key: 'issue_report_whatsapp_enabled',
     label: 'Notifikasi WhatsApp Tindak Lanjut Gangguan',
     description: 'Kirim otomatis ke pelanggan via WhatsApp Gateway saat admin mengubah status (Diproses/Selesai) atau menulis balasan.',
+  },
+  {
+    key: 'wifi_change_whatsapp_enabled',
+    label: 'Notifikasi WhatsApp Ganti WiFi (SSID & Password)',
+    description: 'Kirim otomatis konfirmasi SSID/kata sandi baru ke WhatsApp pelanggan saat perubahan WiFi dari portal berhasil, disertai pengingat simpan kontak.',
   },
 ];
 

@@ -131,6 +131,7 @@ export interface CustomerPortalConfig {
   allow_issue_report: boolean;
   issue_report_telegram_enabled: boolean;
   issue_report_whatsapp_enabled: boolean;
+  wifi_change_whatsapp_enabled: boolean;
   reboot_cooldown_seconds: number;
 }
 
@@ -166,6 +167,7 @@ const DEFAULT_PORTAL_CONFIG: CustomerPortalConfig = {
   allow_issue_report: true,
   issue_report_telegram_enabled: true,
   issue_report_whatsapp_enabled: true,
+  wifi_change_whatsapp_enabled: true,
   reboot_cooldown_seconds: 60,
 };
 
@@ -223,6 +225,10 @@ function normalizePortalConfig(
     issue_report_whatsapp_enabled: bool(
       'issue_report_whatsapp_enabled',
       DEFAULT_PORTAL_CONFIG.issue_report_whatsapp_enabled
+    ),
+    wifi_change_whatsapp_enabled: bool(
+      'wifi_change_whatsapp_enabled',
+      DEFAULT_PORTAL_CONFIG.wifi_change_whatsapp_enabled
     ),
     reboot_cooldown_seconds: cooldown,
   };
@@ -682,8 +688,8 @@ router.post('/portal/me/wifi', requireCustomerPortalAuth, async (req: CustomerPo
     return;
   }
   const customerId = req.customerAuth!.customerId;
-  const ont = await db.queryOne<{ device_id: string }>(
-    'SELECT device_id FROM genieacs_devices WHERE customer_id = $1 ORDER BY updated_at DESC LIMIT 1',
+  const ont = await db.queryOne<{ device_id: string; wifi_ssid: string }>(
+    "SELECT device_id, COALESCE(wifi_ssid, '') as wifi_ssid FROM genieacs_devices WHERE customer_id = $1 ORDER BY updated_at DESC LIMIT 1",
     [customerId]
   );
   if (!ont) {
@@ -691,6 +697,7 @@ router.post('/portal/me/wifi', requireCustomerPortalAuth, async (req: CustomerPo
     return;
   }
 
+  const previousSsid = String(ont.wifi_ssid || '').trim();
   const ssid = String(req.body?.ssid || '').trim();
   const wifiPassword = req.body?.wifiPassword ? String(req.body.wifiPassword) : undefined;
   const result = await changeGenieAcsWifiCredentials({
@@ -700,6 +707,74 @@ router.post('/portal/me/wifi', requireCustomerPortalAuth, async (req: CustomerPo
     wifiPassword,
     requestedBy: `customer:${req.customerAuth!.customerCode}`,
   });
+
+  if (result.ok && portalConfig.wifi_change_whatsapp_enabled) {
+    try {
+      const cust = await db.queryOne<{
+        id: number;
+        full_name: string;
+        whatsapp_number: string;
+      }>(
+        "SELECT id, COALESCE(full_name, '') as full_name, COALESCE(whatsapp_number, '') as whatsapp_number FROM customers WHERE id = $1 AND is_deleted = 0",
+        [customerId]
+      );
+      if (cust?.whatsapp_number) {
+        const settings = await getBillingSettings();
+        const brandName = portalConfig.portal_title || settings.isp_name || 'Khalifa Network';
+        const ssidChanged = Boolean(ssid && ssid !== previousSsid);
+        const passwordChanged = Boolean(wifiPassword && wifiPassword.length > 0);
+
+        const changeLines: string[] = [];
+        if (ssidChanged) {
+          changeLines.push(`• Nama SSID diperbarui menjadi: *${ssid}*`);
+        }
+        if (passwordChanged && wifiPassword) {
+          changeLines.push(`• Kata sandi telah diperbarui yaitu: *${wifiPassword}*`);
+        }
+        if (changeLines.length === 0 && ssid) {
+          changeLines.push(`• Nama SSID: *${ssid}*`);
+        }
+
+        const msgLines = [
+          `✅ *Pengaturan WiFi Berhasil Diperbarui*`,
+          ``,
+          `Halo *${cust.full_name || 'Pelanggan'}*,`,
+          `Permintaan perubahan WiFi Anda melalui Portal Pelanggan telah berhasil diproses:`,
+          ...changeLines,
+          ``,
+          `Jika HP/perangkat Anda sempat terputus, silakan sambungkan ulang menggunakan pengaturan WiFi terbaru di atas.`,
+          ``,
+          `📌 _Catatan: Mohon simpan nomor WhatsApp ini ke kontak Anda agar notifikasi layanan, info WiFi, dan pengingat tagihan selalu masuk dengan lancar._`,
+          ``,
+          `Terima kasih,\n*${brandName}*`,
+        ];
+
+        const contentHash = crypto
+          .createHash('sha256')
+          .update(`${customerId}|${ssid}|${wifiPassword || ''}|${Math.floor(Date.now() / 60000)}`)
+          .digest('hex')
+          .slice(0, 12);
+
+        const waRes = await enqueueWhatsAppMessage({
+          customerId: cust.id,
+          phone: cust.whatsapp_number,
+          recipientName: cust.full_name,
+          templateKey: 'wifi_credentials_updated',
+          idempotencyKey: `wifi-upd-${customerId}-${contentHash}`,
+          messageBody: msgLines.join('\n'),
+          preventDuplicateToday: false,
+          respectCooldown: false,
+          respectOptIn: true,
+          delayMs: 1000,
+        });
+        if (waRes.queued) {
+          triggerWhatsAppQueueNow();
+        }
+      }
+    } catch (err) {
+      console.error('[PortalWiFiWA]', err instanceof Error ? err.message : err);
+    }
+  }
 
   res.status(result.ok ? 200 : 400).json(result);
 });
