@@ -13,13 +13,13 @@ import {
   LogOut,
   Plus,
   RefreshCw,
-  Router,
   TrendingUp,
   Upload,
   User,
   Users,
   Wallet,
   Wifi,
+  WifiOff,
   XCircle,
 } from 'lucide-react';
 import { exportRowsToCsv, formatRupiah, formatTanggalIndo } from '../../lib/billingFormat';
@@ -233,7 +233,14 @@ export function BranchPortalView() {
   const [cashAccounts, setCashAccounts] = useState<BranchCashAccount[]>([]);
   const [reports, setReports] = useState<BranchReportPayload | null>(null);
   const [loadingData, setLoadingData] = useState(false);
-  const [syncingMikrotik, setSyncingMikrotik] = useState(false);
+  const [syncingServer, setSyncingServer] = useState(false);
+  const [lastSyncedAt, setLastSyncedAt] = useState<string | null>(null);
+
+  // Connection status modal
+  const [connModalOpen, setConnModalOpen] = useState(false);
+  const [connModalTab, setConnModalTab] = useState<'all' | 'online' | 'offline'>('all');
+  const [connModalService, setConnModalService] = useState<'all' | 'pppoe' | 'static_ip' | 'hotspot'>('all');
+  const [connModalSearch, setConnModalSearch] = useState('');
 
   // Customer filters
   const [custSearch, setCustSearch] = useState('');
@@ -296,6 +303,7 @@ export function BranchPortalView() {
         setDashboard(dashResp);
         setCustomers(custResp.items || []);
         setPayments(payResp.items || []);
+        setLastSyncedAt(new Date().toISOString());
         const accs = accResp.items || [];
         setCashAccounts(accs);
         const defAcc = accs.find((a) => a.is_default) || accs[0];
@@ -317,6 +325,20 @@ export function BranchPortalView() {
     },
     [handleSessionExpired, toast]
   );
+
+  const silentRefreshConnectionStatus = useCallback(async (activeToken: string) => {
+    try {
+      const [dashResp, custResp] = await Promise.all([
+        branchFetch<BranchDashboardPayload>('/api/cabang/dashboard', {}, activeToken),
+        branchFetch<{ items: BranchCustomerRow[] }>('/api/cabang/customers', {}, activeToken),
+      ]);
+      setDashboard(dashResp);
+      setCustomers(custResp.items || []);
+      setLastSyncedAt(new Date().toISOString());
+    } catch {
+      // ignore transient background polling errors
+    }
+  }, []);
 
   const loadReports = useCallback(
     async (activeToken: string) => {
@@ -341,8 +363,12 @@ export function BranchPortalView() {
   useEffect(() => {
     if (token) {
       void loadWorkspaceData(token);
+      const timer = window.setInterval(() => {
+        void silentRefreshConnectionStatus(token);
+      }, 30_000);
+      return () => window.clearInterval(timer);
     }
-  }, [token, loadWorkspaceData]);
+  }, [token, loadWorkspaceData, silentRefreshConnectionStatus]);
 
   useEffect(() => {
     if (token && activeTab === 'reports') {
@@ -369,9 +395,12 @@ export function BranchPortalView() {
     }
   };
 
-  const handleSyncMikrotik = async () => {
+  const sanitizeServerText = (text: string) =>
+    text.replace(/mikrotik/gi, 'server');
+
+  const handleSyncServer = async () => {
     if (!token) return;
-    setSyncingMikrotik(true);
+    setSyncingServer(true);
     try {
       const res = await branchFetch<{
         checkedCount: number;
@@ -383,21 +412,21 @@ export function BranchPortalView() {
       }>('/api/cabang/mikrotik/sync-status', { method: 'POST' }, token);
 
       toast({
-        title: `Status MikroTik diperbarui (${res.checkedCount} layanan)`,
+        title: `Status server diperbarui (${res.checkedCount} layanan)`,
         description: `PPPoE Online: ${res.pppoeOnline}/${res.pppoeOnline + res.pppoeOffline} · IP Static Online: ${res.staticOnline}/${res.staticOnline + res.staticOffline}${
-          res.errors.length > 0 ? ` · Catatan: ${res.errors[0]}` : ''
+          res.errors.length > 0 ? ` · Catatan: ${sanitizeServerText(res.errors[0])}` : ''
         }`,
         variant: res.errors.length > 0 ? 'info' : 'success',
       });
       await loadWorkspaceData(token);
     } catch (err) {
       toast({
-        title: 'Gagal sinkron status MikroTik',
-        description: err instanceof Error ? err.message : 'Terjadi kesalahan koneksi MikroTik',
+        title: 'Gagal sinkron status server',
+        description: err instanceof Error ? sanitizeServerText(err.message) : 'Terjadi kesalahan koneksi server',
         variant: 'error',
       });
     } finally {
-      setSyncingMikrotik(false);
+      setSyncingServer(false);
     }
   };
 
@@ -526,6 +555,34 @@ export function BranchPortalView() {
 
   const selectedPayCustomer = customers.find((c) => String(c.id) === payCustomerId);
 
+  const connectionCounts = useMemo(() => {
+    let online = 0;
+    let offline = 0;
+    for (const c of customers) {
+      if (c.connection_status === 'online') online += 1;
+      else offline += 1;
+    }
+    return { total: customers.length, online, offline };
+  }, [customers]);
+
+  const modalFilteredCustomers = useMemo(() => {
+    const q = connModalSearch.trim().toLowerCase();
+    return customers.filter((c) => {
+      if (connModalTab === 'online' && c.connection_status !== 'online') return false;
+      if (connModalTab === 'offline' && c.connection_status === 'online') return false;
+      if (connModalService !== 'all' && c.service_type !== connModalService) return false;
+      if (!q) return true;
+      return (
+        c.full_name.toLowerCase().includes(q) ||
+        c.customer_code.toLowerCase().includes(q) ||
+        (c.area || '').toLowerCase().includes(q) ||
+        (c.pppoe_username || '').toLowerCase().includes(q) ||
+        (c.ip_address || '').toLowerCase().includes(q) ||
+        (c.package_name || '').toLowerCase().includes(q)
+      );
+    });
+  }, [customers, connModalTab, connModalService, connModalSearch]);
+
   // --- LOGIN VIEW ---
   if (!token || !branch) {
     return (
@@ -637,13 +694,13 @@ export function BranchPortalView() {
           <Button
             variant="secondary"
             size="sm"
-            onClick={() => void handleSyncMikrotik()}
-            disabled={syncingMikrotik}
-            title="Sinkronkan status PPPoE dan IP Static langsung dari MikroTik"
+            onClick={() => void handleSyncServer()}
+            disabled={syncingServer}
+            title="Sinkronkan status koneksi pelanggan langsung dari server billing"
           >
-            <RefreshCw className={`h-3.5 w-3.5 ${syncingMikrotik ? 'animate-spin' : ''}`} />
+            <RefreshCw className={`h-3.5 w-3.5 ${syncingServer ? 'animate-spin' : ''}`} />
             <span className="hidden sm:inline">
-              {syncingMikrotik ? 'Sinkronisasi...' : 'Sinkron Status MikroTik'}
+              {syncingServer ? 'Sinkronisasi...' : 'Sinkron Status Server'}
             </span>
           </Button>
           <Button size="sm" onClick={() => openPaymentModal()} disabled={customers.length === 0}>
@@ -685,7 +742,7 @@ export function BranchPortalView() {
         {/* TAB 1: DASHBOARD */}
         {activeTab === 'dashboard' && s && (
           <div className="space-y-6">
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
               <StatCard
                 label="Total Pelanggan Cabang"
                 value={s.totalCustomers}
@@ -694,18 +751,17 @@ export function BranchPortalView() {
                 accent="purple"
               />
               <StatCard
-                label="Koneksi PPPoE (MikroTik)"
-                value={`${s.pppoeOnline} Online`}
-                hint={`Offline: ${s.pppoeOffline} · Total PPPoE: ${s.pppoeTotal}`}
+                label="Status Koneksi Pelanggan"
+                value={`${connectionCounts.online} Online`}
+                hint={`Offline: ${connectionCounts.offline} · Total: ${connectionCounts.total} · Klik untuk detail`}
                 icon={<Wifi className="h-4 w-4" />}
-                accent="success"
-              />
-              <StatCard
-                label="Koneksi IP Static (MikroTik)"
-                value={`${s.staticIpOnline} Online`}
-                hint={`Offline: ${s.staticIpOffline} · Total IP Static: ${s.staticIpTotal}`}
-                icon={<Router className="h-4 w-4" />}
-                accent="info"
+                accent={connectionCounts.offline > 0 ? 'warning' : 'success'}
+                onClick={() => {
+                  setConnModalTab('all');
+                  setConnModalService('all');
+                  setConnModalSearch('');
+                  setConnModalOpen(true);
+                }}
               />
               <StatCard
                 label="Sisa Tagihan Pelanggan"
@@ -864,7 +920,7 @@ export function BranchPortalView() {
                     <tr className="border-b border-[#E9E2F0] dark:border-[#2C2240] bg-[#FAF8FD] dark:bg-[#1E1730] text-[#766B83] dark:text-slate-400">
                       <th className="px-4 py-3 text-left font-semibold">Identitas Pelanggan</th>
                       <th className="px-4 py-3 text-left font-semibold">Paket &amp; Layanan</th>
-                      <th className="px-4 py-3 text-left font-semibold">Status Koneksi MikroTik</th>
+                      <th className="px-4 py-3 text-left font-semibold">Status Koneksi Server</th>
                       <th className="px-4 py-3 text-left font-semibold">Status Layanan</th>
                       <th className="px-4 py-3 text-right font-semibold">Ringkasan Pembayaran</th>
                       <th className="px-4 py-3 text-right font-semibold">Aksi</th>
@@ -1476,6 +1532,163 @@ export function BranchPortalView() {
             className="max-h-96 mx-auto rounded-xl"
           />
         )}
+      </Modal>
+
+      <Modal
+        open={connModalOpen}
+        onClose={() => setConnModalOpen(false)}
+        title="Status Koneksi Pelanggan"
+        subtitle={`Sinkronisasi otomatis dengan server billing${
+          lastSyncedAt
+            ? ` · Update ${new Date(lastSyncedAt).toLocaleTimeString('id-ID', { hour: '2-digit', minute: '2-digit', second: '2-digit' })}`
+            : ''
+        }`}
+        size="xl"
+      >
+        <div className="space-y-4 text-xs">
+          <div className="grid grid-cols-3 gap-2.5">
+            <button
+              type="button"
+              onClick={() => setConnModalTab('all')}
+              className={`rounded-xl border px-3 py-2.5 text-left transition ${
+                connModalTab === 'all'
+                  ? 'border-[#9333EA] bg-[#FAF5FF] dark:bg-[#231938]'
+                  : 'border-[#E9E2F0] dark:border-[#2C2240] hover:bg-[#FAF8FD] dark:hover:bg-[#1E1730]'
+              }`}
+            >
+              <div className="text-[11px] text-[#766B83] dark:text-slate-400">Total Pelanggan</div>
+              <div className="text-lg font-bold font-mono">{connectionCounts.total}</div>
+            </button>
+            <button
+              type="button"
+              onClick={() => setConnModalTab('online')}
+              className={`rounded-xl border px-3 py-2.5 text-left transition ${
+                connModalTab === 'online'
+                  ? 'border-emerald-500 bg-emerald-50/70 dark:bg-emerald-950/30'
+                  : 'border-[#E9E2F0] dark:border-[#2C2240] hover:bg-[#FAF8FD] dark:hover:bg-[#1E1730]'
+              }`}
+            >
+              <div className="text-[11px] text-emerald-700 dark:text-emerald-300 flex items-center gap-1">
+                <Wifi className="h-3 w-3" /> Online
+              </div>
+              <div className="text-lg font-bold font-mono text-emerald-700 dark:text-emerald-400">
+                {connectionCounts.online}
+              </div>
+            </button>
+            <button
+              type="button"
+              onClick={() => setConnModalTab('offline')}
+              className={`rounded-xl border px-3 py-2.5 text-left transition ${
+                connModalTab === 'offline'
+                  ? 'border-rose-500 bg-rose-50/70 dark:bg-rose-950/30'
+                  : 'border-[#E9E2F0] dark:border-[#2C2240] hover:bg-[#FAF8FD] dark:hover:bg-[#1E1730]'
+              }`}
+            >
+              <div className="text-[11px] text-rose-700 dark:text-rose-300 flex items-center gap-1">
+                <WifiOff className="h-3 w-3" /> Offline
+              </div>
+              <div className="text-lg font-bold font-mono text-rose-700 dark:text-rose-400">
+                {connectionCounts.offline}
+              </div>
+            </button>
+          </div>
+
+          <div className="flex flex-col sm:flex-row sm:items-center gap-2">
+            <div className="flex-1">
+              <SearchField
+                value={connModalSearch}
+                onChange={setConnModalSearch}
+                placeholder="Cari nama, kode, username, IP, atau paket..."
+              />
+            </div>
+            <Select
+              value={connModalService}
+              onChange={(e) => setConnModalService(e.target.value as typeof connModalService)}
+              className="sm:w-44"
+            >
+              <option value="all">Semua Layanan</option>
+              <option value="pppoe">PPPoE</option>
+              <option value="static_ip">IP Static</option>
+              <option value="hotspot">Hotspot</option>
+            </Select>
+            <Button
+              size="sm"
+              variant="secondary"
+              onClick={() => void handleSyncServer()}
+              disabled={syncingServer}
+            >
+              <RefreshCw className={`h-3.5 w-3.5 ${syncingServer ? 'animate-spin' : ''}`} />
+              {syncingServer ? 'Sinkronisasi...' : 'Sinkron Sekarang'}
+            </Button>
+          </div>
+
+          <div className="rounded-xl border border-[#E9E2F0] dark:border-[#2C2240] overflow-hidden max-h-[55vh] overflow-y-auto">
+            {modalFilteredCustomers.length === 0 ? (
+              <div className="p-8 text-center text-[#766B83] dark:text-slate-400">
+                Tidak ada pelanggan yang sesuai filter.
+              </div>
+            ) : (
+              <div className="overflow-x-auto">
+                <table className="w-full text-xs">
+                  <thead className="sticky top-0 bg-[#FAF8FD] dark:bg-[#1E1730] border-b border-[#E9E2F0] dark:border-[#2C2240] text-[#766B83] dark:text-slate-400">
+                    <tr>
+                      <th className="px-3 py-2.5 text-left font-semibold">Pelanggan</th>
+                      <th className="px-3 py-2.5 text-left font-semibold">Layanan / Akses</th>
+                      <th className="px-3 py-2.5 text-left font-semibold">Status Koneksi</th>
+                      <th className="px-3 py-2.5 text-left font-semibold">Status Akun</th>
+                      <th className="px-3 py-2.5 text-right font-semibold">Aksi</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-[#F1ECF7] dark:divide-[#2C2240]/70">
+                    {modalFilteredCustomers.map((c) => {
+                      const accessText =
+                        c.service_type === 'static_ip'
+                          ? c.ip_address || '-'
+                          : c.pppoe_username || c.ip_address || '-';
+                      return (
+                        <tr key={c.id} className="hover:bg-[#FAF8FD] dark:hover:bg-[#1F1833]/60">
+                          <td className="px-3 py-2.5">
+                            <div className="font-semibold text-[#241B32] dark:text-slate-100">{c.full_name}</div>
+                            <div className="text-[11px] font-mono text-[#766B83] dark:text-slate-400">
+                              {c.customer_code}
+                              {c.area ? ` · ${c.area}` : ''}
+                            </div>
+                          </td>
+                          <td className="px-3 py-2.5">
+                            <div className="font-mono text-[11px] font-medium">{accessText}</div>
+                            <div className="text-[11px] text-[#766B83] dark:text-slate-400">
+                              {c.service_type === 'static_ip' ? 'IP Static' : c.service_type === 'hotspot' ? 'Hotspot' : 'PPPoE'}
+                              {c.package_name ? ` · ${c.package_name}` : ''}
+                            </div>
+                          </td>
+                          <td className="px-3 py-2.5">
+                            <BillingStatusBadge status={c.connection_status} />
+                          </td>
+                          <td className="px-3 py-2.5">
+                            <BillingStatusBadge status={c.status} />
+                          </td>
+                          <td className="px-3 py-2.5 text-right">
+                            <Button
+                              size="sm"
+                              variant="secondary"
+                              onClick={() => {
+                                setConnModalOpen(false);
+                                openPaymentModal(c);
+                              }}
+                            >
+                              <Wallet className="h-3.5 w-3.5 text-[#9333EA]" />
+                              Bayar
+                            </Button>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
+        </div>
       </Modal>
     </div>
   );

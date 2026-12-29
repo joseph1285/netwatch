@@ -357,7 +357,7 @@ router.post('/cabang/mikrotik/sync-status', requireBranchAuth, async (req: Branc
     'BRANCH_SYNC_MIKROTIK',
     'branch',
     branchId,
-    `Sinkron status MikroTik cabang: ${result.checkedCount} pelanggan (PPPoE Online: ${result.pppoeOnline}, Static IP Online: ${result.staticOnline})`
+    `Sinkron status server cabang: ${result.checkedCount} pelanggan (PPPoE Online: ${result.pppoeOnline}, Static IP Online: ${result.staticOnline})`
   );
   res.json(result);
 });
