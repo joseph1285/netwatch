@@ -1169,15 +1169,92 @@ export function DashboardView() {
         </Panel>
       ) : (
         <div className="grid grid-cols-12 gap-4 items-stretch">
-          {visibleWidgets.map((w) => {
-            const content = renderWidget(w);
-            if (!content) return null;
-            return (
-              <div key={w.id} className={getGridSpanClass(w.size)}>
-                {content}
-              </div>
-            );
-          })}
+          {(() => {
+            const pairedKpiIds = new Set([
+              'kpiPppoeActive',
+              'kpiPppoeOffline',
+              'kpiStaticIpOnline',
+              'kpiHotspotActive',
+            ]);
+            const trafficWidget = visibleWidgets.find((w) => w.id === 'mikrotikInterfaceTraffic');
+            const latencyWidget = visibleWidgets.find((w) => w.id === 'externalLatency');
+            const stackedKpiWidgets = visibleWidgets.filter((w) => pairedKpiIds.has(w.id));
+            const shouldPairColumns =
+              Boolean(trafficWidget && latencyWidget && stackedKpiWidgets.length > 0) &&
+              trafficWidget!.size !== 'full' &&
+              latencyWidget!.size !== 'full';
+
+            if (!shouldPairColumns || !trafficWidget || !latencyWidget) {
+              return visibleWidgets.map((w) => {
+                const content = renderWidget(w);
+                if (!content) return null;
+                return (
+                  <div key={w.id} className={getGridSpanClass(w.size)}>
+                    {content}
+                  </div>
+                );
+              });
+            }
+
+            const trafficIdx = visibleWidgets.indexOf(trafficWidget);
+            const latencyIdx = visibleWidgets.indexOf(latencyWidget);
+            const trafficFirst = trafficIdx < latencyIdx;
+            const anchorId = trafficFirst ? trafficWidget.id : latencyWidget.id;
+            const skipIds = new Set<string>([
+              trafficFirst ? latencyWidget.id : trafficWidget.id,
+              ...stackedKpiWidgets.map((w) => w.id),
+            ]);
+
+            const trafficSpan =
+              trafficWidget.size === 'lg' ? 'col-span-12 xl:col-span-7' : 'col-span-12 xl:col-span-6';
+            const latencySpan =
+              trafficWidget.size === 'lg' ? 'col-span-12 xl:col-span-5' : 'col-span-12 xl:col-span-6';
+
+            return visibleWidgets.map((w) => {
+              if (skipIds.has(w.id)) return null;
+              if (w.id === anchorId) {
+                const trafficNode = (
+                  <div key={trafficWidget.id} className={trafficSpan}>
+                    {renderWidget(trafficWidget)}
+                  </div>
+                );
+                const latencyWithKpisNode = (
+                  <div key={latencyWidget.id} className={`${latencySpan} flex flex-col gap-4`}>
+                    <div>{renderWidget(latencyWidget)}</div>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                      {stackedKpiWidgets.map((kpi) => {
+                        const kpiContent = renderWidget(kpi);
+                        if (!kpiContent) return null;
+                        return <div key={kpi.id}>{kpiContent}</div>;
+                      })}
+                    </div>
+                  </div>
+                );
+                return (
+                  <div key="traffic-latency-paired-row" className="col-span-12 grid grid-cols-12 gap-4 items-start">
+                    {trafficFirst ? (
+                      <>
+                        {trafficNode}
+                        {latencyWithKpisNode}
+                      </>
+                    ) : (
+                      <>
+                        {latencyWithKpisNode}
+                        {trafficNode}
+                      </>
+                    )}
+                  </div>
+                );
+              }
+              const content = renderWidget(w);
+              if (!content) return null;
+              return (
+                <div key={w.id} className={getGridSpanClass(w.size)}>
+                  {content}
+                </div>
+              );
+            });
+          })()}
         </div>
       )}
 
