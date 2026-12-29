@@ -264,6 +264,30 @@ router.post('/billing/payments', requirePermission('payments:write'), async (req
     return;
   }
 
+  const cust = await db.queryOne<{
+    id: number;
+    customer_category: string | null;
+    reseller_share_amount: number | null;
+  }>(
+    'SELECT id, COALESCE(customer_category, \'utama\') as customer_category, COALESCE(reseller_share_amount, 0) as reseller_share_amount FROM customers WHERE id = $1 AND is_deleted = 0',
+    [customerId]
+  );
+  if (!cust) {
+    res.status(404).json({ error: 'Pelanggan tidak ditemukan' });
+    return;
+  }
+
+  const amountVal = Math.max(0, Math.round(Number(b.amount || 0)));
+  const adminFeeVal = Math.max(0, Math.round(Number(b.adminFee || 0)));
+  const autoResellerShare =
+    cust.customer_category === 'reseller'
+      ? Math.max(0, Math.round(Number(cust.reseller_share_amount || 0)))
+      : 0;
+  const effectiveShare =
+    b.branchShareAmount !== undefined && b.branchShareAmount !== null && b.branchShareAmount !== ''
+      ? Math.min(amountVal + adminFeeVal, Math.max(0, Math.round(Number(b.branchShareAmount))))
+      : Math.min(amountVal + adminFeeVal, autoResellerShare);
+
   const sendWhatsapp =
     b.sendWhatsapp === undefined
       ? true
@@ -276,8 +300,9 @@ router.post('/billing/payments', requirePermission('payments:write'), async (req
     paymentMethod: ['cash', 'bank_transfer', 'qris', 'va', 'manual'].includes(b.paymentMethod)
       ? b.paymentMethod
       : 'cash',
-    amount: Number(b.amount || 0),
-    adminFee: Number(b.adminFee || 0),
+    amount: amountVal,
+    adminFee: adminFeeVal,
+    branchShareAmount: effectiveShare,
     status: b.status === 'pending' ? 'pending' : 'verified',
     idempotencyKey: b.idempotencyKey ? String(b.idempotencyKey) : undefined,
     proofFileName: b.proofFileName ? String(b.proofFileName) : '',
@@ -288,12 +313,16 @@ router.post('/billing/payments', requirePermission('payments:write'), async (req
     actor: req.auth?.username || 'admin',
   });
 
+  const splitNote =
+    result.branchShareAmount > 0
+      ? ` · Bagi hasil reseller: Rp ${result.branchShareAmount} · Masuk kas utama: Rp ${result.hqNetAmount}`
+      : '';
   await writeAuditLog(
     req,
     'RECORD_PAYMENT',
     'payment',
     result.paymentId,
-    `Pembayaran ${result.paymentNumber} sebesar ${b.amount} (metode: ${b.paymentMethod})`
+    `Pembayaran ${result.paymentNumber} sebesar ${amountVal} (metode: ${b.paymentMethod})${splitNote}`
   );
   res.status(201).json(result);
 });

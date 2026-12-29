@@ -110,6 +110,8 @@ export function initBillingSqliteTables(sqliteDb: DatabaseSync): void {
       mikrotik_id TEXT NOT NULL DEFAULT '',
       radius_id TEXT NOT NULL DEFAULT '',
       branch_id INTEGER REFERENCES branches(id) ON DELETE SET NULL,
+      customer_category TEXT NOT NULL DEFAULT 'utama' CHECK (customer_category IN ('utama', 'reseller')),
+      reseller_share_amount INTEGER NOT NULL DEFAULT 0,
       is_deleted INTEGER NOT NULL DEFAULT 0,
       deleted_at TEXT,
       created_at TEXT NOT NULL DEFAULT (datetime('now')),
@@ -1228,6 +1230,14 @@ export function initBillingSqliteTables(sqliteDb: DatabaseSync): void {
     UPDATE payments
     SET hq_net_amount = MAX(0, total_paid - COALESCE(branch_share_amount, 0))
     WHERE hq_net_amount IS NULL;
+  `);
+
+  // Customer category (utama vs reseller) & per-customer reseller share amount
+  ensureCol('customers', 'customer_category', "TEXT NOT NULL DEFAULT 'utama'");
+  ensureCol('customers', 'reseller_share_amount', 'INTEGER NOT NULL DEFAULT 0');
+  sqliteDb.exec(`
+    CREATE INDEX IF NOT EXISTS idx_customers_category ON customers(customer_category);
+    UPDATE customers SET customer_category = 'utama' WHERE customer_category IS NULL OR TRIM(customer_category) = '';
   `);
 }
 

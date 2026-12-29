@@ -88,6 +88,8 @@ interface CustomerRow {
   isolir_exempt: number | boolean;
   is_free_customer: number | boolean;
   custom_discount: number;
+  customer_category?: 'utama' | 'reseller';
+  reseller_share_amount?: number;
   mikrotik_id: string;
   radius_id: string;
   package_id: number | null;
@@ -270,12 +272,13 @@ export function CustomersPackagesView({
   const [filterPkg, setFilterPkg] = useState('');
   const [filterPayment, setFilterPayment] = useState('all');
   const [filterConn, setFilterConn] = useState('all');
+  const [filterCategory, setFilterCategory] = useState('all');
   const [page, setPage] = useState(1);
   const [editingCustomerId, setEditingCustomerId] = useState<number | null>(null);
   const [importOpen, setImportOpen] = useState(false);
 
   const { data: custList, isLoading: loadingCustomers } = useQuery({
-    queryKey: ['billing-customers', search, filterArea, filterPkg, filterPayment, filterConn, page],
+    queryKey: ['billing-customers', search, filterArea, filterPkg, filterPayment, filterConn, filterCategory, page],
     queryFn: () => {
       const qs = new URLSearchParams({
         search,
@@ -283,6 +286,7 @@ export function CustomersPackagesView({
         packageId: filterPkg,
         paymentStatus: filterPayment,
         connectionStatus: filterConn,
+        category: filterCategory,
         page: String(page),
         limit: '25',
       });
@@ -317,6 +321,8 @@ export function CustomersPackagesView({
     isolir_exempt: false,
     is_free_customer: false,
     custom_discount: 0,
+    customer_category: 'utama' as 'utama' | 'reseller',
+    reseller_share_amount: 50000,
     mikrotik_id: '',
     radius_id: '',
     package_id: '',
@@ -352,6 +358,11 @@ export function CustomersPackagesView({
         latitude: !hasLat ? null : Number(custForm.latitude),
         longitude: !hasLng ? null : Number(custForm.longitude),
         price_override: custForm.price_override === '' ? null : Number(custForm.price_override),
+        customer_category: custForm.customer_category,
+        reseller_share_amount:
+          custForm.customer_category === 'reseller'
+            ? Math.max(0, Math.round(Number(custForm.reseller_share_amount || 0)))
+            : 0,
       };
       return custForm.id
         ? apiFetch(`/api/billing/customers/${custForm.id}`, {
@@ -1287,6 +1298,60 @@ export function CustomersPackagesView({
                   <option value="inactive">Nonaktif</option>
                 </Select>
               </div>
+              <div>
+                <label className="block mb-1 font-semibold">Kategori Pelanggan</label>
+                <Select
+                  value={custForm.customer_category}
+                  onChange={(e) => {
+                    const nextCat = e.target.value === 'reseller' ? 'reseller' : 'utama';
+                    setCustForm({
+                      ...custForm,
+                      customer_category: nextCat,
+                      reseller_share_amount:
+                        nextCat === 'reseller' && (!custForm.reseller_share_amount || custForm.reseller_share_amount <= 0)
+                          ? 50000
+                          : custForm.reseller_share_amount,
+                    });
+                  }}
+                >
+                  <option value="utama">Utama (Penuh ke Perusahaan)</option>
+                  <option value="reseller">Reseller (Bagi Hasil)</option>
+                </Select>
+              </div>
+              {custForm.customer_category === 'reseller' && (
+                <div>
+                  <label className="block mb-1 font-semibold">Bagian Reseller / Pelanggan (IDR)</label>
+                  <Input
+                    type="number"
+                    min={0}
+                    value={custForm.reseller_share_amount}
+                    onChange={(e) =>
+                      setCustForm({
+                        ...custForm,
+                        reseller_share_amount: Math.max(0, Number(e.target.value || 0)),
+                      })
+                    }
+                    placeholder="50000"
+                  />
+                  {(() => {
+                    const selectedPkg = packages.find((p) => String(p.id) === String(custForm.package_id));
+                    const gross =
+                      custForm.price_override !== ''
+                        ? Number(custForm.price_override || 0)
+                        : Number(selectedPkg?.price || 0);
+                    const net = Math.max(0, gross - Math.max(0, Number(custForm.reseller_share_amount || 0)));
+                    if (gross <= 0) return null;
+                    return (
+                      <p className="mt-1 text-[11px] text-[#766B83] dark:text-slate-400">
+                        Tagihan {formatRupiah(gross)} · Reseller {formatRupiah(custForm.reseller_share_amount)} ·{' '}
+                        <span className="font-semibold text-[#16A34A] dark:text-emerald-400">
+                          Masuk Kas Utama {formatRupiah(net)}
+                        </span>
+                      </p>
+                    );
+                  })()}
+                </div>
+              )}
             </div>
 
             <div className="mt-4 flex flex-wrap gap-6 text-xs">
@@ -1424,6 +1489,11 @@ export function CustomersPackagesView({
                       isolir_exempt: Boolean(cust.isolir_exempt),
                       is_free_customer: Boolean(cust.is_free_customer),
                       custom_discount: cust.custom_discount,
+                      customer_category: cust.customer_category === 'reseller' ? 'reseller' : 'utama',
+                      reseller_share_amount:
+                        cust.customer_category === 'reseller'
+                          ? Number(cust.reseller_share_amount ?? 50000)
+                          : 50000,
                       mikrotik_id: cust.mikrotik_id,
                       radius_id: cust.radius_id,
                       package_id: cust.package_id ? String(cust.package_id) : '',
@@ -1547,6 +1617,16 @@ export function CustomersPackagesView({
                 <h3 className="text-sm font-semibold mb-2 text-[#241B32] dark:text-slate-100">Kepatuhan Billing &amp; Portal</h3>
                 <div><span className="text-[#766B83] dark:text-slate-400">Jatuh Tempo Bulanan:</span> Tanggal {cust.due_day}</div>
                 <div><span className="text-[#766B83] dark:text-slate-400">Diskon Khusus:</span> <span className="font-mono">{formatRupiah(cust.custom_discount)}</span></div>
+                <div>
+                  <span className="text-[#766B83] dark:text-slate-400">Kategori:</span>{' '}
+                  {cust.customer_category === 'reseller' ? (
+                    <span className="inline-flex items-center gap-1 rounded-md bg-amber-50 dark:bg-amber-950/40 text-amber-700 dark:text-amber-300 px-2 py-0.5 font-semibold">
+                      Reseller (Pot. {formatRupiah(cust.reseller_share_amount || 0)})
+                    </span>
+                  ) : (
+                    <span className="font-semibold text-[#241B32] dark:text-slate-100">Utama</span>
+                  )}
+                </div>
                 <div><span className="text-[#766B83] dark:text-slate-400">Pengecualian Isolir:</span> {cust.isolir_exempt ? 'Ya (Dikecualikan)' : 'Tidak'}</div>
                 <div><span className="text-[#766B83] dark:text-slate-400">Pelanggan Gratis:</span> {cust.is_free_customer ? 'Ya' : 'Tidak'}</div>
                 {canWriteCustomers && (
@@ -1796,7 +1876,7 @@ export function CustomersPackagesView({
 
       {/* Filters */}
       <Panel className="p-4">
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3 text-xs">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-3 text-xs">
           <SearchField
             value={search}
             onChange={(val) => {
@@ -1830,6 +1910,11 @@ export function CustomersPackagesView({
             <option value="offline">Offline</option>
             <option value="unknown">Belum Dicek</option>
           </Select>
+          <Select value={filterCategory} onChange={(e) => { setFilterCategory(e.target.value); setPage(1); }}>
+            <option value="all">Semua Kategori</option>
+            <option value="utama">Utama</option>
+            <option value="reseller">Reseller</option>
+          </Select>
         </div>
       </Panel>
 
@@ -1857,8 +1942,13 @@ export function CustomersPackagesView({
                     >
                       {c.full_name}
                     </button>
-                    <div className="text-[11px] text-[#766B83] dark:text-slate-400 font-mono">
-                      {c.customer_code} · JT Tgl {c.due_day}
+                    <div className="text-[11px] text-[#766B83] dark:text-slate-400 font-mono flex items-center gap-1.5 flex-wrap">
+                      <span>{c.customer_code} · JT Tgl {c.due_day}</span>
+                      {c.customer_category === 'reseller' && (
+                        <span className="font-sans px-1.5 py-0.5 rounded bg-amber-50 dark:bg-amber-950/40 text-amber-700 dark:text-amber-300 border border-amber-200 dark:border-amber-800/50 text-[10px] font-semibold">
+                          Reseller
+                        </span>
+                      )}
                     </div>
                   </td>
                   <td className="px-4 py-3">
@@ -1949,8 +2039,13 @@ export function CustomersPackagesView({
                   >
                     {c.full_name}
                   </button>
-                  <div className="font-mono text-[11px] text-[#766B83] dark:text-slate-400">
-                    {c.customer_code} · {c.area}
+                  <div className="font-mono text-[11px] text-[#766B83] dark:text-slate-400 flex items-center gap-1.5 flex-wrap">
+                    <span>{c.customer_code} · {c.area}</span>
+                    {c.customer_category === 'reseller' && (
+                      <span className="font-sans px-1.5 py-0.5 rounded bg-amber-50 dark:bg-amber-950/40 text-amber-700 dark:text-amber-300 border border-amber-200 dark:border-amber-800/50 text-[10px] font-semibold">
+                        Reseller
+                      </span>
+                    )}
                   </div>
                 </div>
                 <BillingStatusBadge status={c.status} />

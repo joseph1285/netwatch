@@ -163,6 +163,7 @@ router.get('/billing/customers', requirePermission('customers:read'), async (req
   const paymentStatus = String(req.query.paymentStatus || '').trim();
   const connectionStatus = String(req.query.connectionStatus || '').trim();
   const status = String(req.query.status || '').trim();
+  const category = String(req.query.category || '').trim().toLowerCase();
   const page = Math.max(1, Number(req.query.page || 1));
   const limit = Math.min(200, Math.max(10, Number(req.query.limit || 25)));
   const offset = (page - 1) * limit;
@@ -196,6 +197,10 @@ router.get('/billing/customers', requirePermission('customers:read'), async (req
   if (status && status !== 'all') {
     params.push(status);
     where.push(`c.status = $${params.length}`);
+  }
+  if (category === 'utama' || category === 'reseller') {
+    params.push(category);
+    where.push(`COALESCE(c.customer_category, 'utama') = $${params.length}`);
   }
 
   const whereSql = where.join(' AND ');
@@ -617,6 +622,20 @@ router.post('/billing/customers', requirePermission('customers:write'), async (r
 
   const whatsappOptIn = b.whatsapp_opt_in === false || b.whatsapp_opt_in === 0 ? 0 : 1;
   const whatsappOptedOutAt = whatsappOptIn === 0 ? new Date().toISOString() : null;
+  const customerCategory = b.customer_category === 'reseller' ? 'reseller' : 'utama';
+  const resellerShareAmount =
+    customerCategory === 'reseller'
+      ? Math.max(
+          0,
+          Math.round(
+            Number(
+              b.reseller_share_amount !== undefined && b.reseller_share_amount !== ''
+                ? b.reseller_share_amount
+                : 50000
+            )
+          )
+        )
+      : 0;
 
   const customerId = await db.transaction(async () => {
     const ins = await db.run(
@@ -624,8 +643,9 @@ router.post('/billing/customers', requirePermission('customers:write'), async (r
         customer_code, full_name, address, area, whatsapp_number, coordinates, technician_notes,
         installation_date, due_day, status, payment_status, connection_status,
         isolir_exempt, is_free_customer, custom_discount, mikrotik_id, radius_id,
-        odp_id, ont_port, ont_serial, latitude, longitude, whatsapp_opt_in, whatsapp_opted_out_at
-      ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, 'paid', 'unknown', $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22)`,
+        odp_id, ont_port, ont_serial, latitude, longitude, whatsapp_opt_in, whatsapp_opted_out_at,
+        customer_category, reseller_share_amount
+      ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, 'paid', 'unknown', $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24)`,
       [
         code,
         fullName,
@@ -649,6 +669,8 @@ router.post('/billing/customers', requirePermission('customers:write'), async (r
         coords.lng,
         whatsappOptIn,
         whatsappOptedOutAt,
+        customerCategory,
+        resellerShareAmount,
       ]
     );
 
@@ -749,6 +771,19 @@ router.put('/billing/customers/:id', requirePermission('customers:write'), async
     cleanIpUpdate = ipCheck.ip;
   }
 
+  const customerCategoryUpdate =
+    b.customer_category === undefined
+      ? null
+      : b.customer_category === 'reseller'
+        ? 'reseller'
+        : 'utama';
+  const resellerShareUpdate =
+    customerCategoryUpdate === 'utama'
+      ? 0
+      : b.reseller_share_amount !== undefined && b.reseller_share_amount !== ''
+        ? Math.max(0, Math.round(Number(b.reseller_share_amount)))
+        : null;
+
   await db.transaction(async () => {
     await db.run(
       `UPDATE customers SET
@@ -760,8 +795,10 @@ router.put('/billing/customers/:id', requirePermission('customers:write'), async
         latitude = $19, longitude = $20,
         whatsapp_opt_in = CASE WHEN $21 IS NOT NULL THEN $21 ELSE COALESCE(whatsapp_opt_in, 1) END,
         whatsapp_opted_out_at = CASE WHEN $22 IS NOT NULL THEN NULLIF($22, '') ELSE whatsapp_opted_out_at END,
+        customer_category = CASE WHEN $23 IS NOT NULL THEN $23 ELSE COALESCE(customer_category, 'utama') END,
+        reseller_share_amount = CASE WHEN $24 IS NOT NULL THEN $24 ELSE COALESCE(reseller_share_amount, 0) END,
         updated_at = CURRENT_TIMESTAMP
-       WHERE id = $23`,
+       WHERE id = $25`,
       [
         String(b.customer_code || '').trim(),
         String(b.full_name || '').trim(),
@@ -785,6 +822,8 @@ router.put('/billing/customers/:id', requirePermission('customers:write'), async
         validLng,
         optInVal,
         optedOutAtVal,
+        customerCategoryUpdate,
+        resellerShareUpdate,
         id,
       ]
     );

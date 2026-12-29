@@ -450,8 +450,18 @@ router.post('/cabang/payments', requireBranchAuth, async (req: BranchAuthenticat
     return;
   }
 
-  const cust = await db.queryOne<{ id: number; full_name: string; customer_code: string; branch_id: number | null }>(
-    'SELECT id, full_name, customer_code, branch_id FROM customers WHERE id = $1 AND is_deleted = 0',
+  const cust = await db.queryOne<{
+    id: number;
+    full_name: string;
+    customer_code: string;
+    branch_id: number | null;
+    customer_category: string | null;
+    reseller_share_amount: number | null;
+  }>(
+    `SELECT id, full_name, customer_code, branch_id,
+            COALESCE(customer_category, 'utama') as customer_category,
+            COALESCE(reseller_share_amount, 0) as reseller_share_amount
+     FROM customers WHERE id = $1 AND is_deleted = 0`,
     [customerId]
   );
   if (!cust) {
@@ -551,9 +561,14 @@ router.post('/cabang/payments', requireBranchAuth, async (req: BranchAuthenticat
   const notes = String(b.notes || '').trim().slice(0, 500);
   const idempotencyKey = b.idempotencyKey ? String(b.idempotencyKey).trim().slice(0, 120) : undefined;
 
-  // Compute Pola A fixed branch fee server-side (never trust client-submitted split values)
-  const configuredFee = Math.max(0, Math.round(Number(branchRow?.fee_amount || 0)));
-  const branchShareAmount = Math.min(amount, configuredFee);
+  // Compute single non-duplicated share server-side: per-customer reseller share takes precedence over branch fee
+  const configuredBranchFee = Math.max(0, Math.round(Number(branchRow?.fee_amount || 0)));
+  const configuredCustomerShare =
+    cust.customer_category === 'reseller'
+      ? Math.max(0, Math.round(Number(cust.reseller_share_amount || 0)))
+      : 0;
+  const effectiveShareFee = configuredCustomerShare > 0 ? configuredCustomerShare : configuredBranchFee;
+  const branchShareAmount = Math.min(amount, effectiveShareFee);
   const hqNetAmount = Math.max(0, amount - branchShareAmount);
 
   // Duplicate guard even if client omits idempotencyKey: block same customer+amount+paidAt pending within last 15s

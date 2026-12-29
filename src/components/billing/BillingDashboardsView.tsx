@@ -156,6 +156,8 @@ interface QuickCustomer {
   status: string;
   payment_status: string;
   total_unpaid: number;
+  customer_category?: 'utama' | 'reseller';
+  reseller_share_amount?: number;
 }
 
 interface QuickInvoice {
@@ -624,6 +626,11 @@ export function BillingDashboardsView({ mode }: { mode: 'utama' | 'billing' }) {
                         </span>
                         <BillingStatusBadge status={selectedCust.status} />
                         <BillingStatusBadge status={selectedCust.payment_status} />
+                        {selectedCust.customer_category === 'reseller' && (
+                          <span className="px-2 py-0.5 rounded-md bg-amber-50 dark:bg-amber-950/40 text-amber-700 dark:text-amber-300 border border-amber-200 dark:border-amber-800/50 text-[10px] font-semibold">
+                            Reseller · Pot. {formatRupiah(selectedCust.reseller_share_amount || 0)}
+                          </span>
+                        )}
                       </div>
                       <div className="text-[11px] font-mono text-[#766B83] dark:text-slate-400 mt-0.5">
                         {selectedCust.customer_code} · Paket: {selectedCust.package_name || '-'} · PPPoE: {selectedCust.pppoe_username || '-'}
@@ -735,6 +742,27 @@ export function BillingDashboardsView({ mode }: { mode: 'utama' | 'billing' }) {
                       />
                     </div>
                   </div>
+
+                  {selectedCust.customer_category === 'reseller' &&
+                    Number(selectedCust.reseller_share_amount || 0) > 0 &&
+                    (() => {
+                      const gross = Math.max(0, Math.round(Number(quickAmount || 0))) + Math.max(0, Math.round(Number(quickAdminFee || 0)));
+                      const share = Math.min(gross, Math.max(0, Math.round(Number(selectedCust.reseller_share_amount || 0))));
+                      const hqNet = Math.max(0, gross - share);
+                      return (
+                        <div className="rounded-xl border border-amber-200 dark:border-amber-900/50 bg-amber-50/70 dark:bg-amber-950/20 px-3 py-2 text-[11px] flex flex-wrap items-center justify-between gap-2">
+                          <span className="text-amber-800 dark:text-amber-300 font-medium">
+                            Pembagian Otomatis (Pelanggan Reseller):
+                          </span>
+                          <span className="font-mono tabular-nums text-[#241B32] dark:text-slate-100">
+                            Bruto {formatRupiah(gross)} · Reseller {formatRupiah(share)} ·{' '}
+                            <strong className="text-[#16A34A] dark:text-emerald-400">
+                              Masuk Kas Utama {formatRupiah(hqNet)}
+                            </strong>
+                          </span>
+                        </div>
+                      );
+                    })()}
 
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pt-1">
                     <button
