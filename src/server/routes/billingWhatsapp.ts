@@ -5,13 +5,17 @@ import { requireAuth, requirePermission, writeAuditLog, type AuthenticatedReques
 import {
   disconnectWhatsAppSession,
   enqueueWhatsAppMessage,
+  getWhatsAppAutoReplyConfig,
+  getWhatsAppAutoReplyContext,
   getWhatsAppRateConfig,
   getWhatsAppSessionInfo,
   isWhatsappCategoryEnabled,
   parseRateLimitedTypes,
   regenerateWhatsAppQr,
+  renderAutoReplyMessage,
   renderWaTemplate,
   startWhatsAppQrPairing,
+  updateWhatsAppAutoReplyConfig,
 } from '../billing/whatsappGateway.ts';
 import {
   formatPeriodeLabel,
@@ -131,6 +135,42 @@ router.post('/billing/whatsapp/disconnect', requirePermission('settings:manage')
   const session = await disconnectWhatsAppSession();
   await writeAuditLog(req, 'DISCONNECT_WA', 'whatsapp', session.id, 'Memutus sesi WhatsApp');
   res.json(session);
+});
+
+// --- INCOMING AUTO-REPLY CONFIG ---
+router.get('/billing/whatsapp/auto-reply', requirePermission('whatsapp:send'), async (_req, res) => {
+  const [config, context] = await Promise.all([
+    getWhatsAppAutoReplyConfig(),
+    getWhatsAppAutoReplyContext(),
+  ]);
+  res.json({
+    ...config,
+    context,
+    preview: renderAutoReplyMessage(config.template_message, context),
+  });
+});
+
+router.put('/billing/whatsapp/auto-reply', requirePermission('settings:manage'), async (req: AuthenticatedRequest, res) => {
+  const b = req.body || {};
+  const config = await updateWhatsAppAutoReplyConfig({
+    enabled: b.enabled !== undefined ? Boolean(b.enabled) : undefined,
+    cooldown_hours: b.cooldown_hours !== undefined ? Number(b.cooldown_hours) : undefined,
+    delay_seconds: b.delay_seconds !== undefined ? Number(b.delay_seconds) : undefined,
+    template_message: typeof b.template_message === 'string' ? b.template_message : undefined,
+  });
+  const context = await getWhatsAppAutoReplyContext();
+  await writeAuditLog(
+    req,
+    'UPDATE_WA_AUTO_REPLY',
+    'whatsapp_auto_reply',
+    1,
+    `Update balasan otomatis WA Gateway (${config.enabled ? 'aktif' : 'nonaktif'}, cooldown ${config.cooldown_hours} jam)`
+  );
+  res.json({
+    ...config,
+    context,
+    preview: renderAutoReplyMessage(config.template_message, context),
+  });
 });
 
 // --- RATE LIMITING CONFIG ---

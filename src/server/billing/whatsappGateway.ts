@@ -95,6 +95,23 @@ let isConnecting = false;
 let reconnectTimer: NodeJS.Timeout | null = null;
 let socketGeneration = 0;
 
+export interface WaAutoReplyConfig {
+  enabled: boolean;
+  cooldown_hours: number;
+  delay_seconds: number;
+  template_message: string;
+}
+
+export const DEFAULT_WA_AUTO_REPLY_CONFIG: WaAutoReplyConfig = {
+  enabled: true,
+  cooldown_hours: 12,
+  delay_seconds: 3,
+  template_message:
+    'Mohon maaf, ini adalah nomor bot server otomatis (*{{isp_name}}*) yang tidak menerima pesan masuk.\n\nSilakan hubungi Admin kami melalui WhatsApp:\n📞 {{admin_phone}}\n🔗 https://wa.me/{{admin_wa_link}}\n\nTerima kasih 🙏',
+};
+
+const autoReplyLastSentMap = new Map<string, number>();
+
 function hasSavedBaileysCreds(): boolean {
   try {
     return fs.existsSync(path.join(AUTH_DIR, 'creds.json'));
@@ -122,6 +139,7 @@ function cleanupActiveSocket(): void {
     try {
       activeBaileysSock.ev.removeAllListeners('connection.update');
       activeBaileysSock.ev.removeAllListeners('creds.update');
+      activeBaileysSock.ev.removeAllListeners('messages.upsert');
       activeBaileysSock.end(undefined);
     } catch {
       // ignore cleanup error
@@ -191,6 +209,208 @@ export async function getWhatsAppRateConfig(): Promise<WaRateConfig> {
     queue_paused: Boolean(row?.queue_paused),
     rate_limited_types: parseRateLimitedTypes(row?.rate_limited_types_json),
   };
+}
+
+export async function getWhatsAppAutoReplyConfig(): Promise<WaAutoReplyConfig> {
+  const row = await db.queryOne<{ value: string }>(
+    "SELECT value FROM system_settings WHERE key = 'whatsapp_auto_reply_config'"
+  );
+  if (!row?.value) {
+    return { ...DEFAULT_WA_AUTO_REPLY_CONFIG };
+  }
+  try {
+    const parsed = JSON.parse(row.value) as Partial<WaAutoReplyConfig>;
+    const cooldownRaw = Number(parsed.cooldown_hours);
+    const delayRaw = Number(parsed.delay_seconds);
+    const tpl =
+      typeof parsed.template_message === 'string' && parsed.template_message.trim()
+        ? parsed.template_message.trim().slice(0, 1500)
+        : DEFAULT_WA_AUTO_REPLY_CONFIG.template_message;
+    return {
+      enabled:
+        parsed.enabled !== undefined
+          ? Boolean(parsed.enabled)
+          : DEFAULT_WA_AUTO_REPLY_CONFIG.enabled,
+      cooldown_hours: Number.isFinite(cooldownRaw)
+        ? Math.min(168, Math.max(1, Math.round(cooldownRaw)))
+        : DEFAULT_WA_AUTO_REPLY_CONFIG.cooldown_hours,
+      delay_seconds: Number.isFinite(delayRaw)
+        ? Math.min(30, Math.max(1, Math.round(delayRaw)))
+        : DEFAULT_WA_AUTO_REPLY_CONFIG.delay_seconds,
+      template_message: tpl,
+    };
+  } catch {
+    return { ...DEFAULT_WA_AUTO_REPLY_CONFIG };
+  }
+}
+
+export async function updateWhatsAppAutoReplyConfig(
+  patch: Partial<WaAutoReplyConfig>
+): Promise<WaAutoReplyConfig> {
+  const current = await getWhatsAppAutoReplyConfig();
+  const next: WaAutoReplyConfig = {
+    enabled: patch.enabled !== undefined ? Boolean(patch.enabled) : current.enabled,
+    cooldown_hours:
+      patch.cooldown_hours !== undefined
+        ? Math.min(168, Math.max(1, Math.round(Number(patch.cooldown_hours) || current.cooldown_hours)))
+        : current.cooldown_hours,
+    delay_seconds:
+      patch.delay_seconds !== undefined
+        ? Math.min(30, Math.max(1, Math.round(Number(patch.delay_seconds) || current.delay_seconds)))
+        : current.delay_seconds,
+    template_message:
+      typeof patch.template_message === 'string' && patch.template_message.trim()
+        ? patch.template_message.trim().slice(0, 1500)
+        : current.template_message,
+  };
+  const serialized = JSON.stringify(next);
+  const existing = await db.queryOne<{ key: string }>(
+    "SELECT key FROM system_settings WHERE key = 'whatsapp_auto_reply_config'"
+  );
+  if (existing) {
+    await db.run(
+      "UPDATE system_settings SET value = $1, updated_at = CURRENT_TIMESTAMP WHERE key = 'whatsapp_auto_reply_config'",
+      [serialized]
+    );
+  } else {
+    await db.run(
+      "INSERT INTO system_settings (key, value, description) VALUES ('whatsapp_auto_reply_config', $1, 'Konfigurasi balasan otomatis pesan masuk WhatsApp Gateway')",
+      [serialized]
+    );
+  }
+  return next;
+}
+
+export async function getWhatsAppAutoReplyContext(): Promise<{
+  isp_name: string;
+  admin_phone: string;
+  admin_wa_link: string;
+}> {
+  const row = await db.queryOne<{ isp_name: string | null; isp_phone: string | null }>(
+    'SELECT isp_name, isp_phone FROM billing_settings ORDER BY id ASC LIMIT 1'
+  );
+  const ispName = String(row?.isp_name || 'Khalifa Network').trim() || 'Khalifa Network';
+  const adminPhone = String(row?.isp_phone || '').trim() || '-';
+  const adminWaLink = normalizeWhatsappPhone(adminPhone);
+  return {
+    isp_name: ispName,
+    admin_phone: adminPhone,
+    admin_wa_link: adminWaLink,
+  };
+}
+
+export function renderAutoReplyMessage(
+  template: string,
+  ctx: { isp_name: string; admin_phone: string; admin_wa_link: string }
+): string {
+  let out = renderWaTemplate(template, {
+    isp_name: ctx.isp_name,
+    admin_phone: ctx.admin_phone,
+    admin_wa_link: ctx.admin_wa_link,
+  });
+  if (!ctx.admin_wa_link) {
+    out = out.replace(/^.*https:\/\/wa\.me\/.*\r?\n?/gm, '');
+  }
+  return out.trim();
+}
+
+function hasReplyableUserContent(message: Record<string, unknown> | null | undefined): boolean {
+  if (!message || typeof message !== 'object') return false;
+  const contentKeys = [
+    'conversation',
+    'extendedTextMessage',
+    'imageMessage',
+    'videoMessage',
+    'documentMessage',
+    'documentWithCaptionMessage',
+    'audioMessage',
+    'stickerMessage',
+    'locationMessage',
+    'liveLocationMessage',
+    'contactMessage',
+    'contactsArrayMessage',
+    'buttonsResponseMessage',
+    'listResponseMessage',
+    'templateButtonReplyMessage',
+  ];
+  return contentKeys.some((k) => Boolean(message[k]));
+}
+
+async function handleIncomingAutoReply(
+  sock: WASocket,
+  currentGen: number,
+  upsert: { type?: string; messages?: Array<any> }
+): Promise<void> {
+  if (currentGen !== socketGeneration || activeBaileysSock !== sock) return;
+  if (upsert?.type !== 'notify' || !Array.isArray(upsert.messages) || upsert.messages.length === 0) return;
+
+  const cfg = await getWhatsAppAutoReplyConfig();
+  if (!cfg.enabled) return;
+
+  const nowMs = Date.now();
+  const cooldownMs = Math.max(1, cfg.cooldown_hours) * 3_600_000;
+  const maxAgeMs = 120_000; // ignore messages older than 2 minutes
+  const ownPhone = (sock.user?.id || '').split(':')[0].split('@')[0].replace(/\D+/g, '');
+
+  // Prune stale cooldown entries occasionally
+  if (autoReplyLastSentMap.size > 500) {
+    const pruneBefore = nowMs - 7 * 86_400_000;
+    for (const [k, ts] of autoReplyLastSentMap.entries()) {
+      if (ts < pruneBefore) autoReplyLastSentMap.delete(k);
+    }
+  }
+
+  for (const msg of upsert.messages) {
+    const key = msg?.key;
+    if (!key || key.fromMe) continue;
+    const remoteJid = String(key.remoteJid || '').trim();
+    if (!remoteJid) continue;
+    // Strictly reply to private chats only (ignore groups, status/broadcast, channels/newsletters)
+    if (
+      remoteJid.endsWith('@g.us') ||
+      remoteJid.endsWith('@broadcast') ||
+      remoteJid.endsWith('@newsletter') ||
+      remoteJid === 'status@broadcast' ||
+      (!remoteJid.endsWith('@s.whatsapp.net') && !remoteJid.endsWith('@lid'))
+    ) {
+      continue;
+    }
+
+    const senderDigits = remoteJid.split('@')[0].split(':')[0].replace(/\D+/g, '');
+    if (ownPhone && senderDigits === ownPhone) continue;
+
+    if (!hasReplyableUserContent(msg.message as Record<string, unknown> | undefined)) continue;
+
+    // Ignore old queued messages arriving during reconnect
+    const rawTs = Number(msg.messageTimestamp || 0);
+    if (Number.isFinite(rawTs) && rawTs > 0) {
+      const msgMs = rawTs < 10_000_000_000 ? rawTs * 1000 : rawTs;
+      if (nowMs - msgMs > maxAgeMs) continue;
+    }
+
+    const lastSent = autoReplyLastSentMap.get(remoteJid) || 0;
+    if (lastSent > 0 && nowMs - lastSent < cooldownMs) continue;
+
+    // Reserve cooldown slot immediately to prevent burst duplicates
+    autoReplyLastSentMap.set(remoteJid, nowMs);
+
+    const delayMs = Math.max(1, cfg.delay_seconds) * 1000;
+    setTimeout(() => {
+      void (async () => {
+        if (currentGen !== socketGeneration || activeBaileysSock !== sock) return;
+        try {
+          const ctx = await getWhatsAppAutoReplyContext();
+          const replyText = renderAutoReplyMessage(cfg.template_message, ctx);
+          if (!replyText) return;
+          await sock.sendMessage(remoteJid, { text: replyText });
+        } catch (err) {
+          // Allow retry on next message if send failed
+          autoReplyLastSentMap.delete(remoteJid);
+          console.warn('[WA AutoReply] Gagal membalas pesan masuk:', err instanceof Error ? err.message : err);
+        }
+      })();
+    }, delayMs);
+  }
 }
 
 export async function getWhatsAppSessionInfo(): Promise<WaSessionInfo> {
@@ -286,6 +506,11 @@ async function launchBaileysSocket(sessionId: number, options: { allowQr: boolea
     sock.ev.on('creds.update', () => {
       if (currentGen !== socketGeneration) return;
       saveCreds().catch((err) => console.error('[WA Baileys] saveCreds error:', err));
+    });
+
+    sock.ev.on('messages.upsert', (upsert) => {
+      if (currentGen !== socketGeneration) return;
+      void handleIncomingAutoReply(sock, currentGen, upsert);
     });
 
     sock.ev.on('connection.update', async (update) => {

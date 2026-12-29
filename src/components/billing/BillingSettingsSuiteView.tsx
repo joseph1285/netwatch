@@ -25,6 +25,7 @@ import { useAppStore } from '../../store/authStore';
 import { Button, Input, Panel, Select, useToast } from '../ui';
 import { BillingStatusBadge } from './BillingStatus';
 import { PortalEditorSettingsPanel } from './PortalEditorSettingsPanel';
+import { WaAutoReplyCard } from './WaAutoReplyCard';
 
 export type SettingsSection =
   | 'whatsapp'
@@ -1000,6 +1001,8 @@ export function BillingSettingsSuiteView({ section }: { section: SettingsSection
             )}
           </Panel>
         </div>
+
+        <WaAutoReplyCard />
 
         {/* Editable Templates */}
         <Panel className="p-5 space-y-4">
