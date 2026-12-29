@@ -594,6 +594,73 @@ export class MonitoringScheduler {
             ]
           );
         }
+
+        // Mirror live PPPoE session status into billing customers/services so
+        // Status Pelanggan stays in sync even when Telegram offline alerts are off.
+        try {
+          const liveByUser = new Map<string, { online: boolean; ipAddress: string }>();
+          for (const u of collectedPppoeUsers) {
+            const key = String(u.username || '').trim().toLowerCase();
+            if (!key) continue;
+            const isActive = u.status === 'active';
+            const prev = liveByUser.get(key);
+            if (!prev || (isActive && !prev.online)) {
+              liveByUser.set(key, { online: isActive, ipAddress: String(u.ipAddress || '').trim() });
+            }
+          }
+
+          if (liveByUser.size > 0) {
+            const syncedAtIso = new Date().toISOString();
+            const linkedRows = await db.query<{
+              customer_id: number;
+              service_id: number;
+              pppoe_username: string;
+              connection_status: string;
+              ip_address: string;
+            }>(
+              `SELECT c.id as customer_id,
+                      cs.id as service_id,
+                      cs.pppoe_username,
+                      COALESCE(c.connection_status, 'unknown') as connection_status,
+                      COALESCE(cs.ip_address, '') as ip_address
+               FROM customers c
+               JOIN customer_services cs ON cs.customer_id = c.id AND cs.is_active = 1
+               LEFT JOIN routers r ON r.id = cs.router_id
+               WHERE c.is_deleted = 0
+                 AND COALESCE(NULLIF(cs.service_type, ''), 'pppoe') = 'pppoe'
+                 AND TRIM(COALESCE(cs.pppoe_username, '')) != ''
+                 AND (cs.router_id IS NULL OR LOWER(TRIM(COALESCE(r.host, ''))) = LOWER(TRIM($1)))`,
+              [dev.management_ip]
+            );
+
+            for (const lr of linkedRows) {
+              const live = liveByUser.get(String(lr.pppoe_username || '').trim().toLowerCase());
+              if (!live) continue;
+              const nextStatus = live.online ? 'online' : 'offline';
+              if (lr.connection_status !== nextStatus) {
+                await db.run(
+                  `UPDATE customers SET connection_status = $1, updated_at = CURRENT_TIMESTAMP WHERE id = $2`,
+                  [nextStatus, lr.customer_id]
+                );
+              }
+              if (live.online) {
+                if (live.ipAddress && live.ipAddress !== lr.ip_address) {
+                  await db.run(
+                    `UPDATE customer_services SET ip_address = $1, last_online_at = $2, updated_at = CURRENT_TIMESTAMP WHERE id = $3`,
+                    [live.ipAddress, syncedAtIso, lr.service_id]
+                  );
+                } else {
+                  await db.run(
+                    `UPDATE customer_services SET last_online_at = $1, updated_at = CURRENT_TIMESTAMP WHERE id = $2`,
+                    [syncedAtIso, lr.service_id]
+                  );
+                }
+              }
+            }
+          }
+        } catch {
+          // Billing tables may not exist in standalone telemetry mode
+        }
       }
 
       // 4. Persist Device Metrics & Current Snapshot

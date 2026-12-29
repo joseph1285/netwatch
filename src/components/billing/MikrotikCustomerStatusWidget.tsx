@@ -25,6 +25,7 @@ export interface MikrotikLinkedCustomerData {
   pppoe: { total: number; online: number; offline: number };
   staticIp: { total: number; online: number; offline: number };
   hotspot: { total: number; online: number; offline: number };
+  lastUpdatedAt?: string | null;
   customers: MikrotikLinkedCustomerItem[];
 }
 
@@ -120,6 +121,21 @@ export const MikrotikCustomerStatusWidget: React.FC<{
               <span className="font-semibold text-[#DC2626] dark:text-rose-400">
                 {offline} Offline
               </span>
+              {data?.lastUpdatedAt && (
+                <>
+                  {' '}·{' '}
+                  <span className="font-mono text-[11px] opacity-80">
+                    Update{' '}
+                    {(() => {
+                      const raw = String(data.lastUpdatedAt);
+                      const d = new Date(raw.includes('T') ? raw : `${raw.replace(' ', 'T')}Z`);
+                      return Number.isFinite(d.getTime())
+                        ? d.toLocaleTimeString('id-ID', { hour12: false })
+                        : raw;
+                    })()}
+                  </span>
+                </>
+              )}
             </p>
           </div>
 
