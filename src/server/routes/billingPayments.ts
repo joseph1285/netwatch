@@ -297,7 +297,7 @@ router.post('/billing/payments', requirePermission('payments:write'), async (req
     customerId,
     invoiceIds: Array.isArray(b.invoiceIds) ? b.invoiceIds.map(Number) : undefined,
     cashAccountId,
-    paymentMethod: ['cash', 'bank_transfer', 'qris', 'va', 'manual'].includes(b.paymentMethod)
+    paymentMethod: ['cash', 'bank_transfer', 'qris', 'va', 'dana', 'seabank', 'manual'].includes(b.paymentMethod)
       ? b.paymentMethod
       : 'cash',
     amount: amountVal,

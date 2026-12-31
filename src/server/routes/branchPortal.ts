@@ -487,8 +487,8 @@ router.post('/cabang/payments', requireBranchAuth, async (req: BranchAuthenticat
     return;
   }
 
-  const paymentMethod = ['cash', 'bank_transfer', 'qris', 'va', 'manual'].includes(b.paymentMethod)
-    ? (b.paymentMethod as 'cash' | 'bank_transfer' | 'qris' | 'va' | 'manual')
+  const paymentMethod = ['cash', 'bank_transfer', 'qris', 'va', 'dana', 'seabank', 'manual'].includes(b.paymentMethod)
+    ? (b.paymentMethod as 'cash' | 'bank_transfer' | 'qris' | 'va' | 'dana' | 'seabank' | 'manual')
     : 'cash';
 
   // Load branch settings (fee_amount & allowed cash accounts restriction) once server-side

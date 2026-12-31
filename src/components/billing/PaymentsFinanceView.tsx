@@ -127,7 +127,7 @@ export function PaymentsFinanceView({ mode }: { mode: 'payments' | 'finance' }) 
   const [payModalOpen, setPayModalOpen] = useState(false);
   const [payCustomerId, setPayCustomerId] = useState('');
   const [selectedInvoiceIds, setSelectedInvoiceIds] = useState<number[]>([]);
-  const [payMethod, setPayMethod] = useState<'cash' | 'bank_transfer' | 'qris' | 'va' | 'manual'>('cash');
+  const [payMethod, setPayMethod] = useState<'cash' | 'bank_transfer' | 'qris' | 'va' | 'dana' | 'seabank' | 'manual'>('cash');
   const [cashAccountId, setCashAccountId] = useState('1');
   const [payAmount, setPayAmount] = useState('');
   const [payAdminFee, setPayAdminFee] = useState('0');
@@ -872,6 +872,8 @@ export function PaymentsFinanceView({ mode }: { mode: 'payments' | 'finance' }) 
               <option value="bank_transfer">Transfer Bank</option>
               <option value="qris">QRIS</option>
               <option value="va">Virtual Account</option>
+              <option value="dana">DANA</option>
+              <option value="seabank">SeaBank</option>
               <option value="manual">Manual Admin</option>
             </Select>
             <Select value={filterStatus} onChange={(e) => setFilterStatus(e.target.value)}>
@@ -1089,6 +1091,8 @@ export function PaymentsFinanceView({ mode }: { mode: 'payments' | 'finance' }) 
                 <option value="bank_transfer">Transfer Bank</option>
                 <option value="qris">QRIS</option>
                 <option value="va">Virtual Account</option>
+                <option value="dana">DANA</option>
+                <option value="seabank">SeaBank</option>
                 <option value="manual">Pembayaran Manual Admin</option>
               </Select>
             </div>

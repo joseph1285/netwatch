@@ -300,6 +300,8 @@ export function HotspotSalesView() {
                 <option value="qris">QRIS</option>
                 <option value="bank_transfer">Transfer Bank</option>
                 <option value="va">Virtual Account</option>
+                <option value="dana">DANA</option>
+                <option value="seabank">SeaBank</option>
               </Select>
             </div>
 

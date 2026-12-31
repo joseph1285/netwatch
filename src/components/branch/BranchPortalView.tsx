@@ -255,7 +255,7 @@ export function BranchPortalView() {
   const [payCustomerId, setPayCustomerId] = useState('');
   const [payAmount, setPayAmount] = useState('');
   const [payDate, setPayDate] = useState(new Date().toISOString().slice(0, 10));
-  const [payMethod, setPayMethod] = useState<'cash' | 'bank_transfer' | 'qris' | 'va' | 'manual'>('cash');
+  const [payMethod, setPayMethod] = useState<'cash' | 'bank_transfer' | 'qris' | 'va' | 'dana' | 'seabank' | 'manual'>('cash');
   const [payCashAccountId, setPayCashAccountId] = useState('');
   const [payNotes, setPayNotes] = useState('');
   const [payProofName, setPayProofName] = useState('');
@@ -1410,6 +1410,8 @@ export function BranchPortalView() {
                 <option value="bank_transfer">Transfer Bank</option>
                 <option value="qris">QRIS</option>
                 <option value="va">Virtual Account</option>
+                <option value="dana">DANA</option>
+                <option value="seabank">SeaBank</option>
                 <option value="manual">Setoran Manual</option>
               </Select>
             </div>

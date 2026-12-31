@@ -93,7 +93,7 @@ export function InvoicesView() {
 
   // Quick Pay modal state
   const [quickPayTarget, setQuickPayTarget] = useState<InvoiceRow | null>(null);
-  const [qpMethod, setQpMethod] = useState<'cash' | 'bank_transfer' | 'qris' | 'va' | 'manual'>('cash');
+  const [qpMethod, setQpMethod] = useState<'cash' | 'bank_transfer' | 'qris' | 'va' | 'dana' | 'seabank' | 'manual'>('cash');
   const [qpCashAccountId, setQpCashAccountId] = useState('');
   const [qpAmount, setQpAmount] = useState('');
   const [qpAdminFee, setQpAdminFee] = useState('0');
@@ -392,6 +392,8 @@ export function InvoicesView() {
                 <option value="bank_transfer">Transfer Bank</option>
                 <option value="qris">QRIS</option>
                 <option value="va">Virtual Account</option>
+                <option value="dana">DANA</option>
+                <option value="seabank">SeaBank</option>
                 <option value="manual">Pembayaran Manual Admin</option>
               </Select>
             </div>

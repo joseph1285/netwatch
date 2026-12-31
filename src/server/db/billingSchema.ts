@@ -233,7 +233,7 @@ export function initBillingSqliteTables(sqliteDb: DatabaseSync): void {
       idempotency_key TEXT UNIQUE,
       customer_id INTEGER NOT NULL REFERENCES customers(id) ON DELETE CASCADE,
       cash_account_id INTEGER REFERENCES cash_accounts(id) ON DELETE SET NULL,
-      payment_method TEXT NOT NULL CHECK (payment_method IN ('cash', 'bank_transfer', 'qris', 'va', 'manual')),
+      payment_method TEXT NOT NULL CHECK (payment_method IN ('cash', 'bank_transfer', 'qris', 'va', 'dana', 'seabank', 'manual')),
       amount INTEGER NOT NULL DEFAULT 0,
       admin_fee INTEGER NOT NULL DEFAULT 0,
       total_paid INTEGER NOT NULL DEFAULT 0,
@@ -1139,7 +1139,7 @@ export function initBillingSqliteTables(sqliteDb: DatabaseSync): void {
   const paySchemaRow = sqliteDb
     .prepare(`SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'payments'`)
     .get() as { sql?: string } | undefined;
-  if (paySchemaRow?.sql && !paySchemaRow.sql.includes("'rejected'")) {
+  if (paySchemaRow?.sql && (!paySchemaRow.sql.includes("'rejected'") || !paySchemaRow.sql.includes("'seabank'"))) {
     const existingCols = (
       sqliteDb.prepare('PRAGMA table_info(payments)').all() as Array<{ name: string }>
     ).map((c) => c.name);
@@ -1160,7 +1160,7 @@ export function initBillingSqliteTables(sqliteDb: DatabaseSync): void {
           idempotency_key TEXT UNIQUE,
           customer_id INTEGER NOT NULL REFERENCES customers(id) ON DELETE CASCADE,
           cash_account_id INTEGER REFERENCES cash_accounts(id) ON DELETE SET NULL,
-          payment_method TEXT NOT NULL CHECK (payment_method IN ('cash', 'bank_transfer', 'qris', 'va', 'manual')),
+          payment_method TEXT NOT NULL CHECK (payment_method IN ('cash', 'bank_transfer', 'qris', 'va', 'dana', 'seabank', 'manual')),
           amount INTEGER NOT NULL DEFAULT 0,
           admin_fee INTEGER NOT NULL DEFAULT 0,
           total_paid INTEGER NOT NULL DEFAULT 0,

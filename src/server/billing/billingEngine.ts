@@ -803,6 +803,10 @@ function formatPaymentMethodLabel(method: string): string {
       return 'QRIS';
     case 'va':
       return 'Virtual Account';
+    case 'dana':
+      return 'DANA';
+    case 'seabank':
+      return 'SeaBank';
     default:
       return 'Manual';
   }
@@ -967,7 +971,7 @@ export async function recordAndVerifyPayment(params: {
   customerId: number;
   invoiceIds?: number[];
   cashAccountId: number;
-  paymentMethod: 'cash' | 'bank_transfer' | 'qris' | 'va' | 'manual';
+  paymentMethod: 'cash' | 'bank_transfer' | 'qris' | 'va' | 'dana' | 'seabank' | 'manual';
   amount: number;
   adminFee?: number;
   status?: 'pending' | 'verified';

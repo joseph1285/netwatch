@@ -229,7 +229,7 @@ export function BillingDashboardsView({ mode }: { mode: 'utama' | 'billing' }) {
   const [selectedCust, setSelectedCust] = useState<QuickCustomer | null>(null);
   const [selectedInvoiceId, setSelectedInvoiceId] = useState<string>('auto');
   const [quickCashAccountId, setQuickCashAccountId] = useState<string>('');
-  const [quickMethod, setQuickMethod] = useState<'cash' | 'bank_transfer' | 'qris' | 'va' | 'manual'>('cash');
+  const [quickMethod, setQuickMethod] = useState<'cash' | 'bank_transfer' | 'qris' | 'va' | 'dana' | 'seabank' | 'manual'>('cash');
   const [quickAmount, setQuickAmount] = useState('');
   const [quickAdminFee, setQuickAdminFee] = useState('0');
   const [quickNotes, setQuickNotes] = useState('');
@@ -708,6 +708,8 @@ export function BillingDashboardsView({ mode }: { mode: 'utama' | 'billing' }) {
                         <option value="bank_transfer">Transfer Bank</option>
                         <option value="qris">QRIS</option>
                         <option value="va">Virtual Account</option>
+                        <option value="dana">DANA</option>
+                        <option value="seabank">SeaBank</option>
                         <option value="manual">Manual Admin</option>
                       </Select>
                     </div>
