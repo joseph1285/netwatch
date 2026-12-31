@@ -15,18 +15,57 @@ router.use(requireAuth);
 // --- CASH ACCOUNTS & BANK REKENING ---
 router.get('/billing/cash-accounts', requirePermission('payments:read'), async (req, res) => {
   const includeArchived = req.query.includeArchived === '1' || req.query.includeArchived === 'true';
+  const startDate = /^\d{4}-\d{2}-\d{2}$/.test(String(req.query.startDate || '').trim())
+    ? String(req.query.startDate).trim()
+    : '';
+  const endDate = /^\d{4}-\d{2}-\d{2}$/.test(String(req.query.endDate || '').trim())
+    ? String(req.query.endDate).trim()
+    : '';
   const whereSql = includeArchived ? '' : 'WHERE COALESCE(ca.is_archived, 0) = 0';
+
+  const hasRange = Boolean(startDate && endDate);
+  const queryParams: unknown[] = hasRange ? [startDate, endDate] : [];
+  const payRangeCond = hasRange ? 'AND p.paid_at BETWEEN $1 AND $2' : '';
+  const expRangeCond = hasRange ? 'AND e.expense_date BETWEEN $1 AND $2' : '';
+
   const rows = await db.query(
     `SELECT ca.*,
             (SELECT COUNT(*) FROM payments p WHERE p.cash_account_id = ca.id AND p.is_deleted = 0) as payment_count,
             (SELECT COUNT(*) FROM expenses e WHERE e.cash_account_id = ca.id AND e.is_deleted = 0) as expense_count,
-            (SELECT COALESCE(SUM(p.total_paid), 0) FROM payments p WHERE p.cash_account_id = ca.id AND p.is_deleted = 0 AND p.status = 'verified') as verified_income,
-            (SELECT COALESCE(SUM(e.amount), 0) FROM expenses e WHERE e.cash_account_id = ca.id AND e.is_deleted = 0) as total_expense
+            (SELECT COALESCE(SUM(COALESCE(p.hq_net_amount, MAX(0, p.total_paid - COALESCE(p.branch_share_amount, 0)))), 0)
+             FROM payments p WHERE p.cash_account_id = ca.id AND p.is_deleted = 0 AND p.status = 'verified') as verified_income,
+            (SELECT COALESCE(SUM(e.amount), 0)
+             FROM expenses e WHERE e.cash_account_id = ca.id AND e.is_deleted = 0) as total_expense,
+            (SELECT COUNT(*) FROM payments p
+             WHERE p.cash_account_id = ca.id AND p.is_deleted = 0 AND p.status = 'verified' ${payRangeCond}) as period_payment_count,
+            (SELECT COUNT(*) FROM expenses e
+             WHERE e.cash_account_id = ca.id AND e.is_deleted = 0 ${expRangeCond}) as period_expense_count,
+            (SELECT COALESCE(SUM(COALESCE(p.hq_net_amount, MAX(0, p.total_paid - COALESCE(p.branch_share_amount, 0)))), 0)
+             FROM payments p WHERE p.cash_account_id = ca.id AND p.is_deleted = 0 AND p.status = 'verified' ${payRangeCond}) as period_income,
+            (SELECT COALESCE(SUM(e.amount), 0)
+             FROM expenses e WHERE e.cash_account_id = ca.id AND e.is_deleted = 0 ${expRangeCond}) as period_expense
      FROM cash_accounts ca
      ${whereSql}
-     ORDER BY COALESCE(ca.is_default, 0) DESC, ca.id ASC`
+     ORDER BY COALESCE(ca.is_default, 0) DESC, ca.id ASC`,
+    queryParams
   );
-  res.json(rows);
+
+  const normalized = rows.map((r) => {
+    const row = r as Record<string, unknown>;
+    const periodIncome = Number(row.period_income || 0);
+    const periodExpense = Number(row.period_expense || 0);
+    return {
+      ...row,
+      period_filtered: hasRange,
+      period_income: periodIncome,
+      period_expense: periodExpense,
+      period_balance: periodIncome - periodExpense,
+      period_payment_count: Number(row.period_payment_count || 0),
+      period_expense_count: Number(row.period_expense_count || 0),
+    };
+  });
+
+  res.json(normalized);
 });
 
 router.post('/billing/cash-accounts', requirePermission('payments:write'), async (req: AuthenticatedRequest, res) => {
@@ -179,8 +218,15 @@ router.get('/billing/payments', requirePermission('payments:read'), async (req, 
   const cashAccountId = Number(req.query.cashAccountId || 0);
   const branchId = Number(req.query.branchId || 0);
   const search = String(req.query.search || '').trim();
-  const startDate = String(req.query.startDate || '').trim();
-  const endDate = String(req.query.endDate || '').trim();
+  const monthParam = String(req.query.month || '').trim();
+  let startDate = String(req.query.startDate || '').trim();
+  let endDate = String(req.query.endDate || '').trim();
+  if (/^\d{4}-\d{2}$/.test(monthParam) && !startDate && !endDate) {
+    const [yStr, mStr] = monthParam.split('-');
+    const lastDay = new Date(Number(yStr), Number(mStr), 0).getDate();
+    startDate = `${monthParam}-01`;
+    endDate = `${monthParam}-${String(lastDay).padStart(2, '0')}`;
+  }
   const page = Math.max(1, Number(req.query.page || 1));
   const limit = Math.min(200, Math.max(10, Number(req.query.limit || 25)));
   const offset = (page - 1) * limit;
@@ -219,8 +265,19 @@ router.get('/billing/payments', requirePermission('payments:read'), async (req, 
   }
 
   const whereSql = where.join(' AND ');
-  const countRow = await db.queryOne<{ cnt: number }>(
-    `SELECT COUNT(*) as cnt
+  const summaryRow = await db.queryOne<{
+    cnt: number;
+    verified_hq_net_total: number;
+    verified_branch_fee_total: number;
+    verified_gross_total: number;
+    pending_count: number;
+  }>(
+    `SELECT
+       COUNT(*) as cnt,
+       COALESCE(SUM(CASE WHEN py.status = 'verified' THEN COALESCE(py.hq_net_amount, MAX(0, py.total_paid - COALESCE(py.branch_share_amount, 0))) ELSE 0 END), 0) as verified_hq_net_total,
+       COALESCE(SUM(CASE WHEN py.status = 'verified' THEN COALESCE(py.branch_share_amount, 0) ELSE 0 END), 0) as verified_branch_fee_total,
+       COALESCE(SUM(CASE WHEN py.status = 'verified' THEN py.total_paid ELSE 0 END), 0) as verified_gross_total,
+       SUM(CASE WHEN py.status = 'pending' THEN 1 ELSE 0 END) as pending_count
      FROM payments py
      JOIN customers c ON c.id = py.customer_id
      LEFT JOIN branches br ON br.id = py.submitted_by_branch_id
@@ -239,12 +296,24 @@ router.get('/billing/payments', requirePermission('payments:read'), async (req, 
      LEFT JOIN cash_accounts ca ON ca.id = py.cash_account_id
      LEFT JOIN branches br ON br.id = py.submitted_by_branch_id
      WHERE ${whereSql}
-     ORDER BY py.id DESC
+     ORDER BY py.paid_at DESC, py.id DESC
      LIMIT $${params.length + 1} OFFSET $${params.length + 2}`,
     [...params, limit, offset]
   );
 
-  res.json({ items, total: Number(countRow?.cnt || 0), page, limit });
+  res.json({
+    items,
+    total: Number(summaryRow?.cnt || 0),
+    page,
+    limit,
+    summary: {
+      totalPayments: Number(summaryRow?.cnt || 0),
+      verifiedHqNetTotal: Number(summaryRow?.verified_hq_net_total || 0),
+      verifiedBranchFeeTotal: Number(summaryRow?.verified_branch_fee_total || 0),
+      verifiedGrossTotal: Number(summaryRow?.verified_gross_total || 0),
+      pendingCount: Number(summaryRow?.pending_count || 0),
+    },
+  });
 });
 
 router.post('/billing/payments', requirePermission('payments:write'), async (req: AuthenticatedRequest, res) => {

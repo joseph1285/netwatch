@@ -72,6 +72,12 @@ interface CashAccount {
   expense_count?: number;
   verified_income?: number;
   total_expense?: number;
+  period_filtered?: boolean;
+  period_income?: number;
+  period_expense?: number;
+  period_balance?: number;
+  period_payment_count?: number;
+  period_expense_count?: number;
 }
 
 interface PaymentRow {
@@ -113,8 +119,20 @@ export function PaymentsFinanceView({ mode }: { mode: 'payments' | 'finance' }) 
   const [filterStatus, setFilterStatus] = useState('all');
   const [filterMethod, setFilterMethod] = useState('all');
   const [filterBranchId, setFilterBranchId] = useState('all');
-  const [startDate, setStartDate] = useState(() => getLocalPeriod() + '-01');
-  const [endDate, setEndDate] = useState(() => getLocalDate());
+  const getMonthBounds = (ym: string) => {
+    const [yStr, mStr] = ym.split('-');
+    const lastDay = new Date(Number(yStr), Number(mStr), 0).getDate();
+    return {
+      start: `${ym}-01`,
+      end: `${ym}-${String(lastDay).padStart(2, '0')}`,
+    };
+  };
+  const [payPeriodMode, setPayPeriodMode] = useState<'month' | 'all'>('month');
+  const [payMonth, setPayMonth] = useState(() => getLocalPeriod());
+  const [financeMonth, setFinanceMonth] = useState(() => getLocalPeriod());
+  const [financeAllTime, setFinanceAllTime] = useState(false);
+  const [startDate, setStartDate] = useState(() => getMonthBounds(getLocalPeriod()).start);
+  const [endDate, setEndDate] = useState(() => getMonthBounds(getLocalPeriod()).end);
 
   // Confirmations & Reject Modal
   const [confirmPaymentAction, setConfirmPaymentAction] = useState<{
@@ -183,11 +201,22 @@ export function PaymentsFinanceView({ mode }: { mode: 'payments' | 'finance' }) 
   });
 
   const { data: cashAccounts = [] } = useQuery({
-    queryKey: ['billing-cash-accounts', mode === 'finance' && showArchivedAccounts],
-    queryFn: () =>
-      apiFetch<CashAccount[]>(
-        `/api/billing/cash-accounts${mode === 'finance' && showArchivedAccounts ? '?includeArchived=1' : ''}`
-      ),
+    queryKey: [
+      'billing-cash-accounts',
+      mode === 'finance' && showArchivedAccounts,
+      mode === 'finance' && !financeAllTime ? startDate : '',
+      mode === 'finance' && !financeAllTime ? endDate : '',
+    ],
+    queryFn: () => {
+      const qs = new URLSearchParams();
+      if (mode === 'finance' && showArchivedAccounts) qs.set('includeArchived', '1');
+      if (mode === 'finance' && !financeAllTime && startDate && endDate) {
+        qs.set('startDate', startDate);
+        qs.set('endDate', endDate);
+      }
+      const query = qs.toString();
+      return apiFetch<CashAccount[]>(`/api/billing/cash-accounts${query ? `?${query}` : ''}`);
+    },
   });
   const activeCashAccounts = cashAccounts.filter(
     (ca) => !ca.is_archived && ca.is_active !== 0 && ca.is_active !== false
@@ -206,18 +235,31 @@ export function PaymentsFinanceView({ mode }: { mode: 'payments' | 'finance' }) 
   });
 
   const { data: paymentsData, isLoading: loadingPayments } = useQuery({
-    queryKey: ['billing-payments', search, filterStatus, filterMethod, filterBranchId],
+    queryKey: ['billing-payments', search, filterStatus, filterMethod, filterBranchId, payPeriodMode, payMonth],
     queryFn: () => {
       const qs = new URLSearchParams({
         search,
         status: filterStatus,
         method: filterMethod,
-        limit: '50',
+        limit: '100',
       });
       if (filterBranchId !== 'all') {
         qs.set('branchId', filterBranchId);
       }
-      return apiFetch<{ items: PaymentRow[]; total: number }>(`/api/billing/payments?${qs.toString()}`);
+      if (payPeriodMode === 'month' && /^\d{4}-\d{2}$/.test(payMonth)) {
+        qs.set('month', payMonth);
+      }
+      return apiFetch<{
+        items: PaymentRow[];
+        total: number;
+        summary?: {
+          totalPayments: number;
+          verifiedHqNetTotal: number;
+          verifiedBranchFeeTotal: number;
+          verifiedGrossTotal: number;
+          pendingCount: number;
+        };
+      }>(`/api/billing/payments?${qs.toString()}`);
     },
     enabled: mode === 'payments',
   });
@@ -799,18 +841,25 @@ export function PaymentsFinanceView({ mode }: { mode: 'payments' | 'finance' }) 
   if (mode === 'payments') {
     const payItems = paymentsData?.items || [];
     const verifiedPayItems = payItems.filter((p) => p.status === 'verified');
-    const totalVerifiedSum = verifiedPayItems.reduce(
-      (acc, p) =>
-        acc +
-        Number(
-          p.hq_net_amount !== undefined
-            ? p.hq_net_amount
-            : Math.max(0, Number(p.total_paid || 0) - Number(p.branch_share_amount || 0))
-        ),
-      0
-    );
-    const totalVerifiedBranchFee = verifiedPayItems.reduce((acc, p) => acc + Number(p.branch_share_amount || 0), 0);
-    const pendingCount = payItems.filter((p) => p.status === 'pending').length;
+    const totalVerifiedSum =
+      paymentsData?.summary?.verifiedHqNetTotal ??
+      verifiedPayItems.reduce(
+        (acc, p) =>
+          acc +
+          Number(
+            p.hq_net_amount !== undefined
+              ? p.hq_net_amount
+              : Math.max(0, Number(p.total_paid || 0) - Number(p.branch_share_amount || 0))
+          ),
+        0
+      );
+    const totalVerifiedBranchFee =
+      paymentsData?.summary?.verifiedBranchFeeTotal ??
+      verifiedPayItems.reduce((acc, p) => acc + Number(p.branch_share_amount || 0), 0);
+    const pendingCount =
+      paymentsData?.summary?.pendingCount ?? payItems.filter((p) => p.status === 'pending').length;
+    const payPeriodLabel =
+      payPeriodMode === 'month' ? formatPeriodeIndo(payMonth) : 'Semua Bulan';
 
     return (
       <div className="space-y-6">
@@ -842,9 +891,9 @@ export function PaymentsFinanceView({ mode }: { mode: 'payments' | 'finance' }) 
 
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
           <StatCard
-            label="Total Pembayaran Tampil"
-            value={paymentsData?.total ?? payItems.length}
-            hint="Transaksi sesuai filter"
+            label={`Total Pembayaran (${payPeriodLabel})`}
+            value={paymentsData?.summary?.totalPayments ?? paymentsData?.total ?? payItems.length}
+            hint={payPeriodMode === 'month' ? `Periode ${payPeriodLabel}` : 'Seluruh riwayat pembayaran'}
             icon={<Receipt className="h-4 w-4" />}
             accent="purple"
           />
@@ -853,8 +902,8 @@ export function PaymentsFinanceView({ mode }: { mode: 'payments' | 'finance' }) 
             value={formatRupiah(totalVerifiedSum)}
             hint={
               totalVerifiedBranchFee > 0
-                ? `Fee Cabang: ${formatRupiah(totalVerifiedBranchFee)}`
-                : 'Masuk ke saldo kas aktif'
+                ? `${payPeriodLabel} · Fee Cabang: ${formatRupiah(totalVerifiedBranchFee)}`
+                : `Total terverifikasi · ${payPeriodLabel}`
             }
             icon={<Wallet className="h-4 w-4" />}
             accent="success"
@@ -862,19 +911,48 @@ export function PaymentsFinanceView({ mode }: { mode: 'payments' | 'finance' }) 
           <StatCard
             label="Menunggu Verifikasi"
             value={pendingCount}
-            hint="Perlu pengecekan admin"
+            hint={`Perlu pengecekan admin · ${payPeriodLabel}`}
             icon={<CheckCircle2 className="h-4 w-4" />}
             accent={pendingCount > 0 ? 'warning' : 'pink'}
           />
         </div>
 
         <Panel className="p-4">
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
-            <SearchField
-              value={search}
-              onChange={setSearch}
-              placeholder="Cari nomor kwitansi, pelanggan, atau cabang..."
-            />
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-3 text-xs">
+            <div className="sm:col-span-2 lg:col-span-1">
+              <SearchField
+                value={search}
+                onChange={setSearch}
+                placeholder="Cari kwitansi / pelanggan..."
+              />
+            </div>
+            <Select
+              value={payPeriodMode}
+              onChange={(e) => {
+                const modeVal = e.target.value === 'all' ? 'all' : 'month';
+                setPayPeriodMode(modeVal);
+                if (modeVal === 'month' && !/^\d{4}-\d{2}$/.test(payMonth)) {
+                  setPayMonth(getLocalPeriod());
+                }
+              }}
+            >
+              <option value="month">Filter Bulanan</option>
+              <option value="all">Semua Bulan</option>
+            </Select>
+            {payPeriodMode === 'month' ? (
+              <Input
+                type="month"
+                value={payMonth}
+                onChange={(e) => {
+                  if (e.target.value) setPayMonth(e.target.value);
+                }}
+                className="py-1.5 text-xs"
+              />
+            ) : (
+              <div className="flex items-center px-3 rounded-xl border border-[#E9E2F0] dark:border-[#2C2240] text-[#766B83] dark:text-slate-400">
+                Semua Periode
+              </div>
+            )}
             <Select value={filterMethod} onChange={(e) => setFilterMethod(e.target.value)}>
               <option value="all">Semua Metode Bayar</option>
               <option value="cash">Tunai</option>
@@ -1339,9 +1417,58 @@ export function PaymentsFinanceView({ mode }: { mode: 'payments' | 'finance' }) 
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          <Input type="date" value={startDate} onChange={(e) => setStartDate(e.target.value)} className="w-36 py-1.5 text-xs" />
+          <Select
+            value={financeAllTime ? 'all' : 'month'}
+            onChange={(e) => {
+              const allMode = e.target.value === 'all';
+              setFinanceAllTime(allMode);
+              if (!allMode) {
+                const targetMonth = /^\d{4}-\d{2}$/.test(financeMonth) ? financeMonth : getLocalPeriod();
+                const bounds = getMonthBounds(targetMonth);
+                setFinanceMonth(targetMonth);
+                setStartDate(bounds.start);
+                setEndDate(bounds.end);
+              }
+            }}
+            className="w-32 py-1.5 text-xs"
+          >
+            <option value="month">Bulanan</option>
+            <option value="all">Semua</option>
+          </Select>
+          {!financeAllTime && (
+            <Input
+              type="month"
+              value={financeMonth}
+              onChange={(e) => {
+                const val = e.target.value;
+                if (!val) return;
+                setFinanceMonth(val);
+                const bounds = getMonthBounds(val);
+                setStartDate(bounds.start);
+                setEndDate(bounds.end);
+              }}
+              className="w-36 py-1.5 text-xs"
+            />
+          )}
+          <Input
+            type="date"
+            value={startDate}
+            onChange={(e) => {
+              setFinanceAllTime(false);
+              setStartDate(e.target.value);
+            }}
+            className="w-36 py-1.5 text-xs"
+          />
           <span className="text-xs text-[#766B83]">s/d</span>
-          <Input type="date" value={endDate} onChange={(e) => setEndDate(e.target.value)} className="w-36 py-1.5 text-xs" />
+          <Input
+            type="date"
+            value={endDate}
+            onChange={(e) => {
+              setFinanceAllTime(false);
+              setEndDate(e.target.value);
+            }}
+            className="w-36 py-1.5 text-xs"
+          />
           <Select
             value={filterCashAccountId}
             onChange={(e) => setFilterCashAccountId(e.target.value)}
@@ -1469,12 +1596,37 @@ export function PaymentsFinanceView({ mode }: { mode: 'payments' | 'finance' }) 
                   {ca.holder_name && (
                     <div className="text-[11px] text-[#766B83] dark:text-slate-400 truncate">a.n. {ca.holder_name}</div>
                   )}
-                  <div className="text-xl font-bold font-mono tabular-nums text-[#16A34A] mt-2">
-                    {formatRupiah(ca.balance)}
-                  </div>
-                  <div className="text-[11px] text-[#766B83] dark:text-slate-400 font-mono mt-0.5">
-                    {ca.payment_count || 0} masuk · {ca.expense_count || 0} keluar
-                  </div>
+                  {(() => {
+                    const showPeriod = !financeAllTime && Boolean(ca.period_filtered);
+                    const displayBalance = showPeriod ? Number(ca.period_balance || 0) : Number(ca.balance || 0);
+                    const inCount = showPeriod ? Number(ca.period_payment_count || 0) : Number(ca.payment_count || 0);
+                    const outCount = showPeriod ? Number(ca.period_expense_count || 0) : Number(ca.expense_count || 0);
+                    return (
+                      <>
+                        <div
+                          className={`text-xl font-bold font-mono tabular-nums mt-2 ${
+                            displayBalance < 0 ? 'text-[#DC2626] dark:text-rose-400' : 'text-[#16A34A] dark:text-emerald-400'
+                          }`}
+                        >
+                          {formatRupiah(displayBalance)}
+                        </div>
+                        <div className="text-[11px] text-[#766B83] dark:text-slate-400 font-mono mt-0.5">
+                          {inCount} masuk · {outCount} keluar
+                          {showPeriod ? ` (${formatPeriodeIndo(financeMonth)})` : ''}
+                        </div>
+                        {showPeriod && (
+                          <div className="text-[11px] text-[#766B83] dark:text-slate-400 font-mono mt-0.5">
+                            Masuk {formatRupiah(ca.period_income || 0)} · Keluar {formatRupiah(ca.period_expense || 0)}
+                          </div>
+                        )}
+                        {showPeriod && (
+                          <div className="text-[10px] text-[#9D8FB5] dark:text-slate-500 font-mono mt-0.5">
+                            Saldo akumulasi: {formatRupiah(ca.balance || 0)}
+                          </div>
+                        )}
+                      </>
+                    );
+                  })()}
                 </div>
 
                 {canWritePayments && (
