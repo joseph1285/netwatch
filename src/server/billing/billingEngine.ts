@@ -16,6 +16,7 @@ import {
 import { runGenieAcsAutoSyncTick } from './genieacsClient.ts';
 import { runOltAutoSyncTick } from './oltClient.ts';
 import { runCustomerOfflineAlertTick } from './customerOfflineNotifier.ts';
+import { runScheduledTelegramBackupTick } from './telegramBackup.ts';
 
 let billingIo: SocketIOServer | null = null;
 let billingWorkerStarted = false;
@@ -1272,12 +1273,13 @@ export async function runAutoIsolirCycle(options: {
        AND c.status = 'active'
        AND c.isolir_exempt = 0
        AND c.is_free_customer = 0
+       AND (COALESCE(c.isolir_postponed_until, '') = '' OR c.isolir_postponed_until < $2)
        AND i.is_deleted = 0
        AND i.status IN ('unpaid', 'partial', 'overdue')
        AND i.remaining_amount > 0
        AND i.due_date <= $1
      ORDER BY i.due_date ASC`,
-    [cutoffDate]
+    [cutoffDate, todayStr]
   );
 
   const seenCustomers = new Set<number>();
@@ -1645,6 +1647,9 @@ async function runScheduledBillingAndIsolirTick(): Promise<void> {
 
     // 4. Scheduled OLT / PON Auto-Sync (HISFOCUS EPON Web HTTP)
     void runOltAutoSyncTick();
+
+    // 5. Scheduled Telegram Database Backup
+    void runScheduledTelegramBackupTick();
   } catch (err) {
     console.error('[Billing Scheduler] Error:', err);
   }

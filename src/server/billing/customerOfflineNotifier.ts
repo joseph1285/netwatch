@@ -431,6 +431,17 @@ export async function evaluateCustomerOfflineAlerts(options?: {
     }
 
     if (curStatus === 'online') {
+      if (prev.last_status === 'offline') {
+        const sinceMs = prev.offline_since_at ? Date.parse(prev.offline_since_at) : nowMs;
+        const durationSec = Number.isFinite(sinceMs) ? Math.max(0, Math.floor((nowMs - sinceMs) / 1000)) : 0;
+        await db
+          .run(
+            `INSERT INTO customer_connection_events (customer_id, service_type, event_type, duration_seconds, router_name, created_at)
+             VALUES ($1, $2, 'online', $3, $4, $5)`,
+            [c.customer_id, c.service_type || 'pppoe', durationSec, c.router_name || '', nowIso]
+          )
+          .catch(() => {});
+      }
       if (prev.alerted_at && settings.notify_recovery) {
         const sinceMs = prev.offline_since_at ? Date.parse(prev.offline_since_at) : Date.parse(prev.alerted_at);
         const durationMs = Number.isFinite(sinceMs) ? Math.max(0, nowMs - sinceMs) : 0;
@@ -448,6 +459,15 @@ export async function evaluateCustomerOfflineAlerts(options?: {
       const elapsedOfflineMs = Number.isFinite(offlineSinceMs) ? nowMs - offlineSinceMs : 0;
 
       if (!prev.offline_since_at) {
+        if (prev.last_status !== 'offline') {
+          await db
+            .run(
+              `INSERT INTO customer_connection_events (customer_id, service_type, event_type, duration_seconds, router_name, created_at)
+               VALUES ($1, $2, 'offline', 0, $3, $4)`,
+              [c.customer_id, c.service_type || 'pppoe', c.router_name || '', nowIso]
+            )
+            .catch(() => {});
+        }
         await upsertState(c.customer_id, 'offline', offlineSinceIso, prev.alerted_at, hasRow);
         // If grace period is 0, allow immediate alerting on next check or now
         if (graceMs > 0) continue;

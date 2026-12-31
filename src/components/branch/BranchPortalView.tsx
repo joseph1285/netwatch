@@ -433,7 +433,14 @@ export function BranchPortalView() {
   const openPaymentModal = (preselectedCustomer?: BranchCustomerRow) => {
     const targetCust = preselectedCustomer || customers[0];
     setPayCustomerId(targetCust ? String(targetCust.id) : '');
-    setPayAmount(targetCust && Number(targetCust.total_unpaid) > 0 ? String(targetCust.total_unpaid) : '');
+    const defaultAmt = targetCust
+      ? Number(targetCust.total_unpaid) > 0
+        ? String(targetCust.total_unpaid)
+        : Number(targetCust.package_price) > 0
+          ? String(targetCust.package_price)
+          : ''
+      : '';
+    setPayAmount(defaultAmt);
     setPayDate(new Date().toISOString().slice(0, 10));
     setPayMethod('cash');
     const defAcc = cashAccounts.find((a) => a.is_default) || cashAccounts[0];
@@ -1353,8 +1360,14 @@ export function BranchPortalView() {
                 const val = e.target.value;
                 setPayCustomerId(val);
                 const found = customers.find((c) => String(c.id) === val);
-                if (found && Number(found.total_unpaid) > 0) {
-                  setPayAmount(String(found.total_unpaid));
+                if (found) {
+                  setPayAmount(
+                    Number(found.total_unpaid) > 0
+                      ? String(found.total_unpaid)
+                      : Number(found.package_price) > 0
+                        ? String(found.package_price)
+                        : ''
+                  );
                 }
               }}
               required

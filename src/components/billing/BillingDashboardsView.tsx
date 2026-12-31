@@ -153,6 +153,8 @@ interface QuickCustomer {
   whatsapp_number: string;
   pppoe_username: string;
   package_name: string | null;
+  package_price?: number;
+  price_override?: number | null;
   status: string;
   payment_status: string;
   total_unpaid: number;
@@ -351,10 +353,24 @@ export function BillingDashboardsView({ mode }: { mode: 'utama' | 'billing' }) {
     }
   }, [unpaidInvoices, selectedCust, selectedInvoiceId]);
 
+  const getEffectivePkgPrice = (cust: QuickCustomer | null): number => {
+    if (!cust) return 0;
+    const override = cust.price_override;
+    const raw = override !== undefined && override !== null && Number(override) > 0 ? override : cust.package_price;
+    return Math.max(0, Math.round(Number(raw || 0)));
+  };
+
   const handleSelectCustomer = (cust: QuickCustomer) => {
     setSelectedCust(cust);
     setSelectedInvoiceId('auto');
-    setQuickAmount(cust.total_unpaid > 0 ? String(cust.total_unpaid) : '');
+    const pkgPrice = getEffectivePkgPrice(cust);
+    setQuickAmount(
+      cust.total_unpaid > 0
+        ? String(cust.total_unpaid)
+        : pkgPrice > 0
+          ? String(pkgPrice)
+          : ''
+    );
     setQuickNotes('');
     setQuickSendWa(true);
     setAttemptKey(`shortcut-${cust.id}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`);
@@ -667,7 +683,18 @@ export function BillingDashboardsView({ mode }: { mode: 'utama' | 'billing' }) {
                             const val = e.target.value;
                             setSelectedInvoiceId(val);
                             const found = unpaidInvoices.find((i) => String(i.id) === val);
-                            if (found) setQuickAmount(String(found.remaining_amount));
+                            if (found) {
+                              setQuickAmount(String(found.remaining_amount));
+                            } else if (selectedCust) {
+                              const fallbackPkg = getEffectivePkgPrice(selectedCust);
+                              setQuickAmount(
+                                selectedCust.total_unpaid > 0
+                                  ? String(selectedCust.total_unpaid)
+                                  : fallbackPkg > 0
+                                    ? String(fallbackPkg)
+                                    : ''
+                              );
+                            }
                           }}
                         >
                           <option value="auto">

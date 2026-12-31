@@ -22,6 +22,7 @@ import billingPaymentsRoutes from './src/server/routes/billingPayments.ts';
 import billingMikrotikRoutes from './src/server/routes/billingMikrotik.ts';
 import billingWhatsappRoutes from './src/server/routes/billingWhatsapp.ts';
 import billingAdminRoutes from './src/server/routes/billingAdmin.ts';
+import billingInsightsRoutes from './src/server/routes/billingInsights.ts';
 import systemUpdateRoutes from './src/server/routes/systemUpdate.ts';
 import fiberRoutes, { fiberTileProxyRouter } from './src/server/routes/fiber.ts';
 import genieacsRoutes from './src/server/routes/genieacs.ts';
@@ -122,6 +123,7 @@ async function bootstrap(): Promise<void> {
   app.use('/api', wrapRouterAsync(billingMikrotikRoutes));
   app.use('/api', wrapRouterAsync(billingWhatsappRoutes));
   app.use('/api', wrapRouterAsync(billingAdminRoutes));
+  app.use('/api', wrapRouterAsync(billingInsightsRoutes));
   app.use('/api', wrapRouterAsync(systemUpdateRoutes));
   app.use('/api', wrapRouterAsync(fiberRoutes));
   app.use('/api', wrapRouterAsync(genieacsRoutes));

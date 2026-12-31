@@ -29,6 +29,7 @@ import {
   useToast,
 } from '../ui';
 import { BillingStatusBadge } from './BillingStatus';
+import { ResellerSettlementPanel } from './ResellerSettlementPanel';
 
 interface BranchCashAccountSummary {
   id: number;
@@ -582,6 +583,8 @@ export function BranchesAdminView() {
           />
         )}
       </Panel>
+
+      <ResellerSettlementPanel />
 
       {/* Create / Edit Branch Modal */}
       <Modal

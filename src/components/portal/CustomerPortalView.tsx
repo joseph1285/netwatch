@@ -18,6 +18,7 @@ import {
   Router,
   ShieldCheck,
   Smartphone,
+  Upload,
   User,
   Wifi,
 } from 'lucide-react';
@@ -27,7 +28,7 @@ import { isValidThemePreset } from '../../lib/themes';
 import { useAppStore } from '../../store/authStore';
 import type { CustomerPortalConfig } from '../billing/PortalEditorSettingsPanel';
 import { BillingStatusBadge } from '../billing/BillingStatus';
-import { Button, ConfirmDialog, Input, Panel } from '../ui';
+import { Button, ConfirmDialog, Input, Modal, Panel, Select } from '../ui';
 import { PWAInstallButton } from '../PWAInstallButton';
 import { PortalIssueReportPage } from './PortalIssueReportPage';
 
@@ -242,6 +243,16 @@ export function CustomerPortalView() {
   const [newPin, setNewPin] = useState('');
   const [pinMsg, setPinMsg] = useState('');
   const [copiedAcc, setCopiedAcc] = useState<string | null>(null);
+  const [proofModalOpen, setProofModalOpen] = useState(false);
+  const [proofCashAccountId, setProofCashAccountId] = useState('');
+  const [proofMethod, setProofMethod] = useState('bank_transfer');
+  const [proofAmount, setProofAmount] = useState('');
+  const [proofNotes, setProofNotes] = useState('');
+  const [proofFileName, setProofFileName] = useState('');
+  const [proofDataUrl, setProofDataUrl] = useState('');
+  const [proofError, setProofError] = useState('');
+  const [proofSuccess, setProofSuccess] = useState('');
+  const [uploadingProof, setUploadingProof] = useState(false);
   const [activePage, setActivePage] = useState<PortalPageId>('info');
   const [openIssueCount, setOpenIssueCount] = useState(0);
 
@@ -785,10 +796,49 @@ export function CustomerPortalView() {
             {/* Official Bank Accounts */}
             {portalConfig.show_bank_accounts && (
               <Panel className="p-5 space-y-3">
-                <div className="flex items-center gap-2 font-semibold text-sm">
-                  <CreditCard className="h-4 w-4 text-emerald-500" />
-                  Rekening Pembayaran Resmi {ispName}
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2 font-semibold text-sm">
+                    <CreditCard className="h-4 w-4 text-emerald-500" />
+                    Rekening Pembayaran Resmi {ispName}
+                  </div>
+                  <Button
+                    type="button"
+                    size="sm"
+                    onClick={() => {
+                      const defAcc = bankAccounts[0];
+                      const suggestedAmount =
+                        Number(meData?.unpaidTotal || 0) > 0
+                          ? Number(meData?.unpaidTotal || 0)
+                          : Number(meData?.profile?.package_price || 0);
+                      setProofCashAccountId(defAcc ? String(defAcc.id) : '');
+                      const lowerName = `${defAcc?.bank_name || ''} ${defAcc?.name || ''}`.toLowerCase();
+                      const suggestedMethod = lowerName.includes('dana')
+                        ? 'dana'
+                        : lowerName.includes('seabank') || lowerName.includes('sea bank')
+                          ? 'seabank'
+                          : defAcc?.account_type === 'qris'
+                            ? 'qris'
+                            : 'bank_transfer';
+                      setProofMethod(suggestedMethod);
+                      setProofAmount(suggestedAmount > 0 ? String(Math.round(suggestedAmount)) : '');
+                      setProofNotes('');
+                      setProofFileName('');
+                      setProofDataUrl('');
+                      setProofError('');
+                      setProofSuccess('');
+                      setProofModalOpen(true);
+                    }}
+                  >
+                    <Upload className="h-3.5 w-3.5" />
+                    Upload Bukti Transfer
+                  </Button>
                 </div>
+                {proofSuccess && (
+                  <div className="rounded-xl border border-emerald-300 bg-emerald-50 dark:border-emerald-700/60 dark:bg-emerald-950/40 px-3 py-2 text-xs text-emerald-800 dark:text-emerald-200 flex items-center gap-2">
+                    <CheckCircle2 className="h-4 w-4 shrink-0" />
+                    <span>{proofSuccess}</span>
+                  </div>
+                )}
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs">
                   {bankAccounts.map((b) => (
                     <div
@@ -796,7 +846,14 @@ export function CustomerPortalView() {
                       className="p-3 rounded-xl border border-[#E9E2F0] dark:border-[#2B223D] bg-[#FAF8FC] dark:bg-[#140F20] flex items-center justify-between gap-2"
                     >
                       <div className="min-w-0">
-                        <div className="font-semibold truncate">{b.bank_name || b.name}</div>
+                        <div className="font-semibold truncate flex items-center gap-1.5">
+                          <span className="truncate">{b.bank_name || b.name}</span>
+                          {b.account_type && (
+                            <span className="text-[10px] font-mono uppercase text-[#7E22CE] dark:text-[#D8B4FE] bg-[#F3E8FF] dark:bg-[#9333EA]/20 px-1.5 py-0.5 rounded">
+                              {b.account_type}
+                            </span>
+                          )}
+                        </div>
                         <div className="font-mono text-sm font-bold text-sky-600 dark:text-sky-400">
                           {b.account_number}
                         </div>
@@ -1294,6 +1351,163 @@ export function CustomerPortalView() {
         variant="danger"
         loading={rebooting}
       />
+
+      <Modal
+        open={proofModalOpen}
+        onClose={() => setProofModalOpen(false)}
+        title="Upload Bukti Transfer Pembayaran"
+        subtitle="Bukti yang dikirim akan masuk ke antrean verifikasi admin."
+        size="md"
+      >
+        <form
+          className="space-y-3 text-xs"
+          onSubmit={async (e) => {
+            e.preventDefault();
+            if (!token) return;
+            setProofError('');
+            const numAmount = Math.round(Number(proofAmount || 0));
+            if (!Number.isFinite(numAmount) || numAmount <= 0) {
+              setProofError('Masukkan nominal transfer yang valid (lebih dari Rp 0).');
+              return;
+            }
+            if (!proofDataUrl) {
+              setProofError('Pilih file foto bukti transfer (PNG/JPG/WEBP) terlebih dahulu.');
+              return;
+            }
+            setUploadingProof(true);
+            try {
+              const res = await portalFetch<{ ok: boolean; message: string }>(
+                '/api/portal/me/payments/proof',
+                {
+                  method: 'POST',
+                  body: JSON.stringify({
+                    cashAccountId: proofCashAccountId ? Number(proofCashAccountId) : undefined,
+                    paymentMethod: proofMethod,
+                    amount: numAmount,
+                    notes: proofNotes.trim() || undefined,
+                    proofFileName,
+                    proofDataUrl,
+                  }),
+                },
+                token
+              );
+              setProofSuccess(res.message || 'Bukti pembayaran berhasil dikirim.');
+              setProofModalOpen(false);
+              await loadPortalMe(token);
+            } catch (err) {
+              setProofError(err instanceof Error ? err.message : 'Gagal mengirim bukti pembayaran.');
+            } finally {
+              setUploadingProof(false);
+            }
+          }}
+        >
+          {proofError && (
+            <div className="rounded-xl border border-rose-300 bg-rose-50 dark:border-rose-700/60 dark:bg-rose-950/40 px-3 py-2 text-rose-700 dark:text-rose-200">
+              {proofError}
+            </div>
+          )}
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label className="block mb-1 font-semibold">Rekening / E-Wallet Tujuan</label>
+              <Select
+                value={proofCashAccountId}
+                onChange={(e) => {
+                  const idVal = e.target.value;
+                  setProofCashAccountId(idVal);
+                  const chosen = bankAccounts.find((a) => String(a.id) === idVal);
+                  if (chosen) {
+                    const lower = `${chosen.bank_name || ''} ${chosen.name || ''}`.toLowerCase();
+                    if (lower.includes('dana')) setProofMethod('dana');
+                    else if (lower.includes('seabank') || lower.includes('sea bank')) setProofMethod('seabank');
+                    else if (chosen.account_type === 'qris') setProofMethod('qris');
+                  }
+                }}
+              >
+                {bankAccounts.map((b) => (
+                  <option key={b.id} value={String(b.id)}>
+                    {b.bank_name || b.name} ({b.account_number})
+                  </option>
+                ))}
+              </Select>
+            </div>
+            <div>
+              <label className="block mb-1 font-semibold">Metode Pembayaran</label>
+              <Select value={proofMethod} onChange={(e) => setProofMethod(e.target.value)}>
+                <option value="bank_transfer">Transfer Bank</option>
+                <option value="dana">DANA</option>
+                <option value="seabank">SeaBank</option>
+                <option value="qris">QRIS</option>
+                <option value="va">Virtual Account</option>
+              </Select>
+            </div>
+          </div>
+          <div>
+            <label className="block mb-1 font-semibold">Nominal Transfer (Rp) *</label>
+            <Input
+              type="number"
+              min={1}
+              value={proofAmount}
+              onChange={(e) => setProofAmount(e.target.value)}
+              placeholder="Contoh: 150000"
+              required
+            />
+          </div>
+          <div>
+            <label className="block mb-1 font-semibold">Foto Bukti Transfer (PNG/JPG/WEBP, maks. 2.5 MB) *</label>
+            <input
+              type="file"
+              accept="image/png,image/jpeg,image/webp,image/gif"
+              onChange={(e) => {
+                const file = e.target.files?.[0];
+                if (!file) {
+                  setProofFileName('');
+                  setProofDataUrl('');
+                  return;
+                }
+                if (file.size > 2.5 * 1024 * 1024) {
+                  setProofError('Ukuran gambar terlalu besar. Maksimal 2.5 MB.');
+                  e.target.value = '';
+                  return;
+                }
+                setProofError('');
+                setProofFileName(file.name);
+                const reader = new FileReader();
+                reader.onload = () => {
+                  if (typeof reader.result === 'string') setProofDataUrl(reader.result);
+                };
+                reader.readAsDataURL(file);
+              }}
+              className="block w-full text-xs text-[#241B32] dark:text-[#F4EFFA] file:mr-3 file:py-1.5 file:px-3 file:rounded-lg file:border-0 file:bg-[#F3E8FF] file:text-[#7E22CE] dark:file:bg-[#9333EA]/20 dark:file:text-[#E9D5FF] file:font-semibold file:cursor-pointer"
+            />
+            {proofDataUrl && (
+              <div className="mt-2 rounded-xl overflow-hidden border border-[#E9E2F0] dark:border-[#2B223D] bg-[#FAF8FC] dark:bg-[#140F20] p-2">
+                <img
+                  src={proofDataUrl}
+                  alt="Preview bukti transfer"
+                  className="max-h-40 mx-auto rounded-lg object-contain"
+                />
+              </div>
+            )}
+          </div>
+          <div>
+            <label className="block mb-1 font-semibold">Catatan (Opsional)</label>
+            <Input
+              value={proofNotes}
+              onChange={(e) => setProofNotes(e.target.value)}
+              placeholder="Misal: Transfer a.n. Budi, tagihan bulan ini"
+            />
+          </div>
+          <div className="flex justify-end gap-2 pt-3 border-t border-[#E9E2F0] dark:border-[#2B223D]">
+            <Button type="button" variant="ghost" size="sm" onClick={() => setProofModalOpen(false)}>
+              Batal
+            </Button>
+            <Button type="submit" size="sm" disabled={uploadingProof}>
+              <Upload className="h-3.5 w-3.5" />
+              {uploadingProof ? 'Mengirim...' : 'Kirim Bukti Pembayaran'}
+            </Button>
+          </div>
+        </form>
+      </Modal>
 
       <footer className="text-center text-[11px] text-[#766B83] dark:text-[#9D8FB5] py-3 pb-20 md:pb-3 border-t border-[#E9E2F0] dark:border-[#2B223D]">
         <div className="max-w-5xl mx-auto px-4 flex flex-wrap items-center justify-center gap-x-4 gap-y-1">

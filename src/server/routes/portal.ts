@@ -1456,4 +1456,125 @@ router.delete('/billing/issue-reports/:id', requireAuth, requirePermission('cust
   res.json({ ok: true });
 });
 
+// --- CUSTOMER PORTAL: UPLOAD BUKTI PEMBAYARAN (PENDING VERIFICATION) ---
+router.post('/portal/me/payments/proof', requireCustomerPortalAuth, async (req: CustomerPortalRequest, res) => {
+  const customerId = req.customerAuth!.customerId;
+  const b = req.body || {};
+
+  const amount = Math.round(Number(b.amount || 0));
+  if (!Number.isFinite(amount) || amount <= 0) {
+    res.status(400).json({ error: 'Nominal transfer harus lebih dari Rp 0' });
+    return;
+  }
+
+  const proofDataUrl = String(b.proofDataUrl || '').trim();
+  const proofFileName = String(b.proofFileName || 'bukti-transfer.jpg').trim().slice(0, 120);
+  if (!proofDataUrl || !/^data:image\/(png|jpeg|jpg|webp|gif);base64,/i.test(proofDataUrl)) {
+    res.status(400).json({ error: 'Upload bukti pembayaran berupa gambar (PNG/JPG/WEBP) wajib dilampirkan' });
+    return;
+  }
+  if (proofDataUrl.length > 3_500_000) {
+    res.status(400).json({ error: 'Ukuran gambar maksimal 2.5 MB' });
+    return;
+  }
+
+  const paymentMethod = ['bank_transfer', 'qris', 'va', 'dana', 'seabank', 'cash', 'manual'].includes(b.paymentMethod)
+    ? String(b.paymentMethod)
+    : 'bank_transfer';
+
+  let cashAccountId = Number(b.cashAccountId || 0);
+  if (cashAccountId > 0) {
+    const acc = await db.queryOne<{ id: number }>(
+      'SELECT id FROM cash_accounts WHERE id = $1 AND is_active = 1 AND COALESCE(is_archived, 0) = 0',
+      [cashAccountId]
+    );
+    if (!acc) cashAccountId = 0;
+  }
+  if (!cashAccountId) {
+    const defAcc = await db.queryOne<{ id: number }>(
+      `SELECT id FROM cash_accounts WHERE is_active = 1 AND COALESCE(is_archived, 0) = 0
+       ORDER BY COALESCE(is_default, 0) DESC, id ASC LIMIT 1`
+    );
+    if (!defAcc) {
+      res.status(400).json({ error: 'Belum ada rekening pembayaran aktif' });
+      return;
+    }
+    cashAccountId = defAcc.id;
+  }
+
+  const cust = await db.queryOne<{
+    id: number;
+    full_name: string;
+    customer_code: string;
+    customer_category: string;
+    reseller_share_amount: number;
+  }>(
+    `SELECT id, full_name, customer_code,
+            COALESCE(customer_category, 'utama') as customer_category,
+            COALESCE(reseller_share_amount, 0) as reseller_share_amount
+     FROM customers WHERE id = $1 AND is_deleted = 0`,
+    [customerId]
+  );
+  if (!cust) {
+    res.status(404).json({ error: 'Pelanggan tidak ditemukan' });
+    return;
+  }
+
+  const resellerShare =
+    cust.customer_category === 'reseller'
+      ? Math.min(amount, Math.max(0, Math.round(Number(cust.reseller_share_amount || 0))))
+      : 0;
+  const hqNet = Math.max(0, amount - resellerShare);
+  const paidAt = /^\d{4}-\d{2}-\d{2}$/.test(String(b.paidAt || ''))
+    ? String(b.paidAt)
+    : new Date().toISOString().slice(0, 10);
+  const notes = String(b.notes || 'Upload bukti transfer dari Portal Pelanggan').trim().slice(0, 400);
+  const payNum = `PAY-PRT-${new Date().toISOString().slice(0, 10).replace(/-/g, '')}-${Date.now().toString(36).toUpperCase().slice(-5)}`;
+
+  const ins = await db.run(
+    `INSERT INTO payments (
+       payment_number, customer_id, cash_account_id, payment_method,
+       amount, admin_fee, total_paid, branch_share_amount, hq_net_amount,
+       status, proof_file_name, proof_data_url, notes, paid_at, created_by
+     ) VALUES ($1,$2,$3,$4,$5,0,$5,$6,$7,'pending',$8,$9,$10,$11,$12)`,
+    [
+      payNum,
+      customerId,
+      cashAccountId,
+      paymentMethod,
+      amount,
+      resellerShare,
+      hqNet,
+      proofFileName,
+      proofDataUrl,
+      notes,
+      paidAt,
+      `customer:${cust.customer_code}`,
+    ]
+  );
+
+  try {
+    await sendTelegramMessageToChannels({
+      htmlText: [
+        `💸 <b>BUKTI PEMBAYARAN BARU (PORTAL)</b>`,
+        `<b>Pelanggan:</b> ${escapeTelegramHtml(cust.full_name)} (${escapeTelegramHtml(cust.customer_code)})`,
+        `<b>No. Ref:</b> <code>${escapeTelegramHtml(payNum)}</code>`,
+        `<b>Nominal:</b> Rp ${amount.toLocaleString('id-ID')}`,
+        `<b>Metode:</b> ${escapeTelegramHtml(paymentMethod.toUpperCase())}`,
+        `<i>Menunggu verifikasi admin di menu Pembayaran.</i>`,
+      ].join('\n'),
+    });
+  } catch {
+    // non-fatal telegram notify error
+  }
+
+  res.status(201).json({
+    ok: true,
+    paymentId: ins.lastInsertId,
+    paymentNumber: payNum,
+    message: `Bukti pembayaran (${payNum}) berhasil dikirim dan menunggu verifikasi admin.`,
+  });
+});
+
+
 export default router;

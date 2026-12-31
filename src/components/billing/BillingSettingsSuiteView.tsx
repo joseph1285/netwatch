@@ -26,6 +26,8 @@ import { Button, Input, Panel, Select, useToast } from '../ui';
 import { BillingStatusBadge } from './BillingStatus';
 import { PortalEditorSettingsPanel } from './PortalEditorSettingsPanel';
 import { WaAutoReplyCard } from './WaAutoReplyCard';
+import { IsolirQueuePanel } from './IsolirQueuePanel';
+import { TelegramBackupScheduleCard } from './TelegramBackupScheduleCard';
 
 export type SettingsSection =
   | 'whatsapp'
@@ -1970,6 +1972,8 @@ export function BillingSettingsSuiteView({ section }: { section: SettingsSection
             </table>
           </div>
         </Panel>
+
+        <IsolirQueuePanel />
       </div>
     );
   }
@@ -2330,6 +2334,8 @@ export function BillingSettingsSuiteView({ section }: { section: SettingsSection
         </div>
 
         {notice && <div className="rounded border border-emerald-300 bg-emerald-50 dark:bg-emerald-950/30 px-4 py-2 text-xs">{notice}</div>}
+
+        <TelegramBackupScheduleCard />
 
         <Panel className="p-5 space-y-3">
           <h3 className="text-sm font-semibold">Restore dari File Backup (.json)</h3>

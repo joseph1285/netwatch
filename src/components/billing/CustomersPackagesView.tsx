@@ -43,6 +43,7 @@ import { useBranding } from '../../lib/useBranding';
 import { isValidCoordinatePair, MapCoordinatePickerModal } from '../MapCoordinatePickerModal';
 import { MikrotikUsernameAutocomplete } from './MikrotikUsernameAutocomplete';
 import { OntRemoteModal } from './OntRemoteModal';
+import { OfflineAnalyticsPanel } from './OfflineAnalyticsPanel';
 
 interface PackageItem {
   id: number;
@@ -2105,6 +2106,8 @@ export function CustomersPackagesView({
           </div>
         )}
       </Panel>
+
+      <OfflineAnalyticsPanel />
 
       <CustomerImportModal
         open={importOpen}

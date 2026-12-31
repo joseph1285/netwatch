@@ -223,9 +223,16 @@ export function PaymentsFinanceView({ mode }: { mode: 'payments' | 'finance' }) 
   const { data: customersList } = useQuery({
     queryKey: ['billing-customers-payselect'],
     queryFn: () =>
-      apiFetch<{ items: Array<{ id: number; full_name: string; customer_code: string; total_unpaid: number }> }>(
-        '/api/billing/customers?limit=200'
-      ),
+      apiFetch<{
+        items: Array<{
+          id: number;
+          full_name: string;
+          customer_code: string;
+          total_unpaid: number;
+          package_price?: number;
+          price_override?: number | null;
+        }>;
+      }>('/api/billing/customers?limit=200'),
     enabled: payModalOpen,
   });
 
@@ -1041,9 +1048,31 @@ export function PaymentsFinanceView({ mode }: { mode: 'payments' | 'finance' }) 
               <Select
                 value={payCustomerId}
                 onChange={(e) => {
-                  setPayCustomerId(e.target.value);
+                  const val = e.target.value;
+                  setPayCustomerId(val);
                   setSelectedInvoiceIds([]);
-                  setPayAmount('');
+                  const found = (customersList?.items || []).find((c) => String(c.id) === val);
+                  if (found) {
+                    const effectivePkg = Math.max(
+                      0,
+                      Math.round(
+                        Number(
+                          found.price_override !== undefined && found.price_override !== null && Number(found.price_override) > 0
+                            ? found.price_override
+                            : found.package_price || 0
+                        )
+                      )
+                    );
+                    setPayAmount(
+                      Number(found.total_unpaid) > 0
+                        ? String(found.total_unpaid)
+                        : effectivePkg > 0
+                          ? String(effectivePkg)
+                          : ''
+                    );
+                  } else {
+                    setPayAmount('');
+                  }
                 }}
               >
                 <option value="">-- Pilih Pelanggan --</option>

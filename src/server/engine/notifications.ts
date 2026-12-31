@@ -132,6 +132,96 @@ export async function sendTelegramMessageToChannels(params: {
   return { sentCount, failedCount, errors };
 }
 
+export async function sendTelegramDocumentToChannels(params: {
+  channelId?: number | null;
+  fileName: string;
+  contentBuffer: Buffer;
+  captionHtml?: string;
+}): Promise<{ sentCount: number; failedCount: number; errors: string[] }> {
+  const rows = params.channelId
+    ? await db.query<{
+        id: number;
+        channel_type: string;
+        enabled: number | boolean;
+        encrypted_config: string;
+      }>(
+        `SELECT id, channel_type, enabled, encrypted_config
+         FROM notification_channels
+         WHERE id = $1 AND channel_type = 'telegram'`,
+        [params.channelId]
+      )
+    : await db.query<{
+        id: number;
+        channel_type: string;
+        enabled: number | boolean;
+        encrypted_config: string;
+      }>(
+        `SELECT id, channel_type, enabled, encrypted_config
+         FROM notification_channels
+         WHERE channel_type = 'telegram' AND enabled = 1`
+      );
+
+  if (rows.length === 0) {
+    return {
+      sentCount: 0,
+      failedCount: 1,
+      errors: ['Belum ada channel Telegram aktif yang dipilih di Alert & Aturan'],
+    };
+  }
+
+  let sentCount = 0;
+  let failedCount = 0;
+  const errors: string[] = [];
+
+  for (const ch of rows) {
+    let cfg: NotificationChannelConfig = {};
+    try {
+      const plain = decryptSecret(ch.encrypted_config);
+      cfg = plain ? (JSON.parse(plain) as NotificationChannelConfig) : {};
+    } catch {
+      cfg = {};
+    }
+    const recipient = cfg.chatId || '';
+    try {
+      if (!cfg.botToken || !cfg.chatId) {
+        throw new Error('Telegram botToken and chatId are required');
+      }
+      const url = `https://api.telegram.org/bot${encodeURIComponent(cfg.botToken)}/sendDocument`;
+      const form = new FormData();
+      form.append('chat_id', String(cfg.chatId));
+      if (params.captionHtml) {
+        form.append('caption', params.captionHtml);
+        form.append('parse_mode', 'HTML');
+      }
+      const blob = new Blob([new Uint8Array(params.contentBuffer)], { type: 'application/json' });
+      form.append('document', blob, params.fileName);
+
+      const resp = await fetch(url, { method: 'POST', body: form });
+      if (!resp.ok) {
+        const body = await resp.text();
+        throw new Error(`Telegram sendDocument HTTP ${resp.status}: ${body.slice(0, 160)}`);
+      }
+      sentCount++;
+      await db.run(
+        `INSERT INTO notification_logs (alert_id, channel_id, channel_type, recipient, status, error_message)
+         VALUES (NULL, $1, 'telegram', $2, 'SENT', '')`,
+        [ch.id, recipient]
+      );
+    } catch (err) {
+      failedCount++;
+      const msg = err instanceof Error ? err.message : 'Gagal mengirim dokumen ke Telegram';
+      errors.push(msg);
+      await db.run(
+        `INSERT INTO notification_logs (alert_id, channel_id, channel_type, recipient, status, error_message)
+         VALUES (NULL, $1, 'telegram', $2, 'FAILED', $3)`,
+        [ch.id, recipient, msg]
+      );
+    }
+  }
+
+  return { sentCount, failedCount, errors };
+}
+
 async function sendSmtp(cfg: NotificationChannelConfig, subject: string, text: string): Promise<void> {
   if (!cfg.host || !cfg.to) {
     throw new Error('SMTP host and recipient address are required');

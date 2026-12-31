@@ -1235,9 +1235,42 @@ export function initBillingSqliteTables(sqliteDb: DatabaseSync): void {
   // Customer category (utama vs reseller) & per-customer reseller share amount
   ensureCol('customers', 'customer_category', "TEXT NOT NULL DEFAULT 'utama'");
   ensureCol('customers', 'reseller_share_amount', 'INTEGER NOT NULL DEFAULT 0');
+  ensureCol('customers', 'isolir_postponed_until', "TEXT NOT NULL DEFAULT ''");
+  ensureCol('customers', 'isolir_postponed_reason', "TEXT NOT NULL DEFAULT ''");
   sqliteDb.exec(`
     CREATE INDEX IF NOT EXISTS idx_customers_category ON customers(customer_category);
     UPDATE customers SET customer_category = 'utama' WHERE customer_category IS NULL OR TRIM(customer_category) = '';
+
+    CREATE TABLE IF NOT EXISTS reseller_settlements (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      settlement_code TEXT NOT NULL UNIQUE,
+      scope_type TEXT NOT NULL DEFAULT 'branch' CHECK (scope_type IN ('branch', 'reseller')),
+      branch_id INTEGER REFERENCES branches(id) ON DELETE SET NULL,
+      scope_label TEXT NOT NULL DEFAULT '',
+      billing_period TEXT NOT NULL DEFAULT '',
+      gross_amount INTEGER NOT NULL DEFAULT 0,
+      share_amount INTEGER NOT NULL DEFAULT 0,
+      net_hq_amount INTEGER NOT NULL DEFAULT 0,
+      deposited_amount INTEGER NOT NULL DEFAULT 0,
+      payment_method TEXT NOT NULL DEFAULT 'bank_transfer',
+      notes TEXT NOT NULL DEFAULT '',
+      settled_at TEXT NOT NULL DEFAULT '',
+      created_by TEXT NOT NULL DEFAULT 'admin',
+      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+    CREATE INDEX IF NOT EXISTS idx_reseller_settlements_period ON reseller_settlements(billing_period);
+
+    CREATE TABLE IF NOT EXISTS customer_connection_events (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      customer_id INTEGER NOT NULL REFERENCES customers(id) ON DELETE CASCADE,
+      service_type TEXT NOT NULL DEFAULT 'pppoe',
+      event_type TEXT NOT NULL CHECK (event_type IN ('offline', 'online')),
+      duration_seconds INTEGER NOT NULL DEFAULT 0,
+      router_name TEXT NOT NULL DEFAULT '',
+      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+    CREATE INDEX IF NOT EXISTS idx_cust_conn_events_cust ON customer_connection_events(customer_id, created_at);
+    CREATE INDEX IF NOT EXISTS idx_cust_conn_events_type ON customer_connection_events(event_type, created_at);
   `);
 }
 
