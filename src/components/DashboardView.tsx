@@ -948,9 +948,10 @@ export function DashboardView() {
             )}
           </Panel>
         );
-      case 'externalLatency':
+      case 'externalLatency': {
+        const isPairedLatency = w.size !== 'full';
         return (
-          <Panel className="p-5 space-y-3.5">
+          <Panel className={`p-5 flex flex-col gap-3.5 ${isPairedLatency ? 'h-full' : ''}`}>
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div>
                 <h3 className="text-sm font-semibold">Latensi DNS &amp; Platform Populer</h3>
@@ -984,13 +985,19 @@ export function DashboardView() {
                 }
               />
             ) : (
-              <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-4 gap-3">
+              <div
+                className={`grid gap-2.5 ${
+                  isPairedLatency
+                    ? 'grid-cols-2 flex-1 content-stretch'
+                    : 'grid-cols-2 sm:grid-cols-3 lg:grid-cols-4'
+                }`}
+              >
                 {latencyTargets.map((t) => (
                   <button
                     key={t.id}
                     type="button"
                     onClick={() => setActiveNav('latency')}
-                    className="text-left rounded-xl border border-[#E9E2F0] dark:border-[#2B223D] bg-[#FAF8FC] dark:bg-[#140F20] px-3.5 py-2.5 cursor-pointer hover:border-[#9333EA]/45 hover:bg-white dark:hover:bg-[#201733] transition-all"
+                    className="text-left rounded-xl border border-[#E9E2F0] dark:border-[#2B223D] bg-[#FAF8FC] dark:bg-[#140F20] px-3.5 py-2.5 flex flex-col justify-between cursor-pointer hover:border-[#9333EA]/45 hover:bg-white dark:hover:bg-[#201733] transition-all"
                   >
                     <div className="flex items-center justify-between gap-2">
                       <span className="text-xs font-semibold text-[#241B32] dark:text-[#F4EFFA] truncate">
@@ -1012,6 +1019,7 @@ export function DashboardView() {
             )}
           </Panel>
         );
+      }
       case 'serverPerformance':
         return (
           <Panel className="p-4 flex items-center justify-between gap-4 text-xs h-full">
@@ -1219,9 +1227,9 @@ export function DashboardView() {
                   </div>
                 );
                 const latencyWithKpisNode = (
-                  <div key={latencyWidget.id} className={`${latencySpan} flex flex-col justify-between gap-4 h-full`}>
-                    <div className="flex-1">{renderWidget(latencyWidget)}</div>
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                  <div key={latencyWidget.id} className={`${latencySpan} flex flex-col gap-4 h-full`}>
+                    <div className="flex-1 min-h-0">{renderWidget(latencyWidget)}</div>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 shrink-0">
                       {stackedKpiWidgets.map((kpi) => {
                         const kpiContent = renderWidget(kpi);
                         if (!kpiContent) return null;

@@ -370,7 +370,7 @@ export function MikrotikInterfaceTrafficWidget({
               value={selectedInterface}
               onChange={(e) => handleInterfaceChange(e.target.value)}
               disabled={!activeRouterKey || loadingIfaces}
-              className="py-1.5 text-xs font-mono w-[145px]"
+              className="py-1.5 text-xs font-mono min-w-[172px] w-auto pr-7"
             >
               {(interfaceSlots.length > 0
                 ? interfaceSlots
@@ -494,9 +494,9 @@ export function MikrotikInterfaceTrafficWidget({
           )}
 
           {/* 2-Series Real-time Line Chart */}
-          <div className="flex-1 min-h-[260px] w-full">
+          <div className="flex-1 min-h-[215px] w-full">
             {loadingTraffic && chartSeries.length === 0 ? (
-              <div className="h-full min-h-[260px] flex flex-col justify-end gap-3 p-4 rounded-xl bg-[#FAF8FC] dark:bg-[#140F20]/60 border border-[#E9E2F0]/60 dark:border-[#2B223D]/60 animate-pulse">
+              <div className="h-full min-h-[215px] flex flex-col justify-end gap-3 p-4 rounded-xl bg-[#FAF8FC] dark:bg-[#140F20]/60 border border-[#E9E2F0]/60 dark:border-[#2B223D]/60 animate-pulse">
                 <div className="h-3 w-1/3 rounded bg-[#E9E2F0] dark:bg-[#2B223D]" />
                 <div className="h-32 w-full rounded-lg bg-[#E9E2F0]/70 dark:bg-[#2B223D]/70" />
                 <div className="h-2.5 w-2/3 rounded bg-[#E9E2F0] dark:bg-[#2B223D]" />
@@ -514,14 +514,14 @@ export function MikrotikInterfaceTrafficWidget({
               />
             ) : (
               <ResponsiveContainer width="100%" height="100%">
-                <LineChart data={chartSeries} margin={{ top: 6, right: 12, left: 4, bottom: 0 }}>
+                <LineChart data={chartSeries} margin={{ top: 18, right: 12, left: 6, bottom: 0 }}>
                   <CartesianGrid strokeDasharray="3 3" stroke={gridColor} vertical={false} />
                   <XAxis dataKey="label" stroke={axisColor} fontSize={11} minTickGap={24} />
                   <YAxis
                     stroke={axisColor}
                     fontSize={11}
                     tickFormatter={(v) => formatBps(Number(v))}
-                    width={78}
+                    width={84}
                   />
                   <Tooltip
                     contentStyle={tooltipStyle}
