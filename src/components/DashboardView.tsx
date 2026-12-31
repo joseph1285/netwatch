@@ -52,6 +52,7 @@ import {
   type HotspotSessionItem,
   type KpiModalType,
 } from './KpiDetailModal';
+import { LatencyBrandLogo } from './LatencyBrandLogo';
 
 interface OverviewResponse {
   range: string;
@@ -992,29 +993,42 @@ export function DashboardView() {
                     : 'grid-cols-2 sm:grid-cols-3 lg:grid-cols-4'
                 }`}
               >
-                {latencyTargets.map((t) => (
-                  <button
-                    key={t.id}
-                    type="button"
-                    onClick={() => setActiveNav('latency')}
-                    className="text-left rounded-xl border border-[#E9E2F0] dark:border-[#2B223D] bg-[#FAF8FC] dark:bg-[#140F20] px-3.5 py-2.5 flex flex-col justify-between cursor-pointer hover:border-[#9333EA]/45 hover:bg-white dark:hover:bg-[#201733] transition-all"
-                  >
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="text-xs font-semibold text-[#241B32] dark:text-[#F4EFFA] truncate">
-                        {t.name}
-                      </span>
-                      <StatusText status={t.status} />
-                    </div>
-                    <div className="mt-1.5 flex items-baseline justify-between gap-2">
-                      <span className="font-mono text-[11px] text-[#766B83] dark:text-[#9D8FB5] truncate">
-                        {t.host} · {CATEGORY_SHORT[t.category] || 'Target'}
-                      </span>
-                      <span className="font-mono tabular-nums text-xs font-bold text-[#9333EA] dark:text-[#C084FC] shrink-0">
-                        {t.latency_ms !== null ? `${t.latency_ms.toFixed(1)} ms` : 'N/A'}
-                      </span>
-                    </div>
-                  </button>
-                ))}
+                {latencyTargets.map((t) => {
+                  const isOnline = t.status === 'ONLINE' || t.status === 'UP';
+                  const isDown = t.status === 'OFFLINE' || t.status === 'DOWN';
+                  const dotColor = isOnline
+                    ? 'bg-[#10B981]'
+                    : isDown
+                      ? 'bg-[#F43F5E]'
+                      : 'bg-amber-400';
+                  return (
+                    <button
+                      key={t.id}
+                      type="button"
+                      onClick={() => setActiveNav('latency')}
+                      title={`${t.name} (${t.host}) · ${t.status}`}
+                      className="text-left rounded-xl border border-[#E9E2F0] dark:border-[#2B223D] bg-[#FAF8FC] dark:bg-[#140F20] px-3 py-2.5 flex items-center gap-3 cursor-pointer hover:border-[#9333EA]/50 hover:bg-white dark:hover:bg-[#201733] transition-all"
+                    >
+                      <LatencyBrandLogo name={t.name} host={t.host} category={t.category} />
+                      <div className="min-w-0 flex-1">
+                        <div className="flex items-center gap-1.5 min-w-0">
+                          <span className={`h-2 w-2 rounded-full shrink-0 ${dotColor}`} />
+                          <span className="text-xs font-semibold text-[#241B32] dark:text-[#F4EFFA] truncate">
+                            {t.name}
+                          </span>
+                        </div>
+                        <div className="mt-0.5 flex items-baseline justify-between gap-2">
+                          <span className="font-mono tabular-nums text-sm font-bold text-[#241B32] dark:text-white shrink-0">
+                            {t.latency_ms !== null ? `${t.latency_ms.toFixed(1)} ms` : 'N/A'}
+                          </span>
+                          <span className="font-mono text-[10px] text-[#766B83] dark:text-[#9D8FB5] truncate hidden sm:inline">
+                            {t.host}
+                          </span>
+                        </div>
+                      </div>
+                    </button>
+                  );
+                })}
               </div>
             )}
           </Panel>

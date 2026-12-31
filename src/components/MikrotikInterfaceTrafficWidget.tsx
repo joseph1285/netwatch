@@ -2,8 +2,8 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import {
   ResponsiveContainer,
-  LineChart,
-  Line,
+  AreaChart,
+  Area,
   XAxis,
   YAxis,
   CartesianGrid,
@@ -514,7 +514,17 @@ export function MikrotikInterfaceTrafficWidget({
               />
             ) : (
               <ResponsiveContainer width="100%" height="100%">
-                <LineChart data={chartSeries} margin={{ top: 18, right: 12, left: 6, bottom: 0 }}>
+                <AreaChart data={chartSeries} margin={{ top: 18, right: 12, left: 6, bottom: 0 }}>
+                  <defs>
+                    <linearGradient id="nwRxGrad" x1="0" y1="0" x2="0" y2="1">
+                      <stop offset="0%" stopColor="#9333EA" stopOpacity={0.42} />
+                      <stop offset="100%" stopColor="#9333EA" stopOpacity={0.02} />
+                    </linearGradient>
+                    <linearGradient id="nwTxGrad" x1="0" y1="0" x2="0" y2="1">
+                      <stop offset="0%" stopColor="#EC4899" stopOpacity={0.34} />
+                      <stop offset="100%" stopColor="#EC4899" stopOpacity={0.02} />
+                    </linearGradient>
+                  </defs>
                   <CartesianGrid strokeDasharray="3 3" stroke={gridColor} vertical={false} />
                   <XAxis dataKey="label" stroke={axisColor} fontSize={11} minTickGap={24} />
                   <YAxis
@@ -534,25 +544,27 @@ export function MikrotikInterfaceTrafficWidget({
                     wrapperStyle={{ fontSize: '12px', paddingTop: '8px' }}
                     formatter={(value) => (value === 'txBps' ? 'Upload (TX)' : 'Download (RX)')}
                   />
-                  <Line
+                  <Area
+                    type="monotone"
+                    dataKey="rxBps"
+                    name="rxBps"
+                    stroke="#A855F7"
+                    strokeWidth={2.4}
+                    fill="url(#nwRxGrad)"
+                    dot={false}
+                    isAnimationActive={false}
+                  />
+                  <Area
                     type="monotone"
                     dataKey="txBps"
                     name="txBps"
                     stroke="#EC4899"
                     strokeWidth={2.2}
+                    fill="url(#nwTxGrad)"
                     dot={false}
                     isAnimationActive={false}
                   />
-                  <Line
-                    type="monotone"
-                    dataKey="rxBps"
-                    name="rxBps"
-                    stroke="#9333EA"
-                    strokeWidth={2.2}
-                    dot={false}
-                    isAnimationActive={false}
-                  />
-                </LineChart>
+                </AreaChart>
               </ResponsiveContainer>
             )}
           </div>
