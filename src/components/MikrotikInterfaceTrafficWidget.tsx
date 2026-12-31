@@ -314,61 +314,63 @@ export function MikrotikInterfaceTrafficWidget({
     trafficData && trafficData.downloadBps !== null ? formatBps(trafficData.downloadBps) : '—';
 
   return (
-    <Panel className="p-5 space-y-4">
-      {/* Header & Controls */}
-      <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-3">
-        <div className="flex items-start gap-3">
-          <div className="h-10 w-10 rounded-xl bg-[#F3E8FF] dark:bg-[#9333EA]/20 text-[#9333EA] dark:text-[#C084FC] flex items-center justify-center shrink-0">
-            <EthernetPort className="h-5 w-5" />
-          </div>
-          <div>
-            <div className="flex flex-wrap items-center gap-2">
-              <h3 className="text-sm font-semibold text-[#241B32] dark:text-[#F4EFFA]">
-                Monitor Trafik Interface MikroTik
-              </h3>
-              <span
-                className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-lg border text-[11px] font-medium ${statusStyles.border} ${statusStyles.bg} ${statusStyles.text}`}
-              >
-                <span className={`h-1.5 w-1.5 rounded-full ${statusStyles.dot}`} />
-                {selectedInterface}: {resolvedStatusLabel}
-              </span>
+    <Panel className="p-5 flex flex-col gap-4 h-full">
+      {/* Header */}
+      <div className="space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-3 min-w-0">
+            <div className="h-9 w-9 rounded-xl bg-[#F3E8FF] dark:bg-[#9333EA]/20 text-[#9333EA] dark:text-[#C084FC] flex items-center justify-center shrink-0">
+              <EthernetPort className="h-4.5 w-4.5" />
             </div>
-            <p className="text-xs text-[#766B83] dark:text-[#9D8FB5] mt-0.5">
-              Pembacaan trafik Upload &amp; Download real-time langsung dari MikroTik RouterOS API
-            </p>
+            <div className="min-w-0">
+              <div className="flex flex-wrap items-center gap-2">
+                <h3 className="text-sm font-semibold text-[#241B32] dark:text-[#F4EFFA] truncate">
+                  Monitor Trafik Interface MikroTik
+                </h3>
+                <span
+                  className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded-lg border text-[11px] font-medium whitespace-nowrap ${statusStyles.border} ${statusStyles.bg} ${statusStyles.text}`}
+                >
+                  <span className={`h-1.5 w-1.5 rounded-full ${statusStyles.dot}`} />
+                  {selectedInterface}: {resolvedStatusLabel}
+                </span>
+              </div>
+              <p className="text-[11px] text-[#766B83] dark:text-[#9D8FB5] mt-0.5 truncate">
+                Pembacaan trafik Upload &amp; Download real-time dari RouterOS API
+              </p>
+            </div>
           </div>
         </div>
 
-        {/* Selectors: Router + ether1..ether10 + Time window + Refresh */}
-        <div className="flex flex-wrap items-center gap-2">
-          <div className="flex items-center gap-1.5 min-w-[200px]">
-            <Router className="h-3.5 w-3.5 text-[#766B83] shrink-0" />
-            <Select
-              aria-label="Pilih Router MikroTik"
-              value={activeRouterKey}
-              onChange={(e) => handleRouterChange(e.target.value)}
-              disabled={loadingRouters || routers.length === 0}
-              className="py-1.5 text-xs min-w-[180px]"
-            >
-              {routers.length === 0 ? (
-                <option value="">Belum ada router MikroTik</option>
-              ) : (
-                routers.map((r) => (
-                  <option key={r.routerKey} value={r.routerKey}>
-                    {r.name} ({r.host})
-                  </option>
-                ))
-              )}
-            </Select>
-          </div>
+        {/* Single-row compact toolbar */}
+        <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-[#E9E2F0]/70 dark:border-[#2B223D]/70">
+          <div className="flex flex-wrap items-center gap-2 min-w-0">
+            <div className="flex items-center gap-1.5">
+              <Router className="h-3.5 w-3.5 text-[#766B83] shrink-0" />
+              <Select
+                aria-label="Pilih Router MikroTik"
+                value={activeRouterKey}
+                onChange={(e) => handleRouterChange(e.target.value)}
+                disabled={loadingRouters || routers.length === 0}
+                className="py-1.5 text-xs w-[165px] sm:w-[190px]"
+              >
+                {routers.length === 0 ? (
+                  <option value="">Belum ada router</option>
+                ) : (
+                  routers.map((r) => (
+                    <option key={r.routerKey} value={r.routerKey}>
+                      {r.name} ({r.host})
+                    </option>
+                  ))
+                )}
+              </Select>
+            </div>
 
-          <div className="min-w-[170px]">
             <Select
               aria-label="Pilih Interface Ethernet"
               value={selectedInterface}
               onChange={(e) => handleInterfaceChange(e.target.value)}
               disabled={!activeRouterKey || loadingIfaces}
-              className="py-1.5 text-xs font-mono"
+              className="py-1.5 text-xs font-mono w-[145px]"
             >
               {(interfaceSlots.length > 0
                 ? interfaceSlots
@@ -384,33 +386,36 @@ export function MikrotikInterfaceTrafficWidget({
             </Select>
           </div>
 
-          <div className="flex items-center gap-1 rounded-xl border border-[#E9E2F0] dark:border-[#2B223D] bg-[#FAF8FC] dark:bg-[#120D1D] p-1">
-            {WINDOWS.map((w) => (
-              <button
-                key={w.key}
-                type="button"
-                onClick={() => handleWindowChange(w.key)}
-                className={`px-2 py-1 text-xs font-medium rounded-lg transition-all cursor-pointer ${
-                  timeWindow === w.key
-                    ? 'bg-[#F3E8FF] dark:bg-[#9333EA]/25 text-[#7E22CE] dark:text-[#E9D5FF]'
-                    : 'text-[#766B83] dark:text-[#9D8FB5] hover:text-[#241B32] dark:hover:text-white'
-                }`}
-              >
-                {w.label}
-              </button>
-            ))}
-          </div>
+          <div className="flex items-center gap-1.5 shrink-0">
+            <div className="flex items-center gap-0.5 rounded-xl border border-[#E9E2F0] dark:border-[#2B223D] bg-[#FAF8FC] dark:bg-[#120D1D] p-0.5">
+              {WINDOWS.map((w) => (
+                <button
+                  key={w.key}
+                  type="button"
+                  onClick={() => handleWindowChange(w.key)}
+                  className={`px-2 py-1 text-[11px] font-medium rounded-lg transition-all cursor-pointer ${
+                    timeWindow === w.key
+                      ? 'bg-[#F3E8FF] dark:bg-[#9333EA]/30 text-[#7E22CE] dark:text-[#E9D5FF]'
+                      : 'text-[#766B83] dark:text-[#9D8FB5] hover:text-[#241B32] dark:hover:text-white'
+                  }`}
+                >
+                  {w.label}
+                </button>
+              ))}
+            </div>
 
-          <Button
-            variant="secondary"
-            size="sm"
-            onClick={handleManualRefresh}
-            disabled={fetchingRouters || fetchingTraffic}
-            title="Perbarui daftar router, status interface & trafik sekarang"
-          >
-            <RefreshCw className={`h-3.5 w-3.5 ${fetchingRouters || fetchingTraffic ? 'animate-spin' : ''}`} />
-            <span>Segarkan</span>
-          </Button>
+            <Button
+              variant="secondary"
+              size="sm"
+              onClick={handleManualRefresh}
+              disabled={fetchingRouters || fetchingTraffic}
+              title="Perbarui trafik sekarang"
+              aria-label="Perbarui trafik sekarang"
+              className="px-2.5"
+            >
+              <RefreshCw className={`h-3.5 w-3.5 ${fetchingRouters || fetchingTraffic ? 'animate-spin' : ''}`} />
+            </Button>
+          </div>
         </div>
       </div>
 
@@ -489,10 +494,12 @@ export function MikrotikInterfaceTrafficWidget({
           )}
 
           {/* 2-Series Real-time Line Chart */}
-          <div className="h-72 w-full">
+          <div className="flex-1 min-h-[260px] w-full">
             {loadingTraffic && chartSeries.length === 0 ? (
-              <div className="h-full flex items-center justify-center text-xs text-[#766B83]">
-                Membaca statistik trafik {selectedInterface}...
+              <div className="h-full min-h-[260px] flex flex-col justify-end gap-3 p-4 rounded-xl bg-[#FAF8FC] dark:bg-[#140F20]/60 border border-[#E9E2F0]/60 dark:border-[#2B223D]/60 animate-pulse">
+                <div className="h-3 w-1/3 rounded bg-[#E9E2F0] dark:bg-[#2B223D]" />
+                <div className="h-32 w-full rounded-lg bg-[#E9E2F0]/70 dark:bg-[#2B223D]/70" />
+                <div className="h-2.5 w-2/3 rounded bg-[#E9E2F0] dark:bg-[#2B223D]" />
               </div>
             ) : chartSeries.length === 0 ? (
               <EmptyState

@@ -154,6 +154,7 @@ export function CustomersPackagesView({
   const [pkgStatusFilter, setPkgStatusFilter] = useState<'all' | 'active' | 'inactive' | 'archived'>('all');
   const [confirmPkgDelete, setConfirmPkgDelete] = useState<PackageItem | null>(null);
   const [confirmCustDelete, setConfirmCustDelete] = useState<CustomerRow | null>(null);
+  const [customersTab, setCustomersTab] = useState<'list' | 'offline'>('list');
 
   const { data: packages = [] } = useQuery({
     queryKey: ['billing-packages'],
@@ -1875,8 +1876,37 @@ export function CustomersPackagesView({
         />
       </div>
 
-      {/* Filters */}
-      <Panel className="p-4">
+      {/* Horizontal Underline Tabs */}
+      <div className="border-b border-[#E9E2F0] dark:border-[#2B223D] flex items-center gap-6 overflow-x-auto">
+        {[
+          { id: 'list' as const, label: `Daftar Pelanggan (${custList?.total || 0})` },
+          { id: 'offline' as const, label: 'Analitik Gangguan & Offline' },
+        ].map((tab) => {
+          const isActive = customersTab === tab.id;
+          return (
+            <button
+              key={tab.id}
+              type="button"
+              onClick={() => setCustomersTab(tab.id)}
+              className={`relative pb-3 text-xs sm:text-sm font-semibold whitespace-nowrap transition-colors cursor-pointer ${
+                isActive
+                  ? 'text-[#7E22CE] dark:text-[#E9D5FF]'
+                  : 'text-[#766B83] dark:text-[#9D8FB5] hover:text-[#241B32] dark:hover:text-white'
+              }`}
+            >
+              {tab.label}
+              {isActive && (
+                <span className="absolute inset-x-0 bottom-0 h-0.5 rounded-full bg-[#9333EA]" />
+              )}
+            </button>
+          );
+        })}
+      </div>
+
+      {customersTab === 'list' ? (
+        <>
+          {/* Filters */}
+          <Panel className="p-4">
         <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-3 text-xs">
           <SearchField
             value={search}
@@ -2105,9 +2135,11 @@ export function CustomersPackagesView({
             />
           </div>
         )}
-      </Panel>
-
-      <OfflineAnalyticsPanel />
+          </Panel>
+        </>
+      ) : (
+        <OfflineAnalyticsPanel />
+      )}
 
       <CustomerImportModal
         open={importOpen}

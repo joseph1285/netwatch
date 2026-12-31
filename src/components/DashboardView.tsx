@@ -1214,13 +1214,13 @@ export function DashboardView() {
               if (skipIds.has(w.id)) return null;
               if (w.id === anchorId) {
                 const trafficNode = (
-                  <div key={trafficWidget.id} className={trafficSpan}>
+                  <div key={trafficWidget.id} className={`${trafficSpan} h-full`}>
                     {renderWidget(trafficWidget)}
                   </div>
                 );
                 const latencyWithKpisNode = (
-                  <div key={latencyWidget.id} className={`${latencySpan} flex flex-col gap-4`}>
-                    <div>{renderWidget(latencyWidget)}</div>
+                  <div key={latencyWidget.id} className={`${latencySpan} flex flex-col justify-between gap-4 h-full`}>
+                    <div className="flex-1">{renderWidget(latencyWidget)}</div>
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                       {stackedKpiWidgets.map((kpi) => {
                         const kpiContent = renderWidget(kpi);
@@ -1231,7 +1231,7 @@ export function DashboardView() {
                   </div>
                 );
                 return (
-                  <div key="traffic-latency-paired-row" className="col-span-12 grid grid-cols-12 gap-4 items-start">
+                  <div key="traffic-latency-paired-row" className="col-span-12 grid grid-cols-12 gap-4 items-stretch">
                     {trafficFirst ? (
                       <>
                         {trafficNode}

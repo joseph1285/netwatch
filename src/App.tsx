@@ -830,17 +830,15 @@ function NetWatchWorkspace() {
             <Dropdown
               trigger={
                 <span
-                  className="nw-topbar-btn inline-flex items-center gap-1.5 px-2.5 py-2 rounded-xl border border-[#E9E2F0] dark:border-[#2B223D] bg-white dark:bg-[#181226] hover:bg-[#F7F5FA] dark:hover:bg-[#241B38] text-xs font-medium text-[#766B83] dark:text-[#B5A8C9] cursor-pointer transition-colors"
+                  className="nw-topbar-btn inline-flex items-center justify-center p-2 rounded-xl border border-[#E9E2F0] dark:border-[#2B223D] bg-white dark:bg-[#181226] hover:bg-[#F7F5FA] dark:hover:bg-[#241B38] text-[#766B83] dark:text-[#B5A8C9] cursor-pointer transition-colors"
                   title={`Tema Tampilan: ${getThemeMeta(themePreset).name}`}
+                  aria-label={`Pilih tema tampilan (${getThemeMeta(themePreset).name})`}
                 >
                   {theme === 'dark' ? (
                     <Moon className="h-4 w-4 text-amber-400 shrink-0" />
                   ) : (
-                    <Sun className="h-4 w-4 shrink-0" />
+                    <Palette className="h-4 w-4 text-[#9333EA] shrink-0" />
                   )}
-                  <span className="hidden xl:inline max-w-[100px] truncate">
-                    {getThemeMeta(themePreset).name}
-                  </span>
                 </span>
               }
             >

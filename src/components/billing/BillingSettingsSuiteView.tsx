@@ -186,6 +186,7 @@ export function BillingSettingsSuiteView({ section }: { section: SettingsSection
   });
 
   // Manual run billing from Setting Bill
+  const [isolirTab, setIsolirTab] = useState<'settings' | 'queue'>('settings');
   const [runPeriod, setRunPeriod] = useState(new Date().toISOString().slice(0, 7));
   const [runSendWa, setRunSendWa] = useState(true);
   const [runWithIsolir, setRunWithIsolir] = useState(false);
@@ -1644,6 +1645,37 @@ export function BillingSettingsSuiteView({ section }: { section: SettingsSection
         {notice && <div className="rounded border border-emerald-300 bg-emerald-50 dark:bg-emerald-950/30 px-4 py-2 text-xs">{notice}</div>}
         {errorMsg && <div className="rounded border border-red-300 bg-red-50 dark:bg-red-950/30 px-4 py-2 text-xs text-red-700 dark:text-red-300">{errorMsg}</div>}
 
+        {/* Horizontal Underline Tabs */}
+        <div className="border-b border-[#E9E2F0] dark:border-[#2B223D] flex items-center gap-6 overflow-x-auto">
+          {[
+            { id: 'settings' as const, label: 'Pengaturan & Log Isolir' },
+            { id: 'queue' as const, label: 'Antrean & Janji Bayar' },
+          ].map((tab) => {
+            const isActive = isolirTab === tab.id;
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                onClick={() => setIsolirTab(tab.id)}
+                className={`relative pb-3 text-xs sm:text-sm font-semibold whitespace-nowrap transition-colors cursor-pointer ${
+                  isActive
+                    ? 'text-[#7E22CE] dark:text-[#E9D5FF]'
+                    : 'text-[#766B83] dark:text-[#9D8FB5] hover:text-[#241B32] dark:hover:text-white'
+                }`}
+              >
+                {tab.label}
+                {isActive && (
+                  <span className="absolute inset-x-0 bottom-0 h-0.5 rounded-full bg-[#9333EA]" />
+                )}
+              </button>
+            );
+          })}
+        </div>
+
+        {isolirTab === 'queue' ? (
+          <IsolirQueuePanel />
+        ) : (
+        <>
         <Panel className="p-5 space-y-4">
           <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 border-b border-slate-200 dark:border-slate-800 pb-3">
             <div>
@@ -1972,8 +2004,8 @@ export function BillingSettingsSuiteView({ section }: { section: SettingsSection
             </table>
           </div>
         </Panel>
-
-        <IsolirQueuePanel />
+        </>
+        )}
       </div>
     );
   }

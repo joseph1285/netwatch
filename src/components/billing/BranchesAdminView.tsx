@@ -90,6 +90,7 @@ export function BranchesAdminView() {
     user?.roles.includes('super_admin') || user?.permissions.includes('customers:write');
 
   const [branchSearch, setBranchSearch] = useState('');
+  const [activeTab, setActiveTab] = useState<'branches' | 'settlements'>('branches');
 
   // Create / Edit Branch Modal
   const [formOpen, setFormOpen] = useState(false);
@@ -454,13 +455,42 @@ export function BranchesAdminView() {
         />
       </div>
 
-      <Panel className="p-4">
-        <SearchField
-          value={branchSearch}
-          onChange={setBranchSearch}
-          placeholder="Cari nama cabang, kode cabang, username, atau alamat..."
-        />
-      </Panel>
+      {/* Horizontal Underline Tabs */}
+      <div className="border-b border-[#E9E2F0] dark:border-[#2B223D] flex items-center gap-6 overflow-x-auto">
+        {[
+          { id: 'branches' as const, label: `Daftar Cabang (${branches.length})` },
+          { id: 'settlements' as const, label: 'Rekap Setoran Reseller' },
+        ].map((tab) => {
+          const isActive = activeTab === tab.id;
+          return (
+            <button
+              key={tab.id}
+              type="button"
+              onClick={() => setActiveTab(tab.id)}
+              className={`relative pb-3 text-xs sm:text-sm font-semibold whitespace-nowrap transition-colors cursor-pointer ${
+                isActive
+                  ? 'text-[#7E22CE] dark:text-[#E9D5FF]'
+                  : 'text-[#766B83] dark:text-[#9D8FB5] hover:text-[#241B32] dark:hover:text-white'
+              }`}
+            >
+              {tab.label}
+              {isActive && (
+                <span className="absolute inset-x-0 bottom-0 h-0.5 rounded-full bg-[#9333EA]" />
+              )}
+            </button>
+          );
+        })}
+      </div>
+
+      {activeTab === 'branches' ? (
+        <>
+          <Panel className="p-4">
+            <SearchField
+              value={branchSearch}
+              onChange={setBranchSearch}
+              placeholder="Cari nama cabang, kode cabang, username, atau alamat..."
+            />
+          </Panel>
 
       <Panel className="overflow-hidden">
         <div className="overflow-x-auto">
@@ -582,9 +612,11 @@ export function BranchesAdminView() {
             description="Tambahkan cabang baru untuk memberikan akses login terpisah di /cabang kepada pengelola wilayah."
           />
         )}
-      </Panel>
-
-      <ResellerSettlementPanel />
+          </Panel>
+        </>
+      ) : (
+        <ResellerSettlementPanel />
+      )}
 
       {/* Create / Edit Branch Modal */}
       <Modal
