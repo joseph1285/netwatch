@@ -461,7 +461,7 @@ export function BillingDashboardsView({ mode }: { mode: 'utama' | 'billing' }) {
 
   const generateMutation = useMutation({
     mutationFn: () =>
-      apiFetch<{ createdCount: number; skippedDuplicate: number; skippedCurrentMonthInstall?: number }>('/api/billing/invoices/generate', {
+      apiFetch<{ createdCount: number; skippedDuplicate: number; skippedCurrentMonthInstall?: number; skippedUnpaidPrevious?: number }>('/api/billing/invoices/generate', {
         method: 'POST',
         body: JSON.stringify({ period, sendWhatsapp: false }),
       }),
@@ -469,9 +469,12 @@ export function BillingDashboardsView({ mode }: { mode: 'utama' | 'billing' }) {
       const deferredNote = res.skippedCurrentMonthInstall
         ? ` ${res.skippedCurrentMonthInstall} pasang bulan ini ditunda ke bulan depan.`
         : '';
+      const arrearsNote = res.skippedUnpaidPrevious
+        ? ` ${res.skippedUnpaidPrevious} dilewati (tunggakan bulan sebelumnya).`
+        : '';
       toast({
         title: `Generate invoice ${formatPeriodeIndo(period)} selesai`,
-        description: `${res.createdCount} dibuat, ${res.skippedDuplicate} duplikat dilewati.${deferredNote}`,
+        description: `${res.createdCount} dibuat, ${res.skippedDuplicate} duplikat dilewati.${deferredNote}${arrearsNote}`,
         variant: 'success',
       });
       void queryClient.invalidateQueries({ queryKey: ['billing-dashboard'] });

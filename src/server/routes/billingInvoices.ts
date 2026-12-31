@@ -356,7 +356,7 @@ router.post('/billing/invoices/generate', requirePermission('billing:write'), as
     'GENERATE_INVOICES',
     'invoice',
     period,
-    `Generate ${result.createdCount} invoice periode ${period} (duplikat dilewati: ${result.skippedDuplicate}, pasang bulan ini ditunda: ${result.skippedCurrentMonthInstall})`
+    `Generate ${result.createdCount} invoice periode ${period} (duplikat dilewati: ${result.skippedDuplicate}, pasang bulan ini ditunda: ${result.skippedCurrentMonthInstall}, tunggakan bulan sebelumnya dilewati: ${result.skippedUnpaidPrevious})`
   );
   res.json(result);
 });
@@ -382,6 +382,67 @@ router.post('/billing/invoices/:id/cancel', requirePermission('billing:write'), 
   );
   await refreshCustomerPaymentStatus(inv.customer_id);
   await writeAuditLog(req, 'CANCEL_INVOICE', 'invoice', id, `Membatalkan invoice ${inv.invoice_number}`);
+  res.json({ ok: true });
+});
+
+router.delete('/billing/invoices/:id', requirePermission('billing:write'), async (req: AuthenticatedRequest, res) => {
+  const id = Number(req.params.id);
+  if (!Number.isInteger(id) || id <= 0) {
+    res.status(400).json({ error: 'ID invoice tidak valid' });
+    return;
+  }
+
+  const inv = await db.queryOne<{
+    id: number;
+    customer_id: number;
+    invoice_number: string;
+    billing_period: string;
+    paid_amount: number;
+    status: string;
+  }>(
+    'SELECT id, customer_id, invoice_number, billing_period, paid_amount, status FROM invoices WHERE id = $1 AND is_deleted = 0',
+    [id]
+  );
+  if (!inv) {
+    res.status(404).json({ error: 'Invoice tidak ditemukan' });
+    return;
+  }
+
+  const activeAlloc = await db.queryOne<{ cnt: number }>(
+    `SELECT COUNT(*) as cnt
+     FROM payment_allocations pa
+     JOIN payments py ON py.id = pa.payment_id
+     WHERE pa.invoice_id = $1 AND py.is_deleted = 0 AND py.status != 'cancelled'`,
+    [id]
+  );
+  if (Number(inv.paid_amount || 0) > 0 || Number(activeAlloc?.cnt || 0) > 0) {
+    res.status(400).json({
+      error: 'Invoice sudah memiliki pembayaran aktif/terverifikasi. Batalkan atau refund pembayaran terkait terlebih dahulu di menu Pembayaran sebelum menghapus invoice.',
+    });
+    return;
+  }
+
+  await db.transaction(async () => {
+    await db.run(
+      `UPDATE invoices
+       SET is_deleted = 1,
+           deleted_at = CURRENT_TIMESTAMP,
+           active_period_key = NULL,
+           status = 'cancelled',
+           updated_at = CURRENT_TIMESTAMP
+       WHERE id = $1`,
+      [id]
+    );
+  });
+
+  await refreshCustomerPaymentStatus(inv.customer_id);
+  await writeAuditLog(
+    req,
+    'DELETE_INVOICE',
+    'invoice',
+    id,
+    `Menghapus invoice ${inv.invoice_number} (periode ${inv.billing_period})`
+  );
   res.json({ ok: true });
 });
 

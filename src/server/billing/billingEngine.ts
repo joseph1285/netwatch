@@ -186,6 +186,7 @@ export async function generateInvoicesForPeriod(params: {
   skippedDuplicate: number;
   skippedFreeOrInactive: number;
   skippedCurrentMonthInstall: number;
+  skippedUnpaidPrevious: number;
   totalBilled: number;
   createdInvoiceIds: number[];
 }> {
@@ -233,6 +234,7 @@ export async function generateInvoicesForPeriod(params: {
   let skippedDuplicate = 0;
   let skippedFreeOrInactive = 0;
   let skippedCurrentMonthInstall = 0;
+  let skippedUnpaidPrevious = 0;
   let totalBilled = 0;
   const createdInvoiceIds: number[] = [];
 
@@ -258,6 +260,24 @@ export async function generateInvoicesForPeriod(params: {
     if (!params.customerId && installPeriod && installPeriod >= params.period) {
       skippedCurrentMonthInstall++;
       continue;
+    }
+
+    // Skip customers with unpaid / partial / overdue invoices from earlier periods during bulk/auto generation
+    if (!params.customerId) {
+      const priorUnpaid = await db.queryOne<{ id: number }>(
+        `SELECT id FROM invoices
+         WHERE customer_id = $1
+           AND is_deleted = 0
+           AND billing_period < $2
+           AND status IN ('unpaid', 'partial', 'overdue')
+           AND remaining_amount > 0
+         LIMIT 1`,
+        [cust.id, params.period]
+      );
+      if (priorUnpaid) {
+        skippedUnpaidPrevious++;
+        continue;
+      }
     }
 
     // If running in automatic installation_date mode, only generate when customer's install day matches today
@@ -454,6 +474,7 @@ export async function generateInvoicesForPeriod(params: {
     skippedDuplicate,
     skippedFreeOrInactive,
     skippedCurrentMonthInstall,
+    skippedUnpaidPrevious,
     totalBilled,
     createdInvoiceIds,
   };

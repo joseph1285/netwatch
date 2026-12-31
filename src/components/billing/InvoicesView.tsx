@@ -14,6 +14,7 @@ import {
   Plus,
   Receipt,
   Send,
+  Trash2,
   XCircle,
 } from 'lucide-react';
 import { apiFetch } from '../../lib/api';
@@ -90,6 +91,7 @@ export function InvoicesView() {
   const [genInstallFee, setGenInstallFee] = useState(true);
   const [genSendWa, setGenSendWa] = useState(false);
   const [cancelTarget, setCancelTarget] = useState<InvoiceRow | null>(null);
+  const [deleteTarget, setDeleteTarget] = useState<InvoiceRow | null>(null);
 
   // Quick Pay modal state
   const [quickPayTarget, setQuickPayTarget] = useState<InvoiceRow | null>(null);
@@ -156,7 +158,7 @@ export function InvoicesView() {
 
   const generateMutation = useMutation({
     mutationFn: () =>
-      apiFetch<{ createdCount: number; skippedDuplicate: number; skippedCurrentMonthInstall?: number; totalBilled: number }>('/api/billing/invoices/generate', {
+      apiFetch<{ createdCount: number; skippedDuplicate: number; skippedCurrentMonthInstall?: number; skippedUnpaidPrevious?: number; totalBilled: number }>('/api/billing/invoices/generate', {
         method: 'POST',
         body: JSON.stringify({
           period: genPeriod,
@@ -170,9 +172,12 @@ export function InvoicesView() {
       const deferredNote = res.skippedCurrentMonthInstall
         ? ` ${res.skippedCurrentMonthInstall} pasang bulan ini ditunda ke tgl 1 bulan depan.`
         : '';
+      const arrearsNote = res.skippedUnpaidPrevious
+        ? ` ${res.skippedUnpaidPrevious} dilewati karena masih ada tunggakan bulan sebelumnya.`
+        : '';
       toast({
         title: `Berhasil membuat ${res.createdCount} invoice`,
-        description: `Total ${formatRupiah(res.totalBilled)}. ${res.skippedDuplicate} duplikat dilewati.${deferredNote}`,
+        description: `Total ${formatRupiah(res.totalBilled)}. ${res.skippedDuplicate} duplikat dilewati.${deferredNote}${arrearsNote}`,
         variant: 'success',
       });
       void queryClient.invalidateQueries({ queryKey: ['billing-invoices'] });
@@ -199,6 +204,34 @@ export function InvoicesView() {
     onError: (err) => {
       toast({
         title: 'Gagal membatalkan invoice',
+        description: err instanceof Error ? err.message : 'Terjadi kesalahan server',
+        variant: 'error',
+      });
+    },
+  });
+
+  const deleteMutation = useMutation({
+    mutationFn: (id: number) => apiFetch(`/api/billing/invoices/${id}`, { method: 'DELETE' }),
+    onSuccess: (_res, deletedId) => {
+      const deletedNum = deleteTarget?.invoice_number || '';
+      setDeleteTarget(null);
+      if (selectedInvoiceId === deletedId) {
+        closeInvoiceDetail();
+      }
+      toast({
+        title: 'Invoice berhasil dihapus',
+        description: deletedNum ? `Invoice ${deletedNum} telah dihapus dari daftar tagihan.` : undefined,
+        variant: 'success',
+      });
+      void queryClient.invalidateQueries({ queryKey: ['billing-invoices'] });
+      void queryClient.invalidateQueries({ queryKey: ['billing-invoice-detail'] });
+      void queryClient.invalidateQueries({ queryKey: ['billing-dashboard'] });
+      void queryClient.invalidateQueries({ queryKey: ['billing-customers'] });
+      void queryClient.invalidateQueries({ queryKey: ['billing-reports'] });
+    },
+    onError: (err) => {
+      toast({
+        title: 'Gagal menghapus invoice',
         description: err instanceof Error ? err.message : 'Terjadi kesalahan server',
         variant: 'error',
       });
@@ -513,6 +546,95 @@ export function InvoicesView() {
     </Modal>
   );
 
+  const deleteHasPayment = Boolean(deleteTarget && Number(deleteTarget.paid_amount || 0) > 0);
+  const deleteInvoiceModal = (
+    <Modal
+      open={Boolean(deleteTarget)}
+      onClose={() => {
+        if (!deleteMutation.isPending) setDeleteTarget(null);
+      }}
+      title="Hapus Invoice"
+      subtitle="Invoice yang dihapus tidak lagi dihitung sebagai tagihan aktif pelanggan"
+    >
+      {deleteTarget && (
+        <div className="space-y-4 text-xs">
+          <div className="rounded-xl border border-[#E9E2F0] dark:border-[#2C2240] bg-[#FAF8FD] dark:bg-[#1E1730] p-3.5 space-y-1.5">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[#766B83] dark:text-slate-400">No. Invoice</span>
+              <span className="font-mono font-bold text-[#9333EA] dark:text-[#C084FC]">{deleteTarget.invoice_number}</span>
+            </div>
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[#766B83] dark:text-slate-400">Pelanggan</span>
+              <span className="font-semibold text-[#241B32] dark:text-slate-100">{deleteTarget.customer_name}</span>
+            </div>
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[#766B83] dark:text-slate-400">Periode</span>
+              <span>{formatPeriodeIndo(deleteTarget.billing_period)}</span>
+            </div>
+            <div className="flex items-center justify-between gap-2 pt-1.5 border-t border-[#E9E2F0] dark:border-[#2C2240]">
+              <span className="text-[#766B83] dark:text-slate-400">Total / Sudah Dibayar / Sisa</span>
+              <span className="font-mono font-semibold">
+                {formatRupiah(deleteTarget.total_amount)} ·{' '}
+                <span className="text-[#16A34A]">{formatRupiah(deleteTarget.paid_amount)}</span> ·{' '}
+                <span className="text-[#DC2626] dark:text-rose-400">{formatRupiah(deleteTarget.remaining_amount)}</span>
+              </span>
+            </div>
+          </div>
+
+          {deleteHasPayment ? (
+            <div className="rounded-xl border border-amber-300 dark:border-amber-500/40 bg-amber-50 dark:bg-amber-500/10 p-3.5 text-amber-900 dark:text-amber-200 space-y-1.5">
+              <div className="font-semibold">Invoice ini belum bisa dihapus langsung</div>
+              <p className="leading-relaxed">
+                Sudah ada pembayaran tercatat sebesar <strong>{formatRupiah(deleteTarget.paid_amount)}</strong>.
+                Batalkan atau refund pembayaran terkait terlebih dahulu di menu <strong>Pembayaran</strong> agar saldo kas &amp; laporan tetap akurat, lalu hapus invoice ini.
+              </p>
+            </div>
+          ) : (
+            <p className="text-[#766B83] dark:text-slate-400 leading-relaxed">
+              Yakin ingin menghapus invoice <strong>{deleteTarget.invoice_number}</strong>? Status tagihan pelanggan akan diperbarui otomatis dan periode ini dapat di-generate ulang jika diperlukan.
+            </p>
+          )}
+
+          <div className="flex flex-wrap justify-end gap-2 pt-3 border-t border-[#E9E2F0] dark:border-[#2C2240]">
+            <Button
+              variant="ghost"
+              size="sm"
+              disabled={deleteMutation.isPending}
+              onClick={() => setDeleteTarget(null)}
+            >
+              Tutup
+            </Button>
+            {deleteHasPayment ? (
+              selectedInvoiceId !== deleteTarget.id && (
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  onClick={() => {
+                    const targetId = deleteTarget.id;
+                    setDeleteTarget(null);
+                    openInvoiceDetail(targetId);
+                  }}
+                >
+                  Lihat Riwayat Pembayaran
+                </Button>
+              )
+            ) : (
+              <Button
+                variant="danger"
+                size="sm"
+                disabled={deleteMutation.isPending}
+                onClick={() => deleteMutation.mutate(deleteTarget.id)}
+              >
+                <Trash2 className="h-3.5 w-3.5" />
+                {deleteMutation.isPending ? 'Menghapus...' : 'Hapus Invoice'}
+              </Button>
+            )}
+          </div>
+        </div>
+      )}
+    </Modal>
+  );
+
   if (selectedInvoiceId !== null) {
     const inv = detailData?.invoice;
     return (
@@ -573,12 +695,22 @@ export function InvoicesView() {
               )}
               {canWriteBilling && inv.paid_amount === 0 && inv.status !== 'cancelled' && (
                 <Button
-                  variant="danger"
+                  variant="secondary"
                   size="sm"
                   onClick={() => setCancelTarget(inv)}
                 >
                   <XCircle className="h-3.5 w-3.5" />
                   Batalkan
+                </Button>
+              )}
+              {canWriteBilling && (
+                <Button
+                  variant="danger"
+                  size="sm"
+                  onClick={() => setDeleteTarget(inv)}
+                >
+                  <Trash2 className="h-3.5 w-3.5" />
+                  Hapus
                 </Button>
               )}
             </div>
@@ -658,6 +790,7 @@ export function InvoicesView() {
         />
 
         {quickPayModal}
+        {deleteInvoiceModal}
       </div>
     );
   }
@@ -805,7 +938,7 @@ export function InvoicesView() {
                       {formatRupiah(inv.remaining_amount)}
                     </td>
                     <td className="px-4 py-3"><BillingStatusBadge status={inv.status} /></td>
-                    <td className="px-4 py-3 text-right">
+                    <td className="px-4 py-3 text-right whitespace-nowrap">
                       <div className="inline-flex items-center gap-1">
                         {canWritePayments && isUnpaid && (
                           <Button
@@ -824,6 +957,28 @@ export function InvoicesView() {
                         <Button variant="ghost" size="sm" onClick={() => void handleDownloadPdfById(inv.id)} title="Unduh PDF">
                           <Download className="h-3.5 w-3.5" />
                         </Button>
+                        {canWriteBilling && Number(inv.paid_amount || 0) === 0 && inv.status !== 'cancelled' && (
+                          <Button
+                            variant="ghost"
+                            size="sm"
+                            onClick={() => setCancelTarget(inv)}
+                            title={`Batalkan invoice ${inv.invoice_number}`}
+                            className="text-amber-600 dark:text-amber-400 hover:bg-amber-50 dark:hover:bg-amber-500/10"
+                          >
+                            <XCircle className="h-3.5 w-3.5" />
+                          </Button>
+                        )}
+                        {canWriteBilling && (
+                          <Button
+                            variant="ghost"
+                            size="sm"
+                            onClick={() => setDeleteTarget(inv)}
+                            title={`Hapus invoice ${inv.invoice_number}`}
+                            className="text-[#DC2626] dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-500/10"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </Button>
+                        )}
                       </div>
                     </td>
                   </tr>
@@ -876,7 +1031,7 @@ export function InvoicesView() {
             </Select>
             {!genCustomerId && (
               <p className="mt-1 text-[11px] text-[#766B83] dark:text-slate-400">
-                Pelanggan yang tanggal pasangnya berada di bulan yang sama dengan periode tagihan otomatis dilewati dan masuk tagihan massal tgl 1 bulan berikutnya.
+                Pelanggan yang pasang di bulan yang sama atau masih memiliki tagihan bulan sebelumnya belum dibayar/terlambat otomatis dilewati saat generate massal &amp; otomatis.
               </p>
             )}
           </div>
@@ -924,7 +1079,20 @@ export function InvoicesView() {
         </div>
       </Modal>
 
+      <ConfirmDialog
+        open={Boolean(cancelTarget)}
+        onClose={() => setCancelTarget(null)}
+        onConfirm={() => {
+          if (cancelTarget) cancelMutation.mutate(cancelTarget.id);
+        }}
+        title="Batalkan Invoice"
+        description={`Yakin ingin membatalkan invoice ${cancelTarget?.invoice_number || ''}?`}
+        confirmLabel="Batalkan Invoice"
+        loading={cancelMutation.isPending}
+      />
+
       {quickPayModal}
+      {deleteInvoiceModal}
     </div>
   );
 }
