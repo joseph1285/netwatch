@@ -130,7 +130,7 @@ function emitBillingUpdate(event: string, payload: unknown = {}): void {
   }
 }
 
-function getBillingLocalParts(date: Date = new Date()): {
+export function getBillingLocalParts(date: Date = new Date()): {
   dateStr: string;
   period: string;
   day: number;

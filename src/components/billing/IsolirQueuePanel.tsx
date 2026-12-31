@@ -2,7 +2,7 @@ import React, { useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { CalendarClock, RotateCcw, ShieldAlert } from 'lucide-react';
 import { apiFetch } from '../../lib/api';
-import { formatRupiah, formatTanggalIndo } from '../../lib/billingFormat';
+import { formatRupiah, formatTanggalIndo, getLocalDate } from '../../lib/billingFormat';
 import { Button, Input, Modal, Panel, useToast } from '../ui';
 
 interface IsolirQueueRow {
@@ -189,7 +189,7 @@ export function IsolirQueuePanel() {
                           setUntilDate(
                             r.postponed_active
                               ? r.isolir_postponed_until
-                              : new Date(Date.now() + 3 * 86_400_000).toISOString().slice(0, 10)
+                              : getLocalDate(new Date(Date.now() + 3 * 86_400_000))
                           );
                           setReason(r.isolir_postponed_reason || 'Janji bayar');
                         }}

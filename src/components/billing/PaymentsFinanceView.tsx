@@ -37,6 +37,8 @@ import {
   formatTanggalIndo,
   generateReceiptPdf,
   generateReportPdf,
+  getLocalDate,
+  getLocalPeriod,
 } from '../../lib/billingFormat';
 import { useAppStore } from '../../store/authStore';
 import {
@@ -111,8 +113,8 @@ export function PaymentsFinanceView({ mode }: { mode: 'payments' | 'finance' }) 
   const [filterStatus, setFilterStatus] = useState('all');
   const [filterMethod, setFilterMethod] = useState('all');
   const [filterBranchId, setFilterBranchId] = useState('all');
-  const [startDate, setStartDate] = useState(new Date().toISOString().slice(0, 7) + '-01');
-  const [endDate, setEndDate] = useState(new Date().toISOString().slice(0, 10));
+  const [startDate, setStartDate] = useState(() => getLocalPeriod() + '-01');
+  const [endDate, setEndDate] = useState(() => getLocalDate());
 
   // Confirmations & Reject Modal
   const [confirmPaymentAction, setConfirmPaymentAction] = useState<{
@@ -132,7 +134,7 @@ export function PaymentsFinanceView({ mode }: { mode: 'payments' | 'finance' }) 
   const [payAmount, setPayAmount] = useState('');
   const [payAdminFee, setPayAdminFee] = useState('0');
   const [payStatus, setPayStatus] = useState<'verified' | 'pending'>('verified');
-  const [payDate, setPayDate] = useState(new Date().toISOString().slice(0, 10));
+  const [payDate, setPayDate] = useState(() => getLocalDate());
   const [payNotes, setPayNotes] = useState('');
   const [paySendWa, setPaySendWa] = useState(true);
   const [payAttemptKey, setPayAttemptKey] = useState('');
@@ -162,7 +164,7 @@ export function PaymentsFinanceView({ mode }: { mode: 'payments' | 'finance' }) 
     category: 'Operasional',
     description: '',
     amount: '',
-    expenseDate: new Date().toISOString().slice(0, 10),
+    expenseDate: getLocalDate(),
   });
 
   const [showArchivedAccounts, setShowArchivedAccounts] = useState(false);

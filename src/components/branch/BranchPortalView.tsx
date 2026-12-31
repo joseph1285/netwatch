@@ -22,7 +22,7 @@ import {
   WifiOff,
   XCircle,
 } from 'lucide-react';
-import { exportRowsToCsv, formatRupiah, formatTanggalIndo } from '../../lib/billingFormat';
+import { exportRowsToCsv, formatRupiah, formatTanggalIndo, getLocalDate, getLocalPeriod } from '../../lib/billingFormat';
 import { isValidThemePreset } from '../../lib/themes';
 import { useAppStore } from '../../store/authStore';
 import { BillingStatusBadge } from '../billing/BillingStatus';
@@ -254,7 +254,7 @@ export function BranchPortalView() {
   const [payModalOpen, setPayModalOpen] = useState(false);
   const [payCustomerId, setPayCustomerId] = useState('');
   const [payAmount, setPayAmount] = useState('');
-  const [payDate, setPayDate] = useState(new Date().toISOString().slice(0, 10));
+  const [payDate, setPayDate] = useState(() => getLocalDate());
   const [payMethod, setPayMethod] = useState<'cash' | 'bank_transfer' | 'qris' | 'va' | 'dana' | 'seabank' | 'manual'>('cash');
   const [payCashAccountId, setPayCashAccountId] = useState('');
   const [payNotes, setPayNotes] = useState('');
@@ -265,9 +265,9 @@ export function BranchPortalView() {
   const [proofPreview, setProofPreview] = useState<BranchPaymentRow | null>(null);
 
   // Report filters
-  const [reportMonth, setReportMonth] = useState(new Date().toISOString().slice(0, 7));
-  const [reportStart, setReportStart] = useState(new Date().toISOString().slice(0, 7) + '-01');
-  const [reportEnd, setReportEnd] = useState(new Date().toISOString().slice(0, 10));
+  const [reportMonth, setReportMonth] = useState(() => getLocalPeriod());
+  const [reportStart, setReportStart] = useState(() => getLocalPeriod() + '-01');
+  const [reportEnd, setReportEnd] = useState(() => getLocalDate());
   const [reportFilterMode, setReportFilterMode] = useState<'month' | 'range'>('month');
 
   useEffect(() => {
@@ -441,7 +441,7 @@ export function BranchPortalView() {
           : ''
       : '';
     setPayAmount(defaultAmt);
-    setPayDate(new Date().toISOString().slice(0, 10));
+    setPayDate(getLocalDate());
     setPayMethod('cash');
     const defAcc = cashAccounts.find((a) => a.is_default) || cashAccounts[0];
     setPayCashAccountId(defAcc ? String(defAcc.id) : '');

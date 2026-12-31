@@ -5,6 +5,7 @@ import { db } from '../db/index.ts';
 import { requireAuth, requirePermission, writeAuditLog, type AuthenticatedRequest } from '../middleware/auth.ts';
 import {
   generateInvoicesForPeriod,
+  getBillingLocalParts,
   getBillingSettings,
   runAutoIsolirCycle,
 } from '../billing/billingEngine.ts';
@@ -259,7 +260,7 @@ router.put('/billing/settings', requirePermission('settings:manage'), async (req
 });
 
 router.post('/billing/run-billing-now', requirePermission('billing:write'), async (req: AuthenticatedRequest, res) => {
-  const period = String(req.body?.period || new Date().toISOString().slice(0, 7));
+  const period = String(req.body?.period || getBillingLocalParts().period);
   const sendWhatsapp = Boolean(req.body?.sendWhatsapp);
   const runIsolir = Boolean(req.body?.runIsolir);
 

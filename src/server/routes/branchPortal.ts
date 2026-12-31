@@ -6,7 +6,7 @@ import {
   writeBranchAuditLog,
   type BranchAuthenticatedRequest,
 } from '../middleware/auth.ts';
-import { getBillingSettings, recordAndVerifyPayment } from '../billing/billingEngine.ts';
+import { getBillingLocalParts, getBillingSettings, recordAndVerifyPayment } from '../billing/billingEngine.ts';
 import { syncBranchCustomersMikrotikStatus } from '../billing/mikrotikBillingAdapter.ts';
 
 const router = Router();
@@ -481,7 +481,7 @@ router.post('/cabang/payments', requireBranchAuth, async (req: BranchAuthenticat
     return;
   }
 
-  const paidAt = String(b.paidAt || new Date().toISOString().slice(0, 10)).trim();
+  const paidAt = String(b.paidAt || getBillingLocalParts().dateStr).trim();
   if (!/^\d{4}-\d{2}-\d{2}$/.test(paidAt)) {
     res.status(400).json({ error: 'Format tanggal pembayaran harus YYYY-MM-DD' });
     return;
@@ -660,9 +660,10 @@ router.get('/cabang/reports', requireBranchAuth, async (req: BranchAuthenticated
     endDate = `${monthParam}-${String(lastDay).padStart(2, '0')}`;
   } else {
     const now = new Date();
-    const ym = now.toISOString().slice(0, 7);
+    const localNow = getBillingLocalParts(now);
+    const ym = localNow.period;
     if (!startDate) startDate = `${ym}-01`;
-    if (!endDate) endDate = now.toISOString().slice(0, 10);
+    if (!endDate) endDate = localNow.dateStr;
   }
 
   const managedRow = await db.queryOne<{ cnt: number }>(

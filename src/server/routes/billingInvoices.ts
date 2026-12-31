@@ -1,7 +1,7 @@
 import { Router } from 'express';
 import { db } from '../db/index.ts';
 import { requireAuth, requirePermission, writeAuditLog, type AuthenticatedRequest } from '../middleware/auth.ts';
-import { generateInvoicesForPeriod, getBillingSettings, refreshCustomerPaymentStatus } from '../billing/billingEngine.ts';
+import { generateInvoicesForPeriod, getBillingLocalParts, getBillingSettings, refreshCustomerPaymentStatus } from '../billing/billingEngine.ts';
 import { getWhatsAppSessionInfo } from '../billing/whatsappGateway.ts';
 import { getRadiusStatus } from '../billing/radiusAdapter.ts';
 import { getMikrotikLinkedCustomerStats } from '../billing/mikrotikCustomerStats.ts';
@@ -10,9 +10,10 @@ const router = Router();
 router.use(requireAuth);
 
 router.get('/billing/dashboard', requirePermission('billing:read'), async (req, res) => {
-  const currentPeriod = String(req.query.period || new Date().toISOString().slice(0, 7));
-  const todayStr = new Date().toISOString().slice(0, 10);
-  const soonStr = new Date(Date.now() + 5 * 86400000).toISOString().slice(0, 10);
+  const localNow = getBillingLocalParts();
+  const currentPeriod = String(req.query.period || localNow.period);
+  const todayStr = localNow.dateStr;
+  const soonStr = getBillingLocalParts(new Date(Date.now() + 5 * 86400000)).dateStr;
 
   const custSummary = await db.queryOne<{
     total_customers: number;
@@ -34,18 +35,36 @@ router.get('/billing/dashboard', requirePermission('billing:read'), async (req, 
     invoices_this_month: number;
     billed_this_month: number;
     unpaid_total_all: number;
+    unpaid_gross_total_all: number;
+    unpaid_reseller_share_all: number;
     paid_invoices_month: number;
     unpaid_invoices_month: number;
     overdue_invoices_month: number;
   }>(
     `SELECT
-       SUM(CASE WHEN billing_period = $1 AND status != 'cancelled' THEN 1 ELSE 0 END) as invoices_this_month,
-       COALESCE(SUM(CASE WHEN billing_period = $1 AND status != 'cancelled' THEN total_amount ELSE 0 END), 0) as billed_this_month,
-       COALESCE(SUM(CASE WHEN status IN ('unpaid', 'partial', 'overdue') THEN remaining_amount ELSE 0 END), 0) as unpaid_total_all,
-       SUM(CASE WHEN billing_period = $1 AND status = 'paid' THEN 1 ELSE 0 END) as paid_invoices_month,
-       SUM(CASE WHEN billing_period = $1 AND status IN ('unpaid', 'partial') THEN 1 ELSE 0 END) as unpaid_invoices_month,
-       SUM(CASE WHEN billing_period = $1 AND status = 'overdue' THEN 1 ELSE 0 END) as overdue_invoices_month
-     FROM invoices WHERE is_deleted = 0`,
+       SUM(CASE WHEN i.billing_period = $1 AND i.status != 'cancelled' THEN 1 ELSE 0 END) as invoices_this_month,
+       COALESCE(SUM(CASE WHEN i.billing_period = $1 AND i.status != 'cancelled' THEN i.total_amount ELSE 0 END), 0) as billed_this_month,
+       COALESCE(SUM(CASE
+         WHEN i.status IN ('unpaid', 'partial', 'overdue') THEN
+           MAX(0, i.remaining_amount - CASE
+             WHEN COALESCE(c.customer_category, 'utama') = 'reseller'
+               THEN MIN(i.remaining_amount, MAX(0, COALESCE(c.reseller_share_amount, 0)))
+             ELSE 0
+           END)
+         ELSE 0
+       END), 0) as unpaid_total_all,
+       COALESCE(SUM(CASE WHEN i.status IN ('unpaid', 'partial', 'overdue') THEN i.remaining_amount ELSE 0 END), 0) as unpaid_gross_total_all,
+       COALESCE(SUM(CASE
+         WHEN i.status IN ('unpaid', 'partial', 'overdue') AND COALESCE(c.customer_category, 'utama') = 'reseller'
+           THEN MIN(i.remaining_amount, MAX(0, COALESCE(c.reseller_share_amount, 0)))
+         ELSE 0
+       END), 0) as unpaid_reseller_share_all,
+       SUM(CASE WHEN i.billing_period = $1 AND i.status = 'paid' THEN 1 ELSE 0 END) as paid_invoices_month,
+       SUM(CASE WHEN i.billing_period = $1 AND i.status IN ('unpaid', 'partial') THEN 1 ELSE 0 END) as unpaid_invoices_month,
+       SUM(CASE WHEN i.billing_period = $1 AND i.status = 'overdue' THEN 1 ELSE 0 END) as overdue_invoices_month
+     FROM invoices i
+     LEFT JOIN customers c ON c.id = i.customer_id
+     WHERE i.is_deleted = 0`,
     [currentPeriod]
   );
 
@@ -167,6 +186,8 @@ router.get('/billing/dashboard', requirePermission('billing:read'), async (req, 
       invoicesThisMonth: Number(invSummary?.invoices_this_month || 0),
       billedThisMonth: Number(invSummary?.billed_this_month || 0),
       unpaidTotalAll: Number(invSummary?.unpaid_total_all || 0),
+      unpaidGrossTotalAll: Number(invSummary?.unpaid_gross_total_all || 0),
+      unpaidResellerShareAll: Number(invSummary?.unpaid_reseller_share_all || 0),
       paidInvoicesMonth: Number(invSummary?.paid_invoices_month || 0),
       unpaidInvoicesMonth: Number(invSummary?.unpaid_invoices_month || 0),
       overdueInvoicesMonth: Number(invSummary?.overdue_invoices_month || 0),
@@ -316,7 +337,7 @@ router.get('/billing/invoices/:id', requirePermission('billing:read'), async (re
 });
 
 router.post('/billing/invoices/generate', requirePermission('billing:write'), async (req: AuthenticatedRequest, res) => {
-  const period = String(req.body?.period || new Date().toISOString().slice(0, 7));
+  const period = String(req.body?.period || getBillingLocalParts().period);
   const customerId = req.body?.customerId ? Number(req.body.customerId) : undefined;
   const includeInstallationFee = Boolean(req.body?.includeInstallationFee);
   const sendWhatsapp = Boolean(req.body?.sendWhatsapp);

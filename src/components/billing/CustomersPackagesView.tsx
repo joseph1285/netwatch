@@ -22,7 +22,7 @@ import {
   Package,
 } from 'lucide-react';
 import { apiFetch } from '../../lib/api';
-import { exportRowsToCsv, formatPeriodeIndo, formatRupiah, formatTanggalIndo } from '../../lib/billingFormat';
+import { exportRowsToCsv, formatPeriodeIndo, formatRupiah, formatTanggalIndo, getLocalDate, getLocalPeriod } from '../../lib/billingFormat';
 import { useAppStore } from '../../store/authStore';
 import {
   Button,
@@ -182,7 +182,7 @@ export function CustomersPackagesView({
     queryFn: () =>
       apiFetch<{
         customers: { total: number; active: number; unpaid: number; isolated: number; offline: number };
-      }>(`/api/billing/dashboard?period=${encodeURIComponent(new Date().toISOString().slice(0, 7))}`),
+      }>(`/api/billing/dashboard?period=${encodeURIComponent(getLocalPeriod())}`),
     enabled: mode === 'customers' && selectedCustomerId === null,
   });
 
@@ -317,7 +317,7 @@ export function CustomersPackagesView({
     odp_id: '',
     ont_port: '',
     technician_notes: '',
-    installation_date: new Date().toISOString().slice(0, 10),
+    installation_date: getLocalDate(),
     due_day: 10,
     status: 'active',
     isolir_exempt: false,
@@ -645,7 +645,7 @@ export function CustomersPackagesView({
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;
-      a.download = `daftar-pelanggan-${new Date().toISOString().slice(0, 10)}.xlsx`;
+      a.download = `daftar-pelanggan-${getLocalDate()}.xlsx`;
       a.click();
       URL.revokeObjectURL(url);
       toast({ title: 'File Excel (.xlsx) diunduh', variant: 'success' });

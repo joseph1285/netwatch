@@ -19,7 +19,7 @@ import {
   Upload,
 } from 'lucide-react';
 import { apiFetch } from '../../lib/api';
-import { formatRupiah } from '../../lib/billingFormat';
+import { formatRupiah, getLocalPeriod } from '../../lib/billingFormat';
 import { THEME_CATALOG, getThemeMeta, isValidThemePreset, type ThemePresetId } from '../../lib/themes';
 import { useAppStore } from '../../store/authStore';
 import { Button, Input, Panel, Select, useToast } from '../ui';
@@ -187,7 +187,7 @@ export function BillingSettingsSuiteView({ section }: { section: SettingsSection
 
   // Manual run billing from Setting Bill
   const [isolirTab, setIsolirTab] = useState<'settings' | 'queue'>('settings');
-  const [runPeriod, setRunPeriod] = useState(new Date().toISOString().slice(0, 7));
+  const [runPeriod, setRunPeriod] = useState(() => getLocalPeriod());
   const [runSendWa, setRunSendWa] = useState(true);
   const [runWithIsolir, setRunWithIsolir] = useState(false);
   const [runResult, setRunResult] = useState<{
@@ -794,7 +794,7 @@ export function BillingSettingsSuiteView({ section }: { section: SettingsSection
 
   // --- HAPUS DATA ---
   const [delTarget, setDelTarget] = useState<'invoices_by_period' | 'customer_single' | 'payments_by_period' | 'payment_single' | 'whatsapp_history'>('invoices_by_period');
-  const [delPeriod, setDelPeriod] = useState(new Date().toISOString().slice(0, 7));
+  const [delPeriod, setDelPeriod] = useState(() => getLocalPeriod());
   const [delSpecificId, setDelSpecificId] = useState('');
   const [delPreview, setDelPreview] = useState<{ affectedCount: number; impactNote: string } | null>(null);
   const [delConfirmText, setDelConfirmText] = useState('');

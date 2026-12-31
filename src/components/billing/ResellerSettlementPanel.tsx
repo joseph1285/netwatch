@@ -2,7 +2,7 @@ import React, { useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { CheckCircle2, Download, Plus, Trash2, Wallet } from 'lucide-react';
 import { apiFetch } from '../../lib/api';
-import { exportRowsToCsv, formatRupiah, formatTanggalIndo } from '../../lib/billingFormat';
+import { exportRowsToCsv, formatRupiah, formatTanggalIndo, getLocalDate, getLocalPeriod } from '../../lib/billingFormat';
 import { Button, Input, Modal, Panel, Select, useToast } from '../ui';
 
 interface SettlementRecapRow {
@@ -50,11 +50,11 @@ interface SettlementResponse {
 export function ResellerSettlementPanel() {
   const queryClient = useQueryClient();
   const { toast } = useToast();
-  const [period, setPeriod] = useState(new Date().toISOString().slice(0, 7));
+  const [period, setPeriod] = useState(() => getLocalPeriod());
   const [modalTarget, setModalTarget] = useState<SettlementRecapRow | null>(null);
   const [depositAmount, setDepositAmount] = useState('');
   const [method, setMethod] = useState('bank_transfer');
-  const [settledAt, setSettledAt] = useState(new Date().toISOString().slice(0, 10));
+  const [settledAt, setSettledAt] = useState(() => getLocalDate());
   const [notes, setNotes] = useState('');
 
   const { data, isLoading } = useQuery({
@@ -233,7 +233,7 @@ export function ResellerSettlementPanel() {
                         onClick={() => {
                           setModalTarget(r);
                           setDepositAmount(String(r.remaining_to_deposit > 0 ? r.remaining_to_deposit : r.net_hq_amount));
-                          setSettledAt(new Date().toISOString().slice(0, 10));
+                          setSettledAt(getLocalDate());
                         }}
                       >
                         <Plus className="h-3.5 w-3.5" />

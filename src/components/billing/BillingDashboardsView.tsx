@@ -33,7 +33,7 @@ import {
   X,
 } from 'lucide-react';
 import { apiFetch } from '../../lib/api';
-import { formatPeriodeIndo, formatRupiah, formatTanggalIndo } from '../../lib/billingFormat';
+import { formatPeriodeIndo, formatRupiah, formatTanggalIndo, getLocalDate, getLocalPeriod } from '../../lib/billingFormat';
 import { useAppStore } from '../../store/authStore';
 import { Button, ChartCard, Input, Panel, SearchField, Select, StatCard, useToast } from '../ui';
 import { BillingStatusBadge, KhalifaLogo } from './BillingStatus';
@@ -62,6 +62,8 @@ interface DashboardData {
     invoicesThisMonth: number;
     billedThisMonth: number;
     unpaidTotalAll: number;
+    unpaidGrossTotalAll?: number;
+    unpaidResellerShareAll?: number;
     paidInvoicesMonth: number;
     unpaidInvoicesMonth: number;
     overdueInvoicesMonth: number;
@@ -222,7 +224,7 @@ export function BillingDashboardsView({ mode }: { mode: 'utama' | 'billing' }) {
   const canWritePayments =
     user?.roles.includes('super_admin') || user?.permissions.includes('payments:write');
 
-  const [period, setPeriod] = useState(new Date().toISOString().slice(0, 7));
+  const [period, setPeriod] = useState(() => getLocalPeriod());
   const [customizerOpen, setCustomizerOpen] = useState(false);
 
   // --- PINTASAN PEMBAYARAN PELANGGAN STATE ---
@@ -407,7 +409,7 @@ export function BillingDashboardsView({ mode }: { mode: 'utama' | 'billing' }) {
           amount: amountVal,
           adminFee: Math.max(0, Math.round(Number(quickAdminFee || 0))),
           status: 'verified',
-          paidAt: new Date().toISOString().slice(0, 10),
+          paidAt: getLocalDate(),
           notes: quickNotes.trim() || 'Pembayaran cepat melalui pintasan Ringkasan Billing',
           sendWhatsapp: quickSendWa,
           idempotencyKey: attemptKey,
@@ -513,6 +515,8 @@ export function BillingDashboardsView({ mode }: { mode: 'utama' | 'billing' }) {
     invoicesThisMonth: 0,
     billedThisMonth: 0,
     unpaidTotalAll: 0,
+    unpaidGrossTotalAll: 0,
+    unpaidResellerShareAll: 0,
     paidInvoicesMonth: 0,
     unpaidInvoicesMonth: 0,
     overdueInvoicesMonth: 0,
@@ -896,9 +900,13 @@ export function BillingDashboardsView({ mode }: { mode: 'utama' | 'billing' }) {
         accent="purple"
       />
       <StatCard
-        label="Piutang Belum Dibayar"
+        label="Piutang Belum Dibayar (Bersih)"
         value={formatRupiah(b.unpaidTotalAll)}
-        hint={`Terlambat bulan ini: ${b.overdueInvoicesMonth} invoice`}
+        hint={
+          Number(b.unpaidResellerShareAll || 0) > 0
+            ? `Kotor ${formatRupiah(b.unpaidGrossTotalAll || 0)} · Komisi ${formatRupiah(b.unpaidResellerShareAll || 0)}`
+            : `Terlambat bulan ini: ${b.overdueInvoicesMonth} invoice`
+        }
         icon={<ShieldAlert className="h-4 w-4" />}
         accent="danger"
       />

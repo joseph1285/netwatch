@@ -17,7 +17,7 @@ import {
   XCircle,
 } from 'lucide-react';
 import { apiFetch } from '../../lib/api';
-import { formatPeriodeIndo, formatRupiah, formatTanggalIndo, generateInvoicePdf } from '../../lib/billingFormat';
+import { formatPeriodeIndo, formatRupiah, formatTanggalIndo, generateInvoicePdf, getLocalDate, getLocalPeriod } from '../../lib/billingFormat';
 import { useAppStore } from '../../store/authStore';
 import {
   Button,
@@ -85,7 +85,7 @@ export function InvoicesView() {
   const [statusSort, setStatusSort] = useState<'none' | 'asc' | 'desc'>('none');
 
   const [genOpen, setGenOpen] = useState(false);
-  const [genPeriod, setGenPeriod] = useState(new Date().toISOString().slice(0, 7));
+  const [genPeriod, setGenPeriod] = useState(() => getLocalPeriod());
   const [genCustomerId, setGenCustomerId] = useState('');
   const [genInstallFee, setGenInstallFee] = useState(true);
   const [genSendWa, setGenSendWa] = useState(false);
@@ -97,7 +97,7 @@ export function InvoicesView() {
   const [qpCashAccountId, setQpCashAccountId] = useState('');
   const [qpAmount, setQpAmount] = useState('');
   const [qpAdminFee, setQpAdminFee] = useState('0');
-  const [qpDate, setQpDate] = useState(new Date().toISOString().slice(0, 10));
+  const [qpDate, setQpDate] = useState(() => getLocalDate());
   const [qpNotes, setQpNotes] = useState('');
   const [qpSendWa, setQpSendWa] = useState(true);
   const [qpAttemptKey, setQpAttemptKey] = useState('');
@@ -268,7 +268,7 @@ export function InvoicesView() {
     setQpCashAccountId(defaultAcc ? String(defaultAcc.id) : '');
     setQpAmount(String(Math.max(0, Number(inv.remaining_amount || inv.total_amount || 0))));
     setQpAdminFee('0');
-    setQpDate(new Date().toISOString().slice(0, 10));
+    setQpDate(getLocalDate());
     setQpNotes('');
     setQpSendWa(true);
     setQpAttemptKey(`quickpay-inv-${inv.id}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`);
@@ -300,7 +300,7 @@ export function InvoicesView() {
           amount: amountVal,
           adminFee: Math.max(0, Math.round(Number(qpAdminFee || 0))),
           status: 'verified',
-          paidAt: qpDate || new Date().toISOString().slice(0, 10),
+          paidAt: qpDate || getLocalDate(),
           notes: qpNotes.trim() || `Pembayaran cepat invoice ${quickPayTarget.invoice_number}`,
           sendWhatsapp: qpSendWa,
           idempotencyKey: qpAttemptKey,
@@ -723,7 +723,7 @@ export function InvoicesView() {
           <div className="flex items-center gap-2">
             <Select
               value={period === 'all' ? 'all' : 'custom'}
-              onChange={(e) => setPeriod(e.target.value === 'all' ? 'all' : new Date().toISOString().slice(0, 7))}
+              onChange={(e) => setPeriod(e.target.value === 'all' ? 'all' : getLocalPeriod())}
             >
               <option value="all">Semua Periode</option>
               <option value="custom">Filter Bulan Tertentu</option>

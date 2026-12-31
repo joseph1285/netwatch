@@ -3,6 +3,7 @@ import { db } from '../db/index.ts';
 import { requireAuth, requirePermission, writeAuditLog, type AuthenticatedRequest } from '../middleware/auth.ts';
 import {
   enqueuePaymentConfirmationWhatsapp,
+  getBillingLocalParts,
   recordAndVerifyPayment,
   refreshCustomerPaymentStatus,
   tryAutoUnisolateCustomer,
@@ -308,7 +309,7 @@ router.post('/billing/payments', requirePermission('payments:write'), async (req
     proofFileName: b.proofFileName ? String(b.proofFileName) : '',
     proofDataUrl: b.proofDataUrl ? String(b.proofDataUrl) : '',
     notes: b.notes ? String(b.notes) : '',
-    paidAt: b.paidAt ? String(b.paidAt) : new Date().toISOString().slice(0, 10),
+    paidAt: b.paidAt ? String(b.paidAt) : getBillingLocalParts().dateStr,
     sendWhatsapp,
     actor: req.auth?.username || 'admin',
   });
@@ -501,7 +502,7 @@ router.post('/billing/payments/:id/:action', requirePermission('payments:write')
       ? Math.max(0, Number(py.hq_net_amount))
       : Math.max(0, Number(py.total_paid || 0) - branchShareAmount);
 
-  const todayStr = new Date().toISOString().slice(0, 10);
+  const todayStr = getBillingLocalParts().dateStr;
   await db.transaction(async () => {
     if (py.status === 'verified') {
       const allocs = await db.query<{ invoice_id: number; allocated_amount: number }>(
@@ -594,7 +595,7 @@ router.post('/billing/expenses', requirePermission('payments:write'), async (req
     return;
   }
 
-  const expenseDate = String(b.expenseDate || new Date().toISOString().slice(0, 10));
+  const expenseDate = String(b.expenseDate || getBillingLocalParts().dateStr);
   const expNumber = `EXP-${expenseDate.replace(/-/g, '')}-${Math.floor(1000 + Math.random() * 8999)}`;
 
   const expId = await db.transaction(async () => {
@@ -645,8 +646,8 @@ router.delete('/billing/expenses/:id', requirePermission('payments:write'), asyn
 
 // --- FINANCIAL & OPERATIONAL REPORTS ---
 router.get('/billing/reports', requirePermission('payments:read'), async (req, res) => {
-  const startDate = String(req.query.startDate || new Date().toISOString().slice(0, 7) + '-01');
-  const endDate = String(req.query.endDate || new Date().toISOString().slice(0, 10));
+  const startDate = String(req.query.startDate || `${getBillingLocalParts().period}-01`);
+  const endDate = String(req.query.endDate || getBillingLocalParts().dateStr);
   const cashAccountId = Number(req.query.cashAccountId || 0);
   const accFilterPay = cashAccountId > 0 ? ' AND cash_account_id = $3' : '';
   const accFilterPayAlias = cashAccountId > 0 ? ' AND py.cash_account_id = $3' : '';

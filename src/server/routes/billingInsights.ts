@@ -1,7 +1,7 @@
 import { Router } from 'express';
 import { db } from '../db/index.ts';
 import { requireAuth, requirePermission, writeAuditLog, type AuthenticatedRequest } from '../middleware/auth.ts';
-import { getBillingSettings } from '../billing/billingEngine.ts';
+import { getBillingLocalParts, getBillingSettings } from '../billing/billingEngine.ts';
 import {
   createAndSendTelegramBackup,
   getTelegramBackupSchedule,
@@ -17,7 +17,7 @@ router.use(requireAuth);
 router.get('/billing/reseller-settlements', requirePermission('finance:read'), async (req, res) => {
   const period = /^\d{4}-\d{2}$/.test(String(req.query.period || ''))
     ? String(req.query.period)
-    : new Date().toISOString().slice(0, 7);
+    : getBillingLocalParts().period;
   const startDate = `${period}-01`;
   const [yStr, mStr] = period.split('-');
   const lastDay = new Date(Number(yStr), Number(mStr), 0).getDate();
@@ -232,7 +232,7 @@ router.post('/billing/reseller-settlements', requirePermission('finance:write'),
   const branchId = scopeType === 'branch' && Number(b.branch_id) > 0 ? Number(b.branch_id) : null;
   const period = /^\d{4}-\d{2}$/.test(String(b.billing_period || ''))
     ? String(b.billing_period)
-    : new Date().toISOString().slice(0, 7);
+    : getBillingLocalParts().period;
   const depositedAmount = Math.max(0, Math.round(Number(b.deposited_amount || 0)));
   if (depositedAmount <= 0) {
     res.status(400).json({ error: 'Nominal setoran harus lebih dari Rp 0' });
@@ -243,7 +243,7 @@ router.post('/billing/reseller-settlements', requirePermission('finance:write'),
     : 'bank_transfer';
   const settledAt = /^\d{4}-\d{2}-\d{2}$/.test(String(b.settled_at || ''))
     ? String(b.settled_at)
-    : new Date().toISOString().slice(0, 10);
+    : getBillingLocalParts().dateStr;
   const code = `SET-${period.replace('-', '')}-${Date.now().toString(36).toUpperCase().slice(-5)}`;
   const scopeLabel = String(b.scope_label || (scopeType === 'reseller' ? 'Pelanggan Reseller (Non-Cabang)' : 'Cabang')).trim();
 
@@ -378,9 +378,9 @@ router.post('/billing/backups/telegram-send-now', requirePermission('settings:ma
 router.get('/billing/isolir/queue', requirePermission('billing:read'), async (_req, res) => {
   const settings = await getBillingSettings();
   const graceDays = Math.max(0, Number(settings.grace_period_days || 0));
-  const todayStr = new Date().toISOString().slice(0, 10);
-  const cutoffDate = new Date(Date.now() - graceDays * 86_400_000).toISOString().slice(0, 10);
-  const upcomingDate = new Date(Date.now() + 3 * 86_400_000).toISOString().slice(0, 10);
+  const todayStr = getBillingLocalParts().dateStr;
+  const cutoffDate = getBillingLocalParts(new Date(Date.now() - graceDays * 86_400_000)).dateStr;
+  const upcomingDate = getBillingLocalParts(new Date(Date.now() + 3 * 86_400_000)).dateStr;
 
   const rows = await db.query<{
     customer_id: number;
@@ -500,7 +500,7 @@ router.post('/billing/isolir/queue/:customerId/postpone', requirePermission('cus
     untilDate = String(b.until_date);
   } else {
     const days = Math.min(30, Math.max(1, Math.round(Number(b.days || 2))));
-    untilDate = new Date(Date.now() + days * 86_400_000).toISOString().slice(0, 10);
+    untilDate = getBillingLocalParts(new Date(Date.now() + days * 86_400_000)).dateStr;
   }
   const reason = String(b.reason || 'Janji bayar').trim().slice(0, 200);
 
