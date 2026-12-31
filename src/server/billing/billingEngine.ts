@@ -130,6 +130,49 @@ function emitBillingUpdate(event: string, payload: unknown = {}): void {
   }
 }
 
+function getBillingLocalParts(date: Date = new Date()): {
+  dateStr: string;
+  period: string;
+  day: number;
+  hhmm: string;
+} {
+  const timeZone = process.env.BILLING_TZ || process.env.TZ || 'Asia/Jakarta';
+  let parts: Intl.DateTimeFormatPart[];
+  try {
+    parts = new Intl.DateTimeFormat('en-CA', {
+      timeZone,
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: false,
+    }).formatToParts(date);
+  } catch {
+    parts = new Intl.DateTimeFormat('en-CA', {
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: false,
+    }).formatToParts(date);
+  }
+  const get = (t: Intl.DateTimeFormatPartTypes) => parts.find((p) => p.type === t)?.value || '00';
+  const y = get('year');
+  const m = get('month');
+  const d = get('day');
+  const rawHour = get('hour');
+  const h = rawHour === '24' ? '00' : rawHour;
+  const min = get('minute');
+  return {
+    dateStr: `${y}-${m}-${d}`,
+    period: `${y}-${m}`,
+    day: Number(d),
+    hhmm: `${h}:${min}`,
+  };
+}
+
 export async function generateInvoicesForPeriod(params: {
   period: string;
   customerId?: number;
@@ -152,8 +195,8 @@ export async function generateInvoicesForPeriod(params: {
     throw new Error('Format periode harus YYYY-MM (contoh: 2026-12)');
   }
 
-  const today = new Date();
-  const todayDay = today.getDate();
+  const todayParts = getBillingLocalParts();
+  const todayDay = todayParts.day;
   const daysInMonth = new Date(yearNum, monthNum, 0).getDate();
 
   const customers = await db.query<{
@@ -268,7 +311,7 @@ export async function generateInvoicesForPeriod(params: {
     const rawTotal = subtotal + taxAmount;
     const { rounded: totalAmount, adjustment: roundingAdj } = roundToUnit(rawTotal, Number(settings.rounding_unit || 1));
 
-    const issueDate = new Date().toISOString().slice(0, 10);
+    const issueDate = todayParts.dateStr;
     const dueDayNum = Math.min(
       daysInMonth,
       Math.max(1, Number(cust.due_day || settings.due_day || 10))
@@ -1174,7 +1217,7 @@ export async function runAutoIsolirCycle(options: {
   details: string[];
 }> {
   const settings = await getBillingSettings();
-  const todayStr = new Date().toISOString().slice(0, 10);
+  const todayStr = getBillingLocalParts().dateStr;
 
   // Check holidays if automatic run
   if (!options.manual) {
@@ -1203,11 +1246,11 @@ export async function runAutoIsolirCycle(options: {
 
   // Cutoff date = today - grace_period_days
   const graceDays = Math.max(0, Number(settings.grace_period_days || 0));
-  const cutoffDate = new Date(Date.now() - graceDays * 86400000).toISOString().slice(0, 10);
+  const cutoffDate = getBillingLocalParts(new Date(Date.now() - graceDays * 86400000)).dateStr;
 
   // Pre-isolir reminder notifications
   const preDays = Math.max(0, Number(settings.notify_before_isolir_days || 2));
-  const reminderTargetDate = new Date(Date.now() + preDays * 86400000).toISOString().slice(0, 10);
+  const reminderTargetDate = getBillingLocalParts(new Date(Date.now() + preDays * 86400000)).dateStr;
   const preDueRows = await db.query<{
     invoice_id: number;
     invoice_number: string;
@@ -1612,11 +1655,11 @@ async function processWhatsAppQueueTick(): Promise<void> {
 async function runScheduledBillingAndIsolirTick(): Promise<void> {
   try {
     const settings = await getBillingSettings();
-    const now = new Date();
-    const todayStr = now.toISOString().slice(0, 10);
-    const currentPeriod = todayStr.slice(0, 7);
-    const currentDay = now.getDate();
-    const hhmm = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
+    const localNow = getBillingLocalParts();
+    const todayStr = localNow.dateStr;
+    const currentPeriod = localNow.period;
+    const currentDay = localNow.day;
+    const hhmm = localNow.hhmm;
 
     // 1. Scheduled Auto Invoice Generation
     if (Boolean(settings.auto_generate_enabled) && lastAutoBillingRunDay !== todayStr) {
@@ -1672,7 +1715,10 @@ export function startBillingWorkers(io: SocketIOServer): void {
     void processWhatsAppQueueTick();
   }, 2000);
 
-  // Billing & auto-isolir scheduler every 60 seconds
+  // Billing & auto-isolir scheduler (initial check after 15s, then every 60 seconds)
+  setTimeout(() => {
+    void runScheduledBillingAndIsolirTick();
+  }, 15000);
   setInterval(() => {
     void runScheduledBillingAndIsolirTick();
   }, 60000);

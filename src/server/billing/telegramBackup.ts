@@ -190,10 +190,38 @@ export async function runScheduledTelegramBackupTick(): Promise<void> {
     if (!cfg.enabled) return;
 
     const now = new Date();
-    const todayStr = now.toISOString().slice(0, 10);
-    const hhmm = `${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`;
+    const timeZone = process.env.BILLING_TZ || process.env.TZ || 'Asia/Jakarta';
+    let parts: Intl.DateTimeFormatPart[];
+    try {
+      parts = new Intl.DateTimeFormat('en-CA', {
+        timeZone,
+        year: 'numeric',
+        month: '2-digit',
+        day: '2-digit',
+        hour: '2-digit',
+        minute: '2-digit',
+        weekday: 'short',
+        hour12: false,
+      }).formatToParts(now);
+    } catch {
+      parts = new Intl.DateTimeFormat('en-CA', {
+        year: 'numeric',
+        month: '2-digit',
+        day: '2-digit',
+        hour: '2-digit',
+        minute: '2-digit',
+        weekday: 'short',
+        hour12: false,
+      }).formatToParts(now);
+    }
+    const get = (t: Intl.DateTimeFormatPartTypes) => parts.find((p) => p.type === t)?.value || '';
+    const todayStr = `${get('year')}-${get('month')}-${get('day')}`;
+    const rawHour = get('hour');
+    const hhmm = `${rawHour === '24' ? '00' : rawHour}:${get('minute')}`;
+    const weekdayMap: Record<string, number> = { Sun: 0, Mon: 1, Tue: 2, Wed: 3, Thu: 4, Fri: 5, Sat: 6 };
+    const localWeekday = weekdayMap[get('weekday')] ?? now.getDay();
     if (hhmm < cfg.hour_hhmm) return;
-    if (cfg.frequency === 'weekly' && now.getDay() !== cfg.weekday) return;
+    if (cfg.frequency === 'weekly' && localWeekday !== cfg.weekday) return;
 
     const runKey = `${cfg.frequency}:${todayStr}:${cfg.hour_hhmm}`;
     if (cfg.last_sent_key === runKey) return;
