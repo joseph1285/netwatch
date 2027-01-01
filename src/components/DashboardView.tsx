@@ -153,6 +153,15 @@ interface BillingOverviewResponse {
     isolated: number;
     offline: number;
   };
+  integrations?: {
+    whatsapp?: {
+      status: string;
+      provider: string;
+      phoneNumber: string;
+      displayName: string;
+      lastError: string;
+    };
+  };
 }
 
 const DEFAULT_NETWORK_WIDGETS: DashboardWidgetConfigItem[] = [
@@ -169,7 +178,7 @@ const DEFAULT_NETWORK_WIDGETS: DashboardWidgetConfigItem[] = [
   { id: 'networkHealthOverview', title: 'Status Perangkat Jaringan', group: 'Perangkat & Latensi', visible: true, order: 10, size: 'full', allowedSizes: ['md', 'lg', 'full'] },
   { id: 'externalLatency', title: 'Latensi DNS & Platform Populer', group: 'Perangkat & Latensi', visible: true, order: 11, size: 'full', allowedSizes: ['md', 'lg', 'full'] },
   { id: 'serverPerformance', title: 'Performa Server Linux', group: 'Ringkasan Sistem', visible: true, order: 12, size: 'md', allowedSizes: ['md', 'full'] },
-  { id: 'alertSummary', title: 'Ringkasan Alert Aktif', group: 'Ringkasan Sistem', visible: true, order: 13, size: 'md', allowedSizes: ['md', 'full'] },
+  { id: 'alertSummary', title: 'Status Koneksi WhatsApp Gateway', group: 'Ringkasan Sistem', visible: true, order: 13, size: 'md', allowedSizes: ['md', 'full'] },
   { id: 'quickAccess', title: 'Akses Cepat Operasional', group: 'Panel Operasional', visible: false, order: 14, size: 'full', allowedSizes: ['md', 'lg', 'full'] },
 ];
 
@@ -336,7 +345,7 @@ export function DashboardView() {
       }
     },
     enabled: Boolean(canReadBilling),
-    refetchInterval: 30000,
+    refetchInterval: 15000,
   });
 
   const externalLatencyEnabled = isWidgetVisible('externalLatency');
@@ -1065,36 +1074,78 @@ export function DashboardView() {
             </div>
           </Panel>
         );
-      case 'alertSummary':
+      case 'alertSummary': {
+        const wa = billingSummary?.integrations?.whatsapp;
+        const rawStatus = String(wa?.status || 'disconnected').toLowerCase();
+        const isConnected = rawStatus === 'connected' || rawStatus === 'open' || rawStatus === 'ready';
+        const isPending = rawStatus === 'connecting' || rawStatus === 'qr_ready' || rawStatus === 'qr' || rawStatus === 'pairing';
+        const statusLabel = !canReadBilling
+          ? 'Akses Terbatas'
+          : !wa
+            ? 'Memuat...'
+            : isConnected
+              ? 'Terhubung'
+              : rawStatus === 'qr_ready' || rawStatus === 'qr'
+                ? 'Menunggu Scan QR'
+                : isPending
+                  ? 'Menghubungkan...'
+                  : 'Terputus';
+        const statusTextClass = !canReadBilling || !wa
+          ? 'text-[#766B83] dark:text-[#9D8FB5]'
+          : isConnected
+            ? 'text-emerald-600 dark:text-emerald-400'
+            : isPending
+              ? 'text-amber-600 dark:text-amber-400'
+              : 'text-rose-600 dark:text-rose-400';
+        const dotClass = !canReadBilling || !wa
+          ? 'bg-slate-400'
+          : isConnected
+            ? 'bg-emerald-500'
+            : isPending
+              ? 'bg-amber-500 animate-pulse'
+              : 'bg-rose-500';
+        const providerLabel = wa?.provider === 'cloud_api' ? 'WhatsApp Business API' : 'Baileys Web';
+        const detailLine = !canReadBilling
+          ? 'Hubungi admin untuk akses status gateway'
+          : !wa
+            ? 'Memeriksa sesi gateway WhatsApp...'
+            : isConnected
+              ? `${providerLabel}${wa.phoneNumber ? ` · ${wa.phoneNumber}` : ''}${wa.displayName ? ` (${wa.displayName})` : ''}`
+              : wa.lastError
+                ? wa.lastError
+                : `${providerLabel} · Belum terhubung ke perangkat`;
+
         return (
           <Panel className="p-4 flex items-center justify-between gap-4 text-xs h-full">
-            <div className="flex items-center gap-3">
-              <div className="h-9 w-9 rounded-xl bg-[#FCE7F3] dark:bg-[#EC4899]/20 text-[#EC4899] flex items-center justify-center">
-                <Clock className="h-4 w-4" />
-              </div>
-              <div>
-                <div className="font-semibold">Ringkasan Alert Aktif</div>
-                <div className="text-[#766B83] dark:text-[#9D8FB5]">
-                  {al?.unacknowledgedAlerts ?? 0} belum di-acknowledge
+            <div className="flex items-center gap-3 min-w-0">
+              <WidgetIconBadge variant="whatsapp" size="md" />
+              <div className="min-w-0">
+                <div className="font-semibold text-[#241B32] dark:text-[#F4EFFA] truncate">
+                  Status Koneksi WhatsApp Gateway
+                </div>
+                <div className="text-[#766B83] dark:text-[#9D8FB5] truncate mt-0.5" title={detailLine}>
+                  {detailLine}
                 </div>
               </div>
             </div>
-            <div className="flex gap-4 font-mono tabular-nums">
-              <div>
-                <div className="text-[10px] text-[#766B83]">Critical</div>
-                <div className="font-bold text-[#DC2626]">{al?.criticalAlerts ?? 0}</div>
-              </div>
-              <div>
-                <div className="text-[10px] text-[#766B83]">High</div>
-                <div className="font-bold text-orange-600">{al?.highAlerts ?? 0}</div>
-              </div>
-              <div>
-                <div className="text-[10px] text-[#766B83]">Medium</div>
-                <div className="font-bold text-[#D97706]">{al?.mediumAlerts ?? 0}</div>
-              </div>
+            <div className="flex items-center gap-3 shrink-0">
+              <span className={`inline-flex items-center gap-1.5 font-semibold whitespace-nowrap ${statusTextClass}`}>
+                <span className={`h-2 w-2 rounded-full ${dotClass}`} />
+                {statusLabel}
+              </span>
+              {canReadBilling && (
+                <button
+                  type="button"
+                  onClick={() => setActiveNav('billing-set-whatsapp')}
+                  className="px-2.5 py-1.5 rounded-lg border border-[#E9E2F0] dark:border-[#2B223D] bg-[#FAF8FD] dark:bg-[#1E1730] hover:bg-[#F3E8FF] dark:hover:bg-[#9333EA]/20 text-[11px] font-medium text-[#241B32] dark:text-[#F4EFFA] cursor-pointer whitespace-nowrap"
+                >
+                  Kelola WA
+                </button>
+              )}
             </div>
           </Panel>
         );
+      }
       default:
         return null;
     }

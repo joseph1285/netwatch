@@ -29,7 +29,7 @@ const NETWORK_OVERVIEW_DEFAULTS: DashboardWidgetConfigItem[] = [
   { id: 'networkHealthOverview', title: 'Status Perangkat Jaringan', group: 'Perangkat & Latensi', visible: true, order: 9, size: 'full', allowedSizes: ['md', 'lg', 'full'] },
   { id: 'externalLatency', title: 'Latensi DNS & Platform Populer', group: 'Perangkat & Latensi', visible: true, order: 10, size: 'full', allowedSizes: ['md', 'lg', 'full'] },
   { id: 'serverPerformance', title: 'Performa Server Linux', group: 'Ringkasan Sistem', visible: true, order: 11, size: 'md', allowedSizes: ['md', 'full'] },
-  { id: 'alertSummary', title: 'Ringkasan Alert Aktif', group: 'Ringkasan Sistem', visible: true, order: 12, size: 'md', allowedSizes: ['md', 'full'] },
+  { id: 'alertSummary', title: 'Status Koneksi WhatsApp Gateway', group: 'Ringkasan Sistem', visible: true, order: 12, size: 'md', allowedSizes: ['md', 'full'] },
   { id: 'quickAccess', title: 'Akses Cepat Operasional', group: 'Panel Operasional', visible: false, order: 13, size: 'full', allowedSizes: ['md', 'lg', 'full'] },
 ];
 
