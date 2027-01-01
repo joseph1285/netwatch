@@ -24,6 +24,7 @@ import {
 import { apiFetch } from '../lib/api';
 import { formatBps, formatBytes, formatTimeShort } from '../lib/utils';
 import { Button, EmptyState, Panel, Select } from './ui';
+import { WidgetIconBadge } from './WidgetIconBadge';
 
 export type TrafficWindowKey = '1m' | '5m' | '15m' | '1h';
 
@@ -319,9 +320,7 @@ export function MikrotikInterfaceTrafficWidget({
       <div className="space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-3 min-w-0">
-            <div className="h-9 w-9 rounded-xl bg-[#F3E8FF] dark:bg-[#9333EA]/20 text-[#9333EA] dark:text-[#C084FC] flex items-center justify-center shrink-0">
-              <EthernetPort className="h-4.5 w-4.5" />
-            </div>
+            <WidgetIconBadge variant="router" size="md" />
             <div className="min-w-0">
               <div className="flex flex-wrap items-center gap-2">
                 <h3 className="text-sm font-semibold text-[#241B32] dark:text-[#F4EFFA] truncate">
@@ -446,9 +445,7 @@ export function MikrotikInterfaceTrafficWidget({
                   </strong>
                 </div>
               </div>
-              <div className="h-12 w-12 rounded-2xl bg-[#FCE7F3] dark:bg-[#EC4899]/20 text-[#EC4899] flex items-center justify-center shrink-0">
-                <ArrowUpFromLine className="h-6 w-6" />
-              </div>
+              <WidgetIconBadge variant="upload-tx" size="lg" />
             </div>
 
             {/* DOWNLOAD CARD */}
@@ -468,9 +465,7 @@ export function MikrotikInterfaceTrafficWidget({
                   </strong>
                 </div>
               </div>
-              <div className="h-12 w-12 rounded-2xl bg-[#F3E8FF] dark:bg-[#9333EA]/20 text-[#9333EA] dark:text-[#C084FC] flex items-center justify-center shrink-0">
-                <ArrowDownToLine className="h-6 w-6" />
-              </div>
+              <WidgetIconBadge variant="download-rx" size="lg" />
             </div>
           </div>
 

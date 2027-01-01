@@ -3,6 +3,7 @@ import { Globe, Search, Users, Wifi, WifiOff, X } from 'lucide-react';
 import { useAppStore } from '../../store/authStore';
 import { Panel } from '../ui';
 import { OntRemoteModal } from './OntRemoteModal';
+import { WidgetIconBadge } from '../WidgetIconBadge';
 
 export interface MikrotikLinkedCustomerItem {
   id: number;
@@ -165,9 +166,7 @@ export const MikrotikCustomerStatusWidget: React.FC<{
                   {loading ? '...' : total}
                 </div>
               </div>
-              <div className="h-9 w-9 rounded-xl bg-[#F3E8FF] dark:bg-[#9333EA]/20 text-[#9333EA] dark:text-[#D8B4FE] flex items-center justify-center shrink-0">
-                <Users className="h-4 w-4" />
-              </div>
+              <WidgetIconBadge variant="users" size="md" />
             </button>
 
             <button
@@ -189,9 +188,7 @@ export const MikrotikCustomerStatusWidget: React.FC<{
                   </span>
                 </div>
               </div>
-              <div className="h-9 w-9 rounded-xl bg-emerald-100 dark:bg-emerald-900/40 text-emerald-600 dark:text-emerald-300 flex items-center justify-center shrink-0">
-                <Wifi className="h-4 w-4" />
-              </div>
+              <WidgetIconBadge variant="online-pulse" size="md" />
             </button>
 
             <button
@@ -213,9 +210,7 @@ export const MikrotikCustomerStatusWidget: React.FC<{
                   </span>
                 </div>
               </div>
-              <div className="h-9 w-9 rounded-xl bg-rose-100 dark:bg-rose-900/40 text-rose-600 dark:text-rose-300 flex items-center justify-center shrink-0">
-                <WifiOff className="h-4 w-4" />
-              </div>
+              <WidgetIconBadge variant="offline-wifi" size="md" />
             </button>
           </div>
 

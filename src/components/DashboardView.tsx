@@ -43,6 +43,7 @@ import {
   HotspotActiveOverviewWidget,
   type HotspotActiveWidgetPreference,
 } from './HotspotActiveOverviewWidget';
+import { WidgetIconBadge } from './WidgetIconBadge';
 import {
   MikrotikCustomerStatusWidget,
   type MikrotikLinkedCustomerData,
@@ -465,7 +466,8 @@ export function DashboardView() {
                 ? `${custSummary.active} aktif · ${custSummary.isolated} isolir`
                 : 'Data billing / PPPoE'
             }
-            icon={<Users className="h-5 w-5" />}
+            icon={<WidgetIconBadge variant="users" size="md" />}
+            rawIcon
             tone="purple"
             onClick={() => setActiveNav('billing-customers')}
           />
@@ -476,7 +478,8 @@ export function DashboardView() {
             title="PPPoE Aktif"
             value={pp?.activeUsers ?? 0}
             subtitle={`Dari ${pp?.totalUsers ?? 0} total secret`}
-            icon={<Wifi className="h-5 w-5" />}
+            icon={<WidgetIconBadge variant="pppoe-active" size="md" />}
+            rawIcon
             tone="success"
             onClick={() => setActiveKpiModal('pppoe-active')}
           />
@@ -487,7 +490,8 @@ export function DashboardView() {
             title="PPPoE Offline"
             value={pp?.inactiveUsers ?? 0}
             subtitle="Sesi tidak aktif / terputus"
-            icon={<WifiOff className="h-5 w-5" />}
+            icon={<WidgetIconBadge variant="pppoe-offline" size="md" />}
+            rawIcon
             tone={(pp?.inactiveUsers ?? 0) > 0 ? 'warning' : 'neutral'}
             onClick={() => setActiveKpiModal('pppoe-offline')}
           />
@@ -502,7 +506,8 @@ export function DashboardView() {
                 ? `Router: ${hotspotActiveData.routerName}`
                 : 'Sesi user Hotspot online'
             }
-            icon={<Activity className="h-5 w-5" />}
+            icon={<WidgetIconBadge variant="hotspot" size="md" />}
+            rawIcon
             tone={(hotspotActiveData?.sessions?.length ?? 0) > 0 ? 'info' : 'neutral'}
             onClick={() => setActiveKpiModal('hotspot-active')}
           />
@@ -513,7 +518,8 @@ export function DashboardView() {
             title="Total MikroTik"
             value={pp?.totalMikrotikDevices ?? 0}
             subtitle="Router & Switch terpantau"
-            icon={<Router className="h-5 w-5" />}
+            icon={<WidgetIconBadge variant="mikrotik-total" size="md" />}
+            rawIcon
             tone="pink"
             onClick={() => setActiveNav('devices')}
           />
@@ -524,7 +530,8 @@ export function DashboardView() {
             title="IP Static Online"
             value={sip?.onlineUsers ?? 0}
             subtitle={`Offline: ${sip?.offlineUsers ?? 0} · Total ${sip?.totalUsers ?? 0} IP Static`}
-            icon={<Wifi className="h-5 w-5" />}
+            icon={<WidgetIconBadge variant="ip-static" size="md" />}
+            rawIcon
             tone={(sip?.onlineUsers ?? 0) > 0 ? 'success' : 'neutral'}
             onClick={() => setActiveKpiModal('static-ip')}
           />

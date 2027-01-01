@@ -47,6 +47,7 @@ import {
   MikrotikCustomerStatusWidget,
   type MikrotikLinkedCustomerData,
 } from './MikrotikCustomerStatusWidget';
+import { WidgetIconBadge } from '../WidgetIconBadge';
 
 interface DashboardData {
   period: string;
@@ -859,35 +860,40 @@ export function BillingDashboardsView({ mode }: { mode: 'utama' | 'billing' }) {
         label="Total Pelanggan"
         value={isLoading ? '...' : c.total}
         hint="Terdaftar di sistem"
-        icon={<Users className="h-4 w-4" />}
+        icon={<WidgetIconBadge variant="users" size="md" />}
+        rawIcon
         accent="purple"
       />
       <StatCard
         label="Pelanggan Aktif"
         value={isLoading ? '...' : c.active}
         hint="Layanan berjalan normal"
-        icon={<UserCheck className="h-4 w-4" />}
+        icon={<WidgetIconBadge variant="user-check" size="md" />}
+        rawIcon
         accent="success"
       />
       <StatCard
         label="Belum Membayar"
         value={isLoading ? '...' : c.unpaid}
         hint="Memiliki sisa tagihan"
-        icon={<Clock className="h-4 w-4" />}
+        icon={<WidgetIconBadge variant="clock-coin" size="md" />}
+        rawIcon
         accent="warning"
       />
       <StatCard
         label="Pelanggan Terisolir"
         value={isLoading ? '...' : c.isolated}
         hint="Akses dibatasi otomatis"
-        icon={<ShieldAlert className="h-4 w-4" />}
+        icon={<WidgetIconBadge variant="lock-shield" size="md" />}
+        rawIcon
         accent="danger"
       />
       <StatCard
         label="Pelanggan Offline"
         value={isLoading ? '...' : c.offline}
         hint="Sinkronisasi router"
-        icon={<WifiOff className="h-4 w-4" />}
+        icon={<WidgetIconBadge variant="router-offline" size="md" />}
+        rawIcon
         accent="pink"
       />
     </div>
@@ -899,7 +905,8 @@ export function BillingDashboardsView({ mode }: { mode: 'utama' | 'billing' }) {
         label="Invoice Bulan Ini"
         value={b.invoicesThisMonth}
         hint={`Total tagihan: ${formatRupiah(b.billedThisMonth)}`}
-        icon={<Receipt className="h-4 w-4" />}
+        icon={<WidgetIconBadge variant="invoice" size="md" />}
+        rawIcon
         accent="purple"
       />
       <StatCard
@@ -910,21 +917,24 @@ export function BillingDashboardsView({ mode }: { mode: 'utama' | 'billing' }) {
             ? `Kotor ${formatRupiah(b.unpaidGrossTotalAll || 0)} · Komisi ${formatRupiah(b.unpaidResellerShareAll || 0)}`
             : `Terlambat bulan ini: ${b.overdueInvoicesMonth} invoice`
         }
-        icon={<ShieldAlert className="h-4 w-4" />}
+        icon={<WidgetIconBadge variant="wallet-alert" size="md" />}
+        rawIcon
         accent="danger"
       />
       <StatCard
         label="Pembayaran Bulan Ini"
         value={b.paymentsCountMonth}
         hint={`Invoice lunas bulan ini: ${b.paidInvoicesMonth}`}
-        icon={<Wallet className="h-4 w-4" />}
+        icon={<WidgetIconBadge variant="payment-card" size="md" />}
+        rawIcon
         accent="info"
       />
       <StatCard
         label="Pendapatan Bulan Ini"
         value={formatRupiah(b.revenueMonth)}
         hint={`Rasio tagih ${collectionPct}% · Keluar ${formatRupiah(b.expensesMonth)}`}
-        icon={<Banknote className="h-4 w-4" />}
+        icon={<WidgetIconBadge variant="revenue-growth" size="md" />}
+        rawIcon
         accent="success"
       />
     </div>
@@ -935,9 +945,7 @@ export function BillingDashboardsView({ mode }: { mode: 'utama' | 'billing' }) {
       <Panel className="p-5 space-y-3">
         <div className="flex items-start justify-between gap-2">
           <div className="flex items-start gap-2.5">
-            <span className="h-9 w-9 rounded-xl bg-[#F3E8FF] dark:bg-[#9333EA]/20 text-[#9333EA] flex items-center justify-center shrink-0">
-              <Router className="h-4 w-4" />
-            </span>
+            <WidgetIconBadge variant="router" size="sm" />
             <div>
               <div className="font-semibold text-sm text-[#241B32] dark:text-slate-100">Koneksi MikroTik</div>
               <div className="text-[11px] text-[#766B83] dark:text-slate-400">
@@ -971,9 +979,7 @@ export function BillingDashboardsView({ mode }: { mode: 'utama' | 'billing' }) {
       <Panel className="p-5 space-y-3">
         <div className="flex items-start justify-between gap-2">
           <div className="flex items-start gap-2.5">
-            <span className="h-9 w-9 rounded-xl bg-[#DCFCE7] dark:bg-[#16A34A]/20 text-[#16A34A] flex items-center justify-center shrink-0">
-              <MessageSquare className="h-4 w-4" />
-            </span>
+            <WidgetIconBadge variant="whatsapp" size="sm" />
             <div>
               <div className="font-semibold text-sm text-[#241B32] dark:text-slate-100">Koneksi WhatsApp</div>
               <div className="text-[11px] text-[#766B83] dark:text-slate-400">
@@ -1002,9 +1008,7 @@ export function BillingDashboardsView({ mode }: { mode: 'utama' | 'billing' }) {
       <Panel className="p-5 space-y-3">
         <div className="flex items-start justify-between gap-2">
           <div className="flex items-start gap-2.5">
-            <span className="h-9 w-9 rounded-xl bg-[#FCE7F3] dark:bg-[#EC4899]/20 text-[#EC4899] flex items-center justify-center shrink-0">
-              <Radio className="h-4 w-4" />
-            </span>
+            <WidgetIconBadge variant="radius" size="sm" />
             <div>
               <div className="font-semibold text-sm text-[#241B32] dark:text-slate-100">Koneksi FreeRADIUS</div>
               <div className="text-[11px] text-[#766B83] dark:text-slate-400">

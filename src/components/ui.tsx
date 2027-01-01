@@ -201,6 +201,7 @@ export function StatCard({
   subtitle,
   hint,
   icon,
+  rawIcon,
   tone,
   accent,
   onClick,
@@ -212,19 +213,27 @@ export function StatCard({
   subtitle?: React.ReactNode;
   hint?: React.ReactNode;
   icon?: React.ReactNode;
+  rawIcon?: boolean;
   tone?: StatTone;
   accent?: StatTone | string;
   onClick?: () => void;
   className?: string;
 }) {
   const toneClasses: Record<StatTone, string> = {
-    purple: 'bg-[#F3E8FF] text-[#9333EA] dark:bg-[#9333EA]/20 dark:text-[#C084FC]',
-    pink: 'bg-[#FCE7F3] text-[#EC4899] dark:bg-[#EC4899]/20 dark:text-[#F472B6]',
-    success: 'bg-emerald-50 text-[#16A34A] dark:bg-emerald-500/15 dark:text-emerald-400',
-    warning: 'bg-amber-50 text-[#D97706] dark:bg-amber-500/15 dark:text-amber-400',
-    danger: 'bg-rose-50 text-[#DC2626] dark:bg-rose-500/15 dark:text-rose-400',
-    info: 'bg-blue-50 text-[#2563EB] dark:bg-blue-500/15 dark:text-blue-400',
-    neutral: 'bg-[#F7F5FA] text-[#766B83] dark:bg-[#241B38] dark:text-[#B5A8C9]',
+    purple:
+      'bg-gradient-to-br from-[#8B5CF6] via-[#7C3AED] to-[#4F46E5] text-white shadow-[0_6px_16px_-4px_rgba(124,58,237,0.6)] ring-1 ring-inset ring-white/25',
+    pink:
+      'bg-gradient-to-br from-[#F472B6] via-[#EC4899] to-[#A855F7] text-white shadow-[0_6px_16px_-4px_rgba(236,72,153,0.6)] ring-1 ring-inset ring-white/25',
+    success:
+      'bg-gradient-to-br from-[#34D399] via-[#10B981] to-[#059669] text-white shadow-[0_6px_16px_-4px_rgba(16,185,129,0.6)] ring-1 ring-inset ring-white/25',
+    warning:
+      'bg-gradient-to-br from-[#FBBF24] via-[#F59E0B] to-[#D97706] text-white shadow-[0_6px_16px_-4px_rgba(245,158,11,0.6)] ring-1 ring-inset ring-white/25',
+    danger:
+      'bg-gradient-to-br from-[#FB7185] via-[#F43F5E] to-[#DC2626] text-white shadow-[0_6px_16px_-4px_rgba(244,63,94,0.6)] ring-1 ring-inset ring-white/25',
+    info:
+      'bg-gradient-to-br from-[#38BDF8] via-[#0EA5E9] to-[#2563EB] text-white shadow-[0_6px_16px_-4px_rgba(14,165,233,0.6)] ring-1 ring-inset ring-white/25',
+    neutral:
+      'bg-gradient-to-br from-[#94A3B8] via-[#64748B] to-[#475569] text-white shadow-[0_6px_16px_-4px_rgba(100,116,139,0.45)] ring-1 ring-inset ring-white/20',
   };
   const resolvedTone = (
     accent && accent in toneClasses
@@ -251,16 +260,19 @@ export function StatCard({
           </div>
         )}
       </div>
-      {icon && (
-        <div
-          className={cn(
-            'h-10 w-10 rounded-xl flex items-center justify-center shrink-0',
-            toneClasses[resolvedTone]
-          )}
-        >
-          {icon}
-        </div>
-      )}
+      {icon &&
+        (rawIcon ? (
+          <div className="shrink-0">{icon}</div>
+        ) : (
+          <div
+            className={cn(
+              'h-11 w-11 rounded-xl flex items-center justify-center shrink-0',
+              toneClasses[resolvedTone]
+            )}
+          >
+            {icon}
+          </div>
+        ))}
     </div>
   );
 
