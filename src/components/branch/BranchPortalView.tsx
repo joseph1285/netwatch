@@ -77,6 +77,10 @@ interface BranchDashboardPayload {
     pendingPaymentsCount: number;
     rejectedPaymentsTotal: number;
     rejectedPaymentsCount: number;
+    estimatedCustomersCount?: number;
+    estimatedGrossPackageTotal?: number;
+    estimatedResellerFeeTotal?: number;
+    estimatedHqDepositTotal?: number;
   };
   recentPayments: BranchPaymentRow[];
 }
@@ -781,9 +785,9 @@ export function BranchPortalView() {
 
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
               <StatCard
-                label="Pemasukan Cabang (Fee)"
-                value={formatRupiah(s.verifiedBranchIncomeTotal)}
-                hint={`${s.verifiedPaymentsCount} trx terverifikasi · Fee ${formatRupiah(branch.fee_amount || 0)}/trx`}
+                label="Total Setoran Pusat"
+                value={formatRupiah(s.estimatedHqDepositTotal ?? 0)}
+                hint={`${s.estimatedCustomersCount ?? s.totalCustomers} plg · Bruto ${formatRupiah(s.estimatedGrossPackageTotal ?? 0)} · Komisi ${formatRupiah(s.estimatedResellerFeeTotal ?? 0)}`}
                 icon={<TrendingUp className="h-4 w-4" />}
                 accent="purple"
               />

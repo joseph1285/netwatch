@@ -238,6 +238,46 @@ router.get('/cabang/dashboard', requireBranchAuth, async (req: BranchAuthenticat
     [branchId]
   );
 
+  const branchMeta = await db.queryOne<{ fee_amount: number }>(
+    'SELECT COALESCE(fee_amount, 0) as fee_amount FROM branches WHERE id = $1',
+    [branchId]
+  );
+  const configuredBranchFee = Math.max(0, Math.round(Number(branchMeta?.fee_amount || 0)));
+
+  const branchCustPackages = await db.query<{
+    customer_category: string | null;
+    reseller_share_amount: number | null;
+    package_price: number | null;
+  }>(
+    `SELECT COALESCE(c.customer_category, 'utama') as customer_category,
+            COALESCE(c.reseller_share_amount, 0) as reseller_share_amount,
+            COALESCE(cs.price_override, p.price, 0) as package_price
+     FROM customers c
+     LEFT JOIN customer_services cs ON cs.customer_id = c.id AND cs.is_active = 1
+     LEFT JOIN packages p ON p.id = cs.package_id
+     WHERE c.branch_id = $1 AND c.is_deleted = 0`,
+    [branchId]
+  );
+
+  let estimatedGrossPackageTotal = 0;
+  let estimatedResellerFeeTotal = 0;
+  let estimatedHqDepositTotal = 0;
+  for (const row of branchCustPackages) {
+    const effectivePrice = Math.max(0, Math.round(Number(row.package_price || 0)));
+    const configuredCustomerShare =
+      row.customer_category === 'reseller'
+        ? Math.max(0, Math.round(Number(row.reseller_share_amount || 0)))
+        : 0;
+    const effectiveShare = Math.min(
+      effectivePrice,
+      configuredCustomerShare > 0 ? configuredCustomerShare : configuredBranchFee
+    );
+    const hqDeposit = Math.max(0, effectivePrice - effectiveShare);
+    estimatedGrossPackageTotal += effectivePrice;
+    estimatedResellerFeeTotal += effectiveShare;
+    estimatedHqDepositTotal += hqDeposit;
+  }
+
   const recentPayments = await db.query(
     `SELECT py.id, py.payment_number, py.paid_at, py.payment_method, py.total_paid, py.status,
             COALESCE(py.branch_share_amount, 0) as branch_share_amount,
@@ -278,6 +318,10 @@ router.get('/cabang/dashboard', requireBranchAuth, async (req: BranchAuthenticat
       pendingPaymentsCount: Number(payAgg?.pending_count || 0),
       rejectedPaymentsTotal: Number(payAgg?.rejected_total || 0),
       rejectedPaymentsCount: Number(payAgg?.rejected_count || 0),
+      estimatedCustomersCount: branchCustPackages.length,
+      estimatedGrossPackageTotal,
+      estimatedResellerFeeTotal,
+      estimatedHqDepositTotal,
     },
     recentPayments,
   });
