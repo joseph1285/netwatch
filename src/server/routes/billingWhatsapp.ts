@@ -24,6 +24,11 @@ import {
   recoverStuckWhatsAppQueueJobs,
   triggerWhatsAppQueueNow,
 } from '../billing/billingEngine.ts';
+import {
+  getWaStatusBotConfig,
+  processWaStatusBotCommand,
+  updateWaStatusBotConfig,
+} from '../billing/waStatusBot.ts';
 
 const router = Router();
 router.use(requireAuth);
@@ -171,6 +176,74 @@ router.put('/billing/whatsapp/auto-reply', requirePermission('settings:manage'),
     context,
     preview: renderAutoReplyMessage(config.template_message, context),
   });
+});
+
+// --- ADMIN/TEKNISI STATUS BOT CONFIG ---
+router.get('/billing/whatsapp/status-bot', requirePermission('whatsapp:send'), async (_req, res) => {
+  const [config, session] = await Promise.all([
+    getWaStatusBotConfig(),
+    getWhatsAppSessionInfo(),
+  ]);
+  res.json({
+    ...config,
+    provider: session.provider,
+    session_status: session.status,
+  });
+});
+
+router.put('/billing/whatsapp/status-bot', requirePermission('settings:manage'), async (req: AuthenticatedRequest, res) => {
+  const b = req.body || {};
+  const config = await updateWaStatusBotConfig({
+    enabled: b.enabled !== undefined ? Boolean(b.enabled) : undefined,
+    whitelist_phones: b.whitelist_phones !== undefined ? b.whitelist_phones : undefined,
+    allow_sync_command: b.allow_sync_command !== undefined ? Boolean(b.allow_sync_command) : undefined,
+    list_limit: b.list_limit !== undefined ? Number(b.list_limit) : undefined,
+    cooldown_seconds: b.cooldown_seconds !== undefined ? Number(b.cooldown_seconds) : undefined,
+  });
+  const session = await getWhatsAppSessionInfo();
+  await writeAuditLog(
+    req,
+    'UPDATE_WA_STATUS_BOT',
+    'whatsapp_status_bot',
+    1,
+    `Update Bot Cek Status WA Admin/Teknisi (${config.enabled ? 'aktif' : 'nonaktif'}, ${config.whitelist_phones.length} nomor whitelist)`
+  );
+  res.json({
+    ...config,
+    provider: session.provider,
+    session_status: session.status,
+  });
+});
+
+router.post('/billing/whatsapp/status-bot/preview', requirePermission('whatsapp:send'), async (req, res) => {
+  const commandText = String(req.body?.command || '').trim();
+  if (!commandText) {
+    res.status(400).json({ error: 'Isi perintah terlebih dahulu (contoh: CEK, OFFLINE, ISOLIR, CARI budi).' });
+    return;
+  }
+  const config = await getWaStatusBotConfig();
+  const overrideListLimit = Number(req.body?.list_limit);
+  const overrideAllowSync = req.body?.allow_sync_command;
+  const reply = await processWaStatusBotCommand(
+    commandText,
+    {
+      ...config,
+      list_limit: Number.isFinite(overrideListLimit)
+        ? Math.min(40, Math.max(5, Math.round(overrideListLimit)))
+        : config.list_limit,
+      allow_sync_command:
+        overrideAllowSync !== undefined ? Boolean(overrideAllowSync) : config.allow_sync_command,
+    },
+    { previewOnly: true }
+  );
+  if (!reply) {
+    res.json({
+      matched: false,
+      reply: 'Perintah tidak dikenali. Contoh perintah: CEK, OFFLINE, ONLINE, ISOLIR, CARI <nama/kode>, CABANG <nama>, SINKRON, HELP.',
+    });
+    return;
+  }
+  res.json({ matched: true, reply });
 });
 
 // --- RATE LIMITING CONFIG ---

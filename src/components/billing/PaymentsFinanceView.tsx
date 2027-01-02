@@ -29,6 +29,7 @@ import {
   MessageSquareOff,
 } from 'lucide-react';
 import { apiFetch } from '../../lib/api';
+import { MonthYearPicker } from './MonthYearPicker';
 import {
   exportRowsToCsv,
   exportRowsToExcel,
@@ -130,7 +131,8 @@ export function PaymentsFinanceView({ mode }: { mode: 'payments' | 'finance' }) 
   const [payPeriodMode, setPayPeriodMode] = useState<'month' | 'all'>('month');
   const [payMonth, setPayMonth] = useState(() => getLocalPeriod());
   const [financeMonth, setFinanceMonth] = useState(() => getLocalPeriod());
-  const [financeAllTime, setFinanceAllTime] = useState(false);
+  const [financeFilterMode, setFinanceFilterMode] = useState<'month' | 'range' | 'all'>('month');
+  const financeAllTime = financeFilterMode === 'all';
   const [startDate, setStartDate] = useState(() => getMonthBounds(getLocalPeriod()).start);
   const [endDate, setEndDate] = useState(() => getMonthBounds(getLocalPeriod()).end);
 
@@ -940,13 +942,10 @@ export function PaymentsFinanceView({ mode }: { mode: 'payments' | 'finance' }) 
               <option value="all">Semua Bulan</option>
             </Select>
             {payPeriodMode === 'month' ? (
-              <Input
-                type="month"
+              <MonthYearPicker
                 value={payMonth}
-                onChange={(e) => {
-                  if (e.target.value) setPayMonth(e.target.value);
-                }}
-                className="py-1.5 text-xs"
+                onChange={setPayMonth}
+                className="w-full"
               />
             ) : (
               <div className="flex items-center px-3 rounded-xl border border-[#E9E2F0] dark:border-[#2C2240] text-[#766B83] dark:text-slate-400">
@@ -1418,11 +1417,11 @@ export function PaymentsFinanceView({ mode }: { mode: 'payments' | 'finance' }) 
 
         <div className="flex flex-wrap items-center gap-2">
           <Select
-            value={financeAllTime ? 'all' : 'month'}
+            value={financeFilterMode}
             onChange={(e) => {
-              const allMode = e.target.value === 'all';
-              setFinanceAllTime(allMode);
-              if (!allMode) {
+              const nextMode = e.target.value as 'month' | 'range' | 'all';
+              setFinanceFilterMode(nextMode);
+              if (nextMode === 'month') {
                 const targetMonth = /^\d{4}-\d{2}$/.test(financeMonth) ? financeMonth : getLocalPeriod();
                 const bounds = getMonthBounds(targetMonth);
                 setFinanceMonth(targetMonth);
@@ -1430,45 +1429,40 @@ export function PaymentsFinanceView({ mode }: { mode: 'payments' | 'finance' }) 
                 setEndDate(bounds.end);
               }
             }}
-            className="w-32 py-1.5 text-xs"
+            className="w-36 py-1.5 text-xs"
           >
             <option value="month">Bulanan</option>
+            <option value="range">Rentang Tanggal</option>
             <option value="all">Semua</option>
           </Select>
-          {!financeAllTime && (
-            <Input
-              type="month"
+          {financeFilterMode === 'month' && (
+            <MonthYearPicker
               value={financeMonth}
-              onChange={(e) => {
-                const val = e.target.value;
-                if (!val) return;
+              onChange={(val) => {
                 setFinanceMonth(val);
                 const bounds = getMonthBounds(val);
                 setStartDate(bounds.start);
                 setEndDate(bounds.end);
               }}
-              className="w-36 py-1.5 text-xs"
             />
           )}
-          <Input
-            type="date"
-            value={startDate}
-            onChange={(e) => {
-              setFinanceAllTime(false);
-              setStartDate(e.target.value);
-            }}
-            className="w-36 py-1.5 text-xs"
-          />
-          <span className="text-xs text-[#766B83]">s/d</span>
-          <Input
-            type="date"
-            value={endDate}
-            onChange={(e) => {
-              setFinanceAllTime(false);
-              setEndDate(e.target.value);
-            }}
-            className="w-36 py-1.5 text-xs"
-          />
+          {financeFilterMode === 'range' && (
+            <>
+              <Input
+                type="date"
+                value={startDate}
+                onChange={(e) => setStartDate(e.target.value)}
+                className="w-36 py-1.5 text-xs"
+              />
+              <span className="text-xs text-[#766B83]">s/d</span>
+              <Input
+                type="date"
+                value={endDate}
+                onChange={(e) => setEndDate(e.target.value)}
+                className="w-36 py-1.5 text-xs"
+              />
+            </>
+          )}
           <Select
             value={filterCashAccountId}
             onChange={(e) => setFilterCashAccountId(e.target.value)}
@@ -1612,7 +1606,11 @@ export function PaymentsFinanceView({ mode }: { mode: 'payments' | 'finance' }) 
                         </div>
                         <div className="text-[11px] text-[#766B83] dark:text-slate-400 font-mono mt-0.5">
                           {inCount} masuk · {outCount} keluar
-                          {showPeriod ? ` (${formatPeriodeIndo(financeMonth)})` : ''}
+                          {showPeriod
+                            ? financeFilterMode === 'month'
+                              ? ` (${formatPeriodeIndo(financeMonth)})`
+                              : ` (${formatTanggalIndo(startDate)} – ${formatTanggalIndo(endDate)})`
+                            : ''}
                         </div>
                         {showPeriod && (
                           <div className="text-[11px] text-[#766B83] dark:text-slate-400 font-mono mt-0.5">

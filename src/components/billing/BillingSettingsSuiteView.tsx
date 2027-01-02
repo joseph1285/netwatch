@@ -26,6 +26,7 @@ import { Button, Input, Panel, Select, useToast } from '../ui';
 import { BillingStatusBadge } from './BillingStatus';
 import { PortalEditorSettingsPanel } from './PortalEditorSettingsPanel';
 import { WaAutoReplyCard } from './WaAutoReplyCard';
+import { WaStatusBotCard } from './WaStatusBotCard';
 import { IsolirQueuePanel } from './IsolirQueuePanel';
 import { TelegramBackupScheduleCard } from './TelegramBackupScheduleCard';
 
@@ -1006,6 +1007,7 @@ export function BillingSettingsSuiteView({ section }: { section: SettingsSection
         </div>
 
         <WaAutoReplyCard />
+        <WaStatusBotCard />
 
         {/* Editable Templates */}
         <Panel className="p-5 space-y-4">

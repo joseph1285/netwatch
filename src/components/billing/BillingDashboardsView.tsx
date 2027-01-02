@@ -48,6 +48,7 @@ import {
   type MikrotikLinkedCustomerData,
 } from './MikrotikCustomerStatusWidget';
 import { WidgetIconBadge } from '../WidgetIconBadge';
+import { MonthYearPicker } from './MonthYearPicker';
 
 interface DashboardData {
   period: string;
@@ -1372,11 +1373,9 @@ export function BillingDashboardsView({ mode }: { mode: 'utama' | 'billing' }) {
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          <Input
-            type="month"
+          <MonthYearPicker
             value={period}
-            onChange={(e) => setPeriod(e.target.value)}
-            className="w-40 py-1.5 text-xs"
+            onChange={setPeriod}
           />
           <Button variant="secondary" size="sm" onClick={() => void refetch()} disabled={isFetching}>
             <RefreshCw className={`h-3.5 w-3.5 ${isFetching ? 'animate-spin' : ''}`} />

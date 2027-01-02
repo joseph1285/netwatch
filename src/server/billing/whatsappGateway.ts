@@ -12,6 +12,13 @@ import makeWASocket, {
 } from '@whiskeysockets/baileys';
 import { db } from '../db/index.ts';
 import { decryptSecret } from '../crypto.ts';
+import {
+  extractIncomingWaText,
+  getWaStatusBotConfig,
+  isWhitelistedWaSender,
+  parseWaBotCommand,
+  processWaStatusBotCommand,
+} from './waStatusBot.ts';
 
 export interface WaSessionInfo {
   id: number;
@@ -111,6 +118,7 @@ export const DEFAULT_WA_AUTO_REPLY_CONFIG: WaAutoReplyConfig = {
 };
 
 const autoReplyLastSentMap = new Map<string, number>();
+const statusBotLastSentMap = new Map<string, number>();
 
 function hasSavedBaileysCreds(): boolean {
   try {
@@ -336,6 +344,43 @@ function hasReplyableUserContent(message: Record<string, unknown> | null | undef
   return contentKeys.some((k) => Boolean(message[k]));
 }
 
+async function resolveIncomingSenderCandidates(
+  sock: WASocket,
+  key: Record<string, unknown>,
+  remoteJid: string
+): Promise<string[]> {
+  const candidates = new Set<string>();
+  const addJid = (jid: unknown) => {
+    const str = String(jid || '').trim();
+    if (!str) return;
+    if (str.endsWith('@g.us') || str.endsWith('@broadcast') || str.endsWith('@newsletter')) return;
+    const digits = str.split('@')[0].split(':')[0].replace(/\D+/g, '');
+    if (digits.length >= 8 && digits.length <= 16) candidates.add(digits);
+  };
+
+  addJid(remoteJid);
+  addJid(key.remoteJidAlt);
+  addJid(key.senderPn);
+  addJid(key.participantPn);
+
+  // Baileys v7 @lid → phone JID mapping lookup
+  if (remoteJid.endsWith('@lid')) {
+    try {
+      const lidRepo = (sock as unknown as {
+        signalRepository?: { lidMapping?: { getPNForLID?: (lid: string) => Promise<string | null | undefined> } };
+      }).signalRepository?.lidMapping;
+      if (lidRepo?.getPNForLID) {
+        const mappedPn = await lidRepo.getPNForLID(remoteJid);
+        if (mappedPn) addJid(mappedPn);
+      }
+    } catch {
+      // ignore lid lookup failures
+    }
+  }
+
+  return Array.from(candidates);
+}
+
 async function handleIncomingAutoReply(
   sock: WASocket,
   currentGen: number,
@@ -344,11 +389,15 @@ async function handleIncomingAutoReply(
   if (currentGen !== socketGeneration || activeBaileysSock !== sock) return;
   if (upsert?.type !== 'notify' || !Array.isArray(upsert.messages) || upsert.messages.length === 0) return;
 
-  const cfg = await getWhatsAppAutoReplyConfig();
-  if (!cfg.enabled) return;
+  const [autoReplyCfg, statusBotCfg] = await Promise.all([
+    getWhatsAppAutoReplyConfig(),
+    getWaStatusBotConfig(),
+  ]);
+  if (!autoReplyCfg.enabled && !statusBotCfg.enabled) return;
 
   const nowMs = Date.now();
-  const cooldownMs = Math.max(1, cfg.cooldown_hours) * 3_600_000;
+  const cooldownMs = Math.max(1, autoReplyCfg.cooldown_hours) * 3_600_000;
+  const botCooldownMs = Math.max(0, statusBotCfg.cooldown_seconds) * 1000;
   const maxAgeMs = 120_000; // ignore messages older than 2 minutes
   const ownPhone = (sock.user?.id || '').split(':')[0].split('@')[0].replace(/\D+/g, '');
 
@@ -357,6 +406,12 @@ async function handleIncomingAutoReply(
     const pruneBefore = nowMs - 7 * 86_400_000;
     for (const [k, ts] of autoReplyLastSentMap.entries()) {
       if (ts < pruneBefore) autoReplyLastSentMap.delete(k);
+    }
+  }
+  if (statusBotLastSentMap.size > 500) {
+    const pruneBefore = nowMs - 3_600_000;
+    for (const [k, ts] of statusBotLastSentMap.entries()) {
+      if (ts < pruneBefore) statusBotLastSentMap.delete(k);
     }
   }
 
@@ -379,8 +434,6 @@ async function handleIncomingAutoReply(
     const senderDigits = remoteJid.split('@')[0].split(':')[0].replace(/\D+/g, '');
     if (ownPhone && senderDigits === ownPhone) continue;
 
-    if (!hasReplyableUserContent(msg.message as Record<string, unknown> | undefined)) continue;
-
     // Ignore old queued messages arriving during reconnect
     const rawTs = Number(msg.messageTimestamp || 0);
     if (Number.isFinite(rawTs) && rawTs > 0) {
@@ -388,19 +441,66 @@ async function handleIncomingAutoReply(
       if (nowMs - msgMs > maxAgeMs) continue;
     }
 
+    const incomingMsgObj = msg.message as Record<string, unknown> | undefined;
+
+    // 1. Check Admin/Teknisi Whitelist Status Bot commands first
+    if (statusBotCfg.enabled && statusBotCfg.whitelist_phones.length > 0) {
+      const text = extractIncomingWaText(incomingMsgObj);
+      const parsedCmd = parseWaBotCommand(text);
+      if (parsedCmd) {
+        const senderCandidates = await resolveIncomingSenderCandidates(
+          sock,
+          key as Record<string, unknown>,
+          remoteJid
+        );
+        if (ownPhone && senderCandidates.includes(ownPhone) && senderCandidates.length === 1) {
+          continue;
+        }
+        if (isWhitelistedWaSender(senderCandidates, statusBotCfg.whitelist_phones)) {
+          const lastBotAt = statusBotLastSentMap.get(remoteJid) || 0;
+          if (botCooldownMs > 0 && lastBotAt > 0 && nowMs - lastBotAt < botCooldownMs) {
+            continue;
+          }
+          statusBotLastSentMap.set(remoteJid, nowMs);
+          try {
+            const replyText = await processWaStatusBotCommand(text, statusBotCfg, {
+              onProgress: async (progressMsg) => {
+                if (currentGen !== socketGeneration || activeBaileysSock !== sock) return;
+                await sock.sendMessage(remoteJid, { text: progressMsg });
+              },
+            });
+            if (replyText && currentGen === socketGeneration && activeBaileysSock === sock) {
+              await sock.sendMessage(remoteJid, { text: replyText });
+            }
+          } catch (err) {
+            statusBotLastSentMap.delete(remoteJid);
+            console.warn(
+              '[WA StatusBot] Gagal memproses perintah status:',
+              err instanceof Error ? err.message : err
+            );
+          }
+          continue;
+        }
+      }
+    }
+
+    // 2. Fallback to regular incoming auto-reply (respects autoReplyCfg.enabled & cooldown)
+    if (!autoReplyCfg.enabled) continue;
+    if (!hasReplyableUserContent(incomingMsgObj)) continue;
+
     const lastSent = autoReplyLastSentMap.get(remoteJid) || 0;
     if (lastSent > 0 && nowMs - lastSent < cooldownMs) continue;
 
     // Reserve cooldown slot immediately to prevent burst duplicates
     autoReplyLastSentMap.set(remoteJid, nowMs);
 
-    const delayMs = Math.max(1, cfg.delay_seconds) * 1000;
+    const delayMs = Math.max(1, autoReplyCfg.delay_seconds) * 1000;
     setTimeout(() => {
       void (async () => {
         if (currentGen !== socketGeneration || activeBaileysSock !== sock) return;
         try {
           const ctx = await getWhatsAppAutoReplyContext();
-          const replyText = renderAutoReplyMessage(cfg.template_message, ctx);
+          const replyText = renderAutoReplyMessage(autoReplyCfg.template_message, ctx);
           if (!replyText) return;
           await sock.sendMessage(remoteJid, { text: replyText });
         } catch (err) {
