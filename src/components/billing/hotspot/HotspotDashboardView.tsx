@@ -44,7 +44,11 @@ interface DashboardResponse {
     expired: number;
     disabled: number;
     totalRevenue: number;
+    salesRevenue?: number;
+    autoUsageRevenue?: number;
     totalSoldQty: number;
+    salesQty?: number;
+    autoUsageQty?: number;
     totalSalesTransactions: number;
     totalBytesIn: number;
     totalBytesOut: number;
@@ -210,7 +214,13 @@ export function HotspotDashboardView() {
         <StatCard
           title="Pendapatan Voucher"
           value={isLoading ? '...' : formatRp(kpis?.totalRevenue)}
-          subtitle={`${kpis?.totalSoldQty ?? 0} terjual · ${kpis?.totalSalesTransactions ?? 0} nota`}
+          subtitle={
+            (kpis?.salesRevenue ?? 0) > 0 && (kpis?.autoUsageRevenue ?? 0) > 0
+              ? `Kasir ${formatRp(kpis?.salesRevenue)} · Auto ${formatRp(kpis?.autoUsageRevenue)}`
+              : (kpis?.autoUsageQty ?? 0) > 0 && (kpis?.totalSalesTransactions ?? 0) === 0
+                ? `${kpis?.autoUsageQty ?? 0} terpakai (otomatis harga profil)`
+                : `${kpis?.totalSoldQty ?? 0} terjual · ${kpis?.totalSalesTransactions ?? 0} nota`
+          }
           tone="pink"
           icon={<Wallet className="h-5 w-5" />}
           onClick={() => setActiveNav('billing-hotspot-sales')}
@@ -222,7 +232,7 @@ export function HotspotDashboardView() {
         <ChartCard
           className="xl:col-span-2"
           title="Statistik Penjualan Voucher"
-          subtitle="Pendapatan penjualan voucher Hotspot terpisah dari tagihan langganan bulanan"
+          subtitle="Gabungan transaksi kasir & voucher terpakai otomatis (terpisah dari tagihan langganan)"
           heightClass="h-72"
           actions={
             <Tabs

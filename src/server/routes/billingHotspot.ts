@@ -824,10 +824,12 @@ router.get('/billing/hotspot/dashboard', requirePermission('hotspot:read'), asyn
     router_id: number;
     profile_name: string;
     status: string;
+    sale_id: number | null;
     selling_price: number;
     bytes_in: number;
     bytes_out: number;
     created_at: string;
+    updated_at: string | null;
     first_used_at: string | null;
     username: string;
     last_ip: string;
@@ -910,35 +912,36 @@ router.get('/billing/hotspot/dashboard', requirePermission('hotspot:read'), asyn
     ? salesRows.filter((s) => new Date(s.sold_at).getTime() >= new Date(cutoffIso).getTime())
     : salesRows;
 
-  let totalRevenue = 0;
-  let totalSoldQty = 0;
+  const profilePriceRows = await db.query<{
+    router_id: number;
+    name: string;
+    selling_price: number;
+  }>(`SELECT router_id, name, COALESCE(selling_price, 0) as selling_price FROM hotspot_profiles ${routerFilterSql}`, routerFilterParams);
+  const profilePriceByRouterAndName = new Map<string, number>();
+  const profilePriceByName = new Map<string, number>();
+  for (const pr of profilePriceRows) {
+    const price = Math.max(0, Number(pr.selling_price || 0));
+    const lowerName = String(pr.name || '').trim().toLowerCase();
+    if (!lowerName) continue;
+    profilePriceByRouterAndName.set(`${pr.router_id}::${lowerName}`, price);
+    if (!profilePriceByName.has(lowerName) || price > 0) {
+      profilePriceByName.set(lowerName, price);
+    }
+  }
+
+  let salesRevenue = 0;
+  let salesQty = 0;
+  let autoUsageRevenue = 0;
+  let autoUsageQty = 0;
   const dailyMap = new Map<string, { label: string; revenue: number; count: number }>();
   const weeklyMap = new Map<string, { label: string; revenue: number; count: number }>();
   const monthlyMap = new Map<string, { label: string; revenue: number; count: number }>();
 
-  for (const s of periodSales) {
-    const amt = Number(s.total_amount || 0);
-    const qty = Number(s.quantity || 0);
-    totalRevenue += amt;
-    totalSoldQty += qty;
-
-    const pKey = s.profile_name || 'default';
-    const pEntry = profileMap.get(pKey) || {
-      profile_name: pKey,
-      total: 0,
-      available: 0,
-      used: 0,
-      active: 0,
-      expired: 0,
-      revenue: 0,
-      sold_qty: 0,
-    };
-    pEntry.revenue += amt;
-    pEntry.sold_qty += qty;
-    profileMap.set(pKey, pEntry);
-
-    const d = new Date(s.sold_at);
-    if (!Number.isFinite(d.getTime())) continue;
+  const addRevenueBucket = (rawDate: string | null | undefined, amt: number, qty: number) => {
+    if (!rawDate) return;
+    const normalized = rawDate.includes('T') ? rawDate : `${rawDate.replace(' ', 'T')}Z`;
+    const d = new Date(normalized);
+    if (!Number.isFinite(d.getTime())) return;
     const dayKey = d.toISOString().slice(0, 10);
     const dRec = dailyMap.get(dayKey) || { label: dayKey, revenue: 0, count: 0 };
     dRec.revenue += amt;
@@ -958,7 +961,76 @@ router.get('/billing/hotspot/dashboard', requirePermission('hotspot:read'), asyn
     mRec.revenue += amt;
     mRec.count += qty;
     monthlyMap.set(monthKey, mRec);
+  };
+
+  for (const s of periodSales) {
+    const amt = Number(s.total_amount || 0);
+    const qty = Number(s.quantity || 0);
+    salesRevenue += amt;
+    salesQty += qty;
+
+    const pKey = s.profile_name || 'default';
+    const pEntry = profileMap.get(pKey) || {
+      profile_name: pKey,
+      total: 0,
+      available: 0,
+      used: 0,
+      active: 0,
+      expired: 0,
+      revenue: 0,
+      sold_qty: 0,
+    };
+    pEntry.revenue += amt;
+    pEntry.sold_qty += qty;
+    profileMap.set(pKey, pEntry);
+
+    addRevenueBucket(s.sold_at, amt, qty);
   }
+
+  // Automatically estimate revenue from used/active/expired vouchers that were NOT recorded via kasir (sale_id IS NULL)
+  for (const v of voucherRows) {
+    if (v.sale_id) continue;
+    if (v.status !== 'used' && v.status !== 'active' && v.status !== 'expired') continue;
+    const usedRefRaw = v.first_used_at || v.updated_at || v.created_at;
+    if (cutoffIso && usedRefRaw) {
+      const refNorm = usedRefRaw.includes('T') ? usedRefRaw : `${usedRefRaw.replace(' ', 'T')}Z`;
+      const refTs = new Date(refNorm).getTime();
+      if (Number.isFinite(refTs) && refTs < new Date(cutoffIso).getTime()) continue;
+    }
+
+    const pKey = v.profile_name || 'default';
+    const lowerKey = pKey.trim().toLowerCase();
+    const unitPrice =
+      Number(v.selling_price || 0) > 0
+        ? Number(v.selling_price)
+        : (profilePriceByRouterAndName.get(`${v.router_id}::${lowerKey}`) ??
+          profilePriceByName.get(lowerKey) ??
+          0);
+
+    autoUsageQty += 1;
+    autoUsageRevenue += unitPrice;
+
+    const pEntry = profileMap.get(pKey) || {
+      profile_name: pKey,
+      total: 0,
+      available: 0,
+      used: 0,
+      active: 0,
+      expired: 0,
+      revenue: 0,
+      sold_qty: 0,
+    };
+    pEntry.revenue += unitPrice;
+    pEntry.sold_qty += 1;
+    profileMap.set(pKey, pEntry);
+
+    if (unitPrice > 0) {
+      addRevenueBucket(usedRefRaw, unitPrice, 1);
+    }
+  }
+
+  const totalRevenue = salesRevenue + autoUsageRevenue;
+  const totalSoldQty = salesQty + autoUsageQty;
 
   const onlinePreview =
     liveSessions.length > 0
@@ -976,6 +1048,12 @@ router.get('/billing/hotspot/dashboard', requirePermission('hotspot:read'), asyn
             bytesOut: Number(v.bytes_out || 0),
           }));
 
+  const sortSeries = (map: Map<string, { label: string; revenue: number; count: number }>, takeLast: number) =>
+    Array.from(map.entries())
+      .sort(([a], [b]) => a.localeCompare(b))
+      .map(([, val]) => val)
+      .slice(-takeLast);
+
   res.json({
     kpis: {
       totalCreated,
@@ -985,15 +1063,19 @@ router.get('/billing/hotspot/dashboard', requirePermission('hotspot:read'), asyn
       expired,
       disabled,
       totalRevenue,
+      salesRevenue,
+      autoUsageRevenue,
       totalSoldQty,
+      salesQty,
+      autoUsageQty,
       totalSalesTransactions: periodSales.length,
       totalBytesIn,
       totalBytesOut,
     },
     charts: {
-      daily: Array.from(dailyMap.values()).slice(-30),
-      weekly: Array.from(weeklyMap.values()).slice(-12),
-      monthly: Array.from(monthlyMap.values()).slice(-12),
+      daily: sortSeries(dailyMap, 30),
+      weekly: sortSeries(weeklyMap, 12),
+      monthly: sortSeries(monthlyMap, 12),
     },
     profileStats: Array.from(profileMap.values()).sort((a, b) => b.total - a.total),
     onlineUsers: onlinePreview,
